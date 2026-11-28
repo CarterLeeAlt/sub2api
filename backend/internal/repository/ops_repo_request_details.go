@@ -22,6 +22,9 @@ func (r *opsRepository) ListRequestDetails(ctx context.Context, filter *service.
 	args := make([]any, 0, 24)
 
 	measuredTTFT := filter != nil && filter.Sort == "ttft_desc"
+	if measuredTTFT {
+		startTime, endTime = opsDeliveryTimeBounds(startTime, endTime, false)
+	}
 	args = append(args, startTime.UTC(), endTime.UTC(), measuredTTFT)
 
 	addCondition := func(condition string, values ...any) {

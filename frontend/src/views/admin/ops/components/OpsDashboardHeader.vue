@@ -50,7 +50,7 @@ interface Emits {
 const props = defineProps<Props>()
 const emit = defineEmits<Emits>()
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
 const adminSettingsStore = useAdminSettingsStore()
 
 const realtimeWindow = ref<RealtimeWindow>('1min')
@@ -276,19 +276,36 @@ function getThresholdColorClass(level: ThresholdLevel): string {
 // --- Realtime / Overview labels ---
 
 const measured = computed(() => overview.value?.delivery?.seconds ? overview.value.delivery : null)
-const hasFullDeliveryCoverage = computed(() => {
+const selectedSeconds = computed(() => {
   const snapshot = overview.value
-  if (!snapshot || !measured.value) return false
-  const durationMs = Date.parse(snapshot.end_time) - Date.parse(snapshot.start_time)
-  return durationMs > 0 && measured.value.seconds * 1000 >= durationMs
+  if (!snapshot) return 0
+  return (Date.parse(snapshot.end_time) - Date.parse(snapshot.start_time)) / 1000
 })
-const output = computed(() => hasFullDeliveryCoverage.value && !measured.value?.missing ? measured.value : null)
+function formatCoverageDuration(seconds: number): string {
+  const parts = [
+    { unit: 'hour', value: Math.floor(seconds / 3600) },
+    { unit: 'minute', value: Math.floor(seconds / 60) % 60 },
+    { unit: 'second', value: Math.floor(seconds) % 60 }
+  ]
+  return parts.filter(({ value }) => value > 0).map(({ unit, value }) =>
+    new Intl.NumberFormat(locale.value, { style: 'unit', unit }).format(value)
+  ).join(' ')
+}
+const coverageNotice = computed(() => {
+  if (!overview.value) return ''
+  if (!measured.value) return t('admin.ops.noDeliveryCoverage')
+  if (!(measured.value.seconds < selectedSeconds.value)) return ''
+  return t('admin.ops.partialDeliveryCoverage', {
+    covered: formatCoverageDuration(measured.value.seconds),
+    selected: formatCoverageDuration(selectedSeconds.value)
+  })
+})
 const totalRequestsLabel = computed(() => overview.value ? formatNumber(overview.value.request_count_total) : '—')
 function unitLabel(unit?: string, rate = true) {
   if (unit === 'token') return rate ? 'tok/s' : 'tok'
   return t(rate ? 'admin.ops.charsPerSec' : 'admin.ops.chars')
 }
-const totalTokensLabel = computed(() => output.value ? `${formatNumber(output.value.output)} ${unitLabel(output.value.unit, false)}` : '—')
+const outputAmountLabel = computed(() => measured.value ? `${formatNumber(measured.value.output)} ${unitLabel(measured.value.unit, false)}` : '—')
 function describeCoverage(d?: OpsDeliveryWindow | null) {
   if (!d?.from || !d.to) return t('admin.ops.noMeasurement')
   return t('admin.ops.covered', { from: new Date(d.from).toLocaleString(), to: new Date(d.to).toLocaleString(), seconds: d.seconds, tokens: d.token_coverage == null ? '—' : `${(d.token_coverage * 100).toFixed(1)}%` })
@@ -360,11 +377,10 @@ function realtimeLabel(metric: 'qps' | 'rate', stat: 'current' | 'peak' | 'avg')
 }
 const qpsAvgLabel = computed(() => {
   const snapshot = overview.value
-  if (!snapshot) return '—'
-  const seconds = (Date.parse(snapshot.end_time) - Date.parse(snapshot.start_time)) / 1000
-  return seconds > 0 ? (snapshot.request_count_total / seconds).toFixed(2) : '—'
+  if (!snapshot || !(selectedSeconds.value > 0)) return '—'
+  return (snapshot.request_count_total / selectedSeconds.value).toFixed(2)
 })
-const tpsAvgLabel = computed(() => output.value ? `${output.value.rate.avg.toFixed(1)} ${unitLabel(output.value.unit)}` : '—')
+const averageOutputLabel = computed(() => measured.value ? `${measured.value.rate.avg.toFixed(1)} ${unitLabel(measured.value.unit)}` : '—')
 
 const slaPercent = computed(() => {
   const v = overview.value?.sla
@@ -381,23 +397,25 @@ const errorRatePercent = computed(() => {
 
 const upstreamErrorRatePercent = computed(() => {
   const delivery = measured.value
-  if (!hasFullDeliveryCoverage.value || !delivery?.attempts) return null
+  if (!delivery?.attempts) return null
   return delivery.attempt_errors / delivery.attempts * 100
 })
 
 
-const ttftP99Ms = computed(() => output.value?.ttft.p99_ms ?? null)
-const ttftP95Ms = computed(() => output.value?.ttft.p95_ms ?? null)
-const ttftP90Ms = computed(() => output.value?.ttft.p90_ms ?? null)
-const ttftP50Ms = computed(() => output.value?.ttft.p50_ms ?? null)
-const ttftAvgMs = computed(() => output.value?.ttft.avg_ms ?? null)
-const ttftMaxMs = computed(() => output.value?.ttft.max_ms ?? null)
+const ttftP99Ms = computed(() => measured.value?.ttft.p99_ms ?? null)
+const ttftP95Ms = computed(() => measured.value?.ttft.p95_ms ?? null)
+const ttftP90Ms = computed(() => measured.value?.ttft.p90_ms ?? null)
+const ttftP50Ms = computed(() => measured.value?.ttft.p50_ms ?? null)
+const ttftAvgMs = computed(() => measured.value?.ttft.avg_ms ?? null)
+const ttftMaxMs = computed(() => measured.value?.ttft.max_ms ?? null)
 
 // --- Health Score & Diagnosis (primary) ---
 
 const isSystemIdle = computed(() => {
-  const ov = overview.value
-  return !!measured.value && measured.value.requests === 0 && !ov?.request_count_sla && !measured.value.output
+  const delivery = measured.value
+  return !!delivery && selectedSeconds.value > 0 && delivery.seconds >= selectedSeconds.value && !delivery.missing &&
+    overview.value?.request_count_total === 0 && delivery.requests === 0 &&
+    delivery.attempts === 0 && delivery.output === 0
 })
 
 const healthScoreValue = computed<number | null>(() => {
@@ -967,8 +985,8 @@ function handleToolbarRefresh() {
       </div>
     </div>
 
-    <p v-if="overview && !hasFullDeliveryCoverage" class="text-xs text-gray-600 dark:text-gray-300">
-      {{ t('admin.ops.incompleteHistory') }}
+    <p v-if="coverageNotice" class="text-xs text-gray-600 dark:text-gray-300">
+      {{ coverageNotice }}
     </p>
     <div v-if="overview" class="grid grid-cols-1 gap-6 lg:grid-cols-12">
       <!-- Left: Health + Realtime -->
@@ -1189,7 +1207,7 @@ function handleToolbarRefresh() {
             </div>
             <div class="flex justify-between">
               <span class="text-gray-500">{{ t('admin.ops.outputAmount') }}:</span>
-              <span class="font-bold text-gray-900 dark:text-white">{{ totalTokensLabel }}</span>
+              <span class="font-bold text-gray-900 dark:text-white">{{ outputAmountLabel }}</span>
             </div>
             <div class="flex justify-between">
               <span class="text-gray-500">{{ t('admin.ops.avgQps') }}:</span>
@@ -1197,8 +1215,11 @@ function handleToolbarRefresh() {
             </div>
             <div class="flex justify-between">
               <span class="text-gray-500">{{ t('admin.ops.avgOutput') }}:</span>
-              <span class="font-bold text-gray-900 dark:text-white">{{ tpsAvgLabel }}</span>
+              <span class="font-bold text-gray-900 dark:text-white">{{ averageOutputLabel }}</span>
             </div>
+            <p v-if="measured?.missing" class="text-gray-500 dark:text-gray-400">
+              {{ t('admin.ops.partialOutputMeasurement') }}
+            </p>
           </div>
         </div>
 
@@ -1245,7 +1266,7 @@ function handleToolbarRefresh() {
               v-if="!props.fullscreen"
               class="text-[10px] font-bold text-blue-500 hover:underline"
               type="button"
-              :disabled="loading || output?.ttft.p99_ms == null"
+              :disabled="loading || ttftP99Ms == null"
               @click="openDetails({ title: t('admin.ops.ttftLabel'), sort: 'ttft_desc' })"
             >
               {{ t('admin.ops.requestDetails.details') }}
@@ -1329,11 +1350,11 @@ function handleToolbarRefresh() {
           <div class="mt-3 space-y-1 text-xs">
             <div class="flex justify-between">
               <span class="text-gray-500">{{ t('admin.ops.errorCountExcl429529') }}:</span>
-              <span class="font-bold text-gray-900 dark:text-white">{{ hasFullDeliveryCoverage && measured ? formatNumber(measured.attempt_errors) : '—' }}</span>
+              <span class="font-bold text-gray-900 dark:text-white">{{ measured ? formatNumber(measured.attempt_errors) : '—' }}</span>
             </div>
             <div class="flex justify-between">
               <span class="text-gray-500">429/529:</span>
-              <span class="font-bold text-gray-900 dark:text-white">{{ hasFullDeliveryCoverage && measured ? formatNumber(measured.limited_attempts) : '—' }}</span>
+              <span class="font-bold text-gray-900 dark:text-white">{{ measured ? formatNumber(measured.limited_attempts) : '—' }}</span>
             </div>
           </div>
         </div>
@@ -1345,18 +1366,18 @@ function handleToolbarRefresh() {
             <HelpTooltip v-if="!props.fullscreen" :content="t('admin.ops.tooltips.outputTps')" />
           </div>
           <div class="mt-2 flex flex-wrap items-baseline gap-2">
-            <div class="text-3xl font-black text-gray-900 dark:text-white" data-testid="output-tps-p50">{{ output?.speed.p50?.toFixed(1) ?? '—' }}</div>
-            <span class="whitespace-nowrap text-xs font-bold text-gray-400">{{ unitLabel(output?.speed_unit) }} (P50)</span>
+            <div class="text-3xl font-black text-gray-900 dark:text-white" data-testid="output-tps-p50">{{ measured?.speed.p50?.toFixed(1) ?? '—' }}</div>
+            <span class="whitespace-nowrap text-xs font-bold text-gray-400">{{ unitLabel(measured?.speed_unit) }} (P50)</span>
           </div>
           <div class="mt-3 grid grid-cols-1 gap-x-3 gap-y-1 text-xs 2xl:grid-cols-2">
             <div v-for="metric in ['p5', 'p10', 'avg'] as const" :key="metric" class="flex items-baseline gap-1 whitespace-nowrap">
               <span class="text-gray-500">{{ metric === 'avg' ? 'Avg' : metric.toUpperCase() }}:</span>
-              <span class="font-bold text-gray-900 dark:text-white" :data-testid="`output-tps-${metric}`">{{ output?.speed[metric]?.toFixed(1) ?? '—' }}</span>
-              <span class="text-gray-400">{{ unitLabel(output?.speed_unit) }}</span>
+              <span class="font-bold text-gray-900 dark:text-white" :data-testid="`output-tps-${metric}`">{{ measured?.speed[metric]?.toFixed(1) ?? '—' }}</span>
+              <span class="text-gray-400">{{ unitLabel(measured?.speed_unit) }}</span>
             </div>
           </div>
           <div class="mt-2 text-xs text-gray-500" data-testid="output-tps-samples">
-            {{ t('admin.ops.outputTpsSamples', { count: output ? formatNumber(output.speed.sample_count) : '—' }) }}
+            {{ t('admin.ops.outputTpsSamples', { count: measured ? formatNumber(measured.speed.sample_count) : '—' }) }}
           </div>
         </div>
       </div>

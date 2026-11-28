@@ -89,6 +89,50 @@ CREATE TEMP TABLE ops_error_logs (id bigint,created_at timestamptz,request_id te
 		require.NoError(t, err)
 		require.Len(t, groups, 1)
 		require.EqualValues(t, 2, groups[0].RequestCount)
+
+		t.Run("incomplete and boundary samples do not affect TTFT", func(t *testing.T) {
+			incomplete := row
+			incomplete.ID = uuid.NewString()
+			incomplete.RequestID = incomplete.ID
+			incomplete.Incomplete = true
+			incomplete.FirstMs = new(9500.)
+			incomplete.Attempts = 1
+			incomplete.UpstreamErrors = 0
+			incomplete.Counts = opsdelivery.Counts{Chars: 20, UnknownChars: 20}
+			boundaryStart := start.Add(500 * time.Millisecond)
+			boundaryEnd := f.EndTime.Add(500 * time.Millisecond)
+			var boundaryRows []opsdelivery.Row
+			for _, ended := range []time.Time{start.Add(time.Second), f.EndTime.Add(250 * time.Millisecond)} {
+				boundaryID := uuid.NewString()
+				boundaryRows = append(boundaryRows, opsdelivery.Row{
+					ID: boundaryID, RequestID: boundaryID, Started: ended.Add(-time.Second), Ended: &ended,
+					Platform: f.Platform, GroupID: group, Outcome: "completed", FirstMs: new(500.),
+				})
+			}
+			require.NoError(t, repo.SaveDelivery(ctx, append(boundaryRows, incomplete),
+				[]opsdelivery.Bucket{{ID: incomplete.ID, Bucket: second, Counts: incomplete.Counts}}, []time.Time{f.EndTime}))
+
+			partial := *f
+			partial.StartTime, partial.EndTime = boundaryStart, boundaryEnd
+			stats, err := repo.DeliveryWindow(ctx, &partial, false)
+			require.NoError(t, err)
+			require.True(t, stats.Missing)
+			require.EqualValues(t, 100, stats.Output)
+			require.EqualValues(t, 10, stats.Rate.Avg)
+			require.EqualValues(t, 3, stats.Attempts)
+			require.EqualValues(t, 1, stats.Speed.SampleCount)
+			require.EqualValues(t, 20, *stats.Speed.P50)
+			require.EqualValues(t, 2000, *stats.TTFT.P99)
+
+			items, total, err := repo.ListRequestDetails(ctx, &service.OpsRequestDetailFilter{
+				StartTime: &boundaryStart, EndTime: &boundaryEnd, Platform: f.Platform, GroupID: &group, Sort: "ttft_desc",
+			})
+			require.NoError(t, err)
+			require.EqualValues(t, 1, total)
+			require.Len(t, items, 1)
+			require.Equal(t, id, items[0].RequestID)
+			require.Equal(t, *stats.TTFT.P99, *items[0].FirstTokenMs)
+		})
 	})
 
 	t.Run("exact percentiles across hours", func(t *testing.T) {

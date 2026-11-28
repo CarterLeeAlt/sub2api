@@ -80,12 +80,16 @@ func (r *opsRepository) addDeliveryTrend(ctx context.Context, f *service.OpsDash
 	return rows.Err()
 }
 
-func (r *opsRepository) DeliveryWindow(ctx context.Context, f *service.OpsDashboardFilter, realtime bool) (*service.DeliveryWindow, error) {
-	end := f.EndTime.UTC().Truncate(opsdelivery.Window)
-	start := f.StartTime.UTC().Truncate(opsdelivery.Window)
-	if !realtime && start.Before(f.StartTime) {
+func opsDeliveryTimeBounds(startTime, endTime time.Time, realtime bool) (time.Time, time.Time) {
+	start := startTime.UTC().Truncate(opsdelivery.Window)
+	if !realtime && start.Before(startTime) {
 		start = start.Add(opsdelivery.Window)
 	}
+	return start, endTime.UTC().Truncate(opsdelivery.Window)
+}
+
+func (r *opsRepository) DeliveryWindow(ctx context.Context, f *service.OpsDashboardFilter, realtime bool) (*service.DeliveryWindow, error) {
+	start, end := opsDeliveryTimeBounds(f.StartTime, f.EndTime, realtime)
 	args := []any{start, end, f.Platform, f.GroupID}
 	d := &service.DeliveryWindow{Unit: "char", SpeedUnit: "char"}
 	const window = deliverySeries + `
@@ -116,10 +120,12 @@ func (r *opsRepository) deliverySamples(ctx context.Context, args []any, d *serv
 	var err error
 	var exact bool
 	const samples = `WITH finished AS (SELECT r.*,extract(epoch from ended_at-started_at)*1000 duration FROM ops_delivery_requests r WHERE ended_at >=$1 AND ended_at<$2 ` + deliveryScope + ` AND EXISTS(SELECT 1 FROM ops_delivery_coverage c WHERE c.bucket=date_bin('5 seconds',r.ended_at,timestamptz 'epoch'))), rates AS (
- SELECT *, coalesce(bool_and(unknown_chars=0) FILTER(WHERE span_ms>0 AND NOT incomplete_measurement) OVER(),false) exact FROM finished), metrics AS (SELECT *,CASE WHEN span_ms>0 AND NOT incomplete_measurement THEN (CASE WHEN exact THEN tokens-first_tokens ELSE chars-first_chars END)*1000.0/span_ms END speed FROM rates)
+ SELECT *, coalesce(bool_and(unknown_chars=0) FILTER(WHERE span_ms>0 AND NOT incomplete_measurement) OVER(),false) exact FROM finished), metrics AS (
+ SELECT *, CASE WHEN span_ms>0 AND NOT incomplete_measurement THEN (CASE WHEN exact THEN tokens-first_tokens ELSE chars-first_chars END)*1000.0/span_ms END speed,
+ CASE WHEN NOT incomplete_measurement THEN first_ms END AS measured_first_ms FROM rates)
  SELECT count(*) FILTER(WHERE outcome='completed'),count(*) FILTER(WHERE outcome='failed'),count(*) FILTER(WHERE outcome='limited'),count(*) FILTER(WHERE outcome='cancelled'),coalesce(sum(attempts),0),coalesce(sum(upstream_errors),0),coalesce(sum(limited_attempts),0),coalesce(bool_or(incomplete_measurement),false),coalesce(bool_or(exact),false),count(speed),
  percentile_cont(.05) within group(order by speed),percentile_cont(.1) within group(order by speed),percentile_cont(.5) within group(order by speed),avg(speed),
- round(percentile_cont(.5) within group(order by first_ms))::int,round(percentile_cont(.9) within group(order by first_ms))::int,round(percentile_cont(.95) within group(order by first_ms))::int,round(percentile_cont(.99) within group(order by first_ms))::int,round(avg(first_ms))::int,round(max(first_ms))::int,
+  round(percentile_cont(.5) within group(order by measured_first_ms))::int,round(percentile_cont(.9) within group(order by measured_first_ms))::int,round(percentile_cont(.95) within group(order by measured_first_ms))::int,round(percentile_cont(.99) within group(order by measured_first_ms))::int,round(avg(measured_first_ms))::int,round(max(measured_first_ms))::int,
  round(percentile_cont(.5) within group(order by duration))::int,round(percentile_cont(.9) within group(order by duration))::int,round(percentile_cont(.95) within group(order by duration))::int,round(percentile_cont(.99) within group(order by duration))::int,round(avg(duration))::int,round(max(duration))::int FROM metrics`
 	var missing bool
 	p := &d.TTFT
