@@ -2,7 +2,6 @@ package service
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"strings"
 	"testing"
@@ -85,14 +84,11 @@ func TestOpsServiceListSystemLogs_RepoErrorMapped(t *testing.T) {
 }
 
 func TestOpsServiceCleanupSystemLogs_SuccessAndAudit(t *testing.T) {
-	var audit *OpsSystemLogCleanupAudit
+	var audit OpsSystemLogCleanupAudit
 	repo := &opsRepoMock{
-		DeleteSystemLogsFn: func(ctx context.Context, filter *OpsSystemLogCleanupFilter) (int64, error) {
-			return 3, nil
-		},
-		InsertSystemLogCleanupAuditFn: func(ctx context.Context, input *OpsSystemLogCleanupAudit) error {
+		DeleteSystemLogsWithAuditFn: func(_ context.Context, _ *OpsSystemLogCleanupFilter, input OpsSystemLogCleanupAudit) (int64, error) {
 			audit = input
-			return nil
+			return 3, nil
 		},
 	}
 	svc := NewOpsService(repo, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
@@ -117,8 +113,8 @@ func TestOpsServiceCleanupSystemLogs_SuccessAndAudit(t *testing.T) {
 	if deleted != 3 {
 		t.Fatalf("deleted=%d, want 3", deleted)
 	}
-	if audit == nil {
-		t.Fatalf("expected cleanup audit")
+	if audit.OperatorID != 99 || audit.CreatedAt.IsZero() {
+		t.Fatalf("missing audit operator or timestamp: %+v", audit)
 	}
 	if !strings.Contains(audit.Conditions, `"host":"api-node-1"`) {
 		t.Fatalf("audit conditions should include host: %s", audit.Conditions)
@@ -148,8 +144,8 @@ func TestOpsServiceCleanupSystemLogs_RepoUnavailableAndInvalidOperator(t *testin
 
 func TestOpsServiceCleanupSystemLogs_FilterRequired(t *testing.T) {
 	repo := &opsRepoMock{
-		DeleteSystemLogsFn: func(ctx context.Context, filter *OpsSystemLogCleanupFilter) (int64, error) {
-			return 0, errors.New("cleanup requires at least one filter condition")
+		DeleteSystemLogsWithAuditFn: func(_ context.Context, _ *OpsSystemLogCleanupFilter, _ OpsSystemLogCleanupAudit) (int64, error) {
+			return 0, ErrSystemLogCleanupFilterRequired
 		},
 	}
 	svc := NewOpsService(repo, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
@@ -178,8 +174,8 @@ func TestOpsServiceCleanupSystemLogs_InvalidRange(t *testing.T) {
 
 func TestOpsServiceCleanupSystemLogs_NoRowsAndInternalError(t *testing.T) {
 	repo := &opsRepoMock{
-		DeleteSystemLogsFn: func(ctx context.Context, filter *OpsSystemLogCleanupFilter) (int64, error) {
-			return 0, sql.ErrNoRows
+		DeleteSystemLogsWithAuditFn: func(_ context.Context, _ *OpsSystemLogCleanupFilter, _ OpsSystemLogCleanupAudit) (int64, error) {
+			return 0, nil
 		},
 	}
 	svc := NewOpsService(repo, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
@@ -190,7 +186,7 @@ func TestOpsServiceCleanupSystemLogs_NoRowsAndInternalError(t *testing.T) {
 		t.Fatalf("expected no rows shortcut, deleted=%d err=%v", deleted, err)
 	}
 
-	repo.DeleteSystemLogsFn = func(ctx context.Context, filter *OpsSystemLogCleanupFilter) (int64, error) {
+	repo.DeleteSystemLogsWithAuditFn = func(_ context.Context, _ *OpsSystemLogCleanupFilter, _ OpsSystemLogCleanupAudit) (int64, error) {
 		return 0, errors.New("boom")
 	}
 	if _, err := svc.CleanupSystemLogs(context.Background(), &OpsSystemLogCleanupFilter{
@@ -200,21 +196,18 @@ func TestOpsServiceCleanupSystemLogs_NoRowsAndInternalError(t *testing.T) {
 	}
 }
 
-func TestOpsServiceCleanupSystemLogs_AuditFailureIgnored(t *testing.T) {
+func TestOpsServiceCleanupSystemLogs_AuditFailureReturned(t *testing.T) {
 	repo := &opsRepoMock{
-		DeleteSystemLogsFn: func(ctx context.Context, filter *OpsSystemLogCleanupFilter) (int64, error) {
-			return 5, nil
-		},
-		InsertSystemLogCleanupAuditFn: func(ctx context.Context, input *OpsSystemLogCleanupAudit) error {
-			return errors.New("audit down")
+		DeleteSystemLogsWithAuditFn: func(_ context.Context, _ *OpsSystemLogCleanupFilter, _ OpsSystemLogCleanupAudit) (int64, error) {
+			return 0, errors.New("audit down")
 		},
 	}
 	svc := NewOpsService(repo, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	deleted, err := svc.CleanupSystemLogs(context.Background(), &OpsSystemLogCleanupFilter{
 		RequestID: "r1",
 	}, 1)
-	if err != nil || deleted != 5 {
-		t.Fatalf("audit failure should not break cleanup, deleted=%d err=%v", deleted, err)
+	if err == nil || deleted != 0 || !strings.Contains(err.Error(), "OPS_SYSTEM_LOG_CLEANUP_FAILED") {
+		t.Fatalf("audit failure must fail cleanup, deleted=%d err=%v", deleted, err)
 	}
 }
 

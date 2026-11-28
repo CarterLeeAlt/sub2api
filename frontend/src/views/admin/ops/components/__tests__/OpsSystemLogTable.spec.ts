@@ -223,6 +223,24 @@ describe('system log search and health', () => {
     wrapper.unmount()
   })
 
+  it('keeps the current logs visible when cleanup cannot write its audit', async () => {
+    mockCleanupSystemLogs.mockRejectedValueOnce({
+      reason: 'OPS_SYSTEM_LOG_CLEANUP_FAILED',
+      message: 'Failed to cleanup system logs',
+    })
+    const wrapper = mountTable()
+    await flushPromises()
+
+    await button(wrapper, 'cleanCurrentFilters').trigger('click')
+    await flushPromises()
+
+    expect(mockShowError).toHaveBeenCalledWith('admin.ops.systemLogs.cleanupFailed')
+    expect(mockListSystemLogs).toHaveBeenCalledOnce()
+    expect(wrapper.text()).toContain('request failed')
+    expect(button(wrapper, 'cleanCurrentFilters').attributes('disabled')).toBeUndefined()
+    wrapper.unmount()
+  })
+
   it('ignores a slower previous search and blocks cleanup after a failed query', async () => {
     const wrapper = mountTable()
     await flushPromises()

@@ -335,6 +335,7 @@ const cleanupCurrentFilter = async () => {
     console.error('[OpsSystemLogTable] Failed to cleanup logs', err)
     appStore.showError(
       extractApiErrorMessage(err, t('admin.ops.systemLogs.cleanupFailed'), {
+        OPS_SYSTEM_LOG_CLEANUP_FAILED: t('admin.ops.systemLogs.cleanupFailed'),
         OPS_SYSTEM_LOG_CLEANUP_RANGE_REQUIRED: t('admin.ops.systemLogs.cleanupRangeRequired'),
         OPS_SYSTEM_LOG_CLEANUP_INVALID_RANGE: t('admin.ops.systemLogs.cleanupInvalidRange')
       })

@@ -1,10 +1,124 @@
 package service
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
 )
+
+type auditClearTestRepository struct {
+	AuditLogRepository
+	insertBatch func(context.Context, []*AuditLog) (int64, error)
+	clear       func(context.Context, AuditLog) (int64, error)
+}
+
+func (r auditClearTestRepository) BatchInsert(ctx context.Context, entries []*AuditLog) (int64, error) {
+	return r.insertBatch(ctx, entries)
+}
+
+func (r auditClearTestRepository) ClearAllWithAudit(ctx context.Context, trace AuditLog) (int64, error) {
+	return r.clear(ctx, trace)
+}
+
+func TestAuditLogClearAllKeepsEntriesQueuedDuringClear(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	drainStarted := make(chan struct{})
+	finishDrain := make(chan struct{})
+	clearSnapshot := make(chan []string, 1)
+	newWrite := make(chan struct{}, 1)
+	var stored []string
+	repo := auditClearTestRepository{
+		insertBatch: func(ctx context.Context, batch []*AuditLog) (int64, error) {
+			if len(stored) == 0 {
+				close(drainStarted)
+				select {
+				case <-finishDrain:
+				case <-ctx.Done():
+					return 0, ctx.Err()
+				}
+			}
+			for _, entry := range batch {
+				stored = append(stored, entry.Action)
+				if entry.Action == "after-clear" {
+					newWrite <- struct{}{}
+				}
+			}
+			return int64(len(batch)), nil
+		},
+		clear: func(_ context.Context, trace AuditLog) (int64, error) {
+			deleted := int64(len(stored))
+			clearSnapshot <- stored
+			stored = []string{trace.Action}
+			return deleted, nil
+		},
+	}
+	service := NewAuditLogService(repo, nil)
+	t.Cleanup(service.Stop)
+	for range auditLogBatchSize + 1 {
+		service.Record(&AuditLog{Action: "before-clear"})
+	}
+	type clearResult struct {
+		deleted int64
+		err     error
+	}
+	finished := make(chan clearResult, 1)
+	go func() {
+		deleted, err := service.ClearAll(ctx, AuditLog{})
+		finished <- clearResult{deleted: deleted, err: err}
+	}()
+	select {
+	case <-drainStarted:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	service.Record(&AuditLog{Action: "after-clear"})
+	service.Start()
+	close(finishDrain)
+
+	select {
+	case result := <-finished:
+		require.NoError(t, result.err)
+		require.EqualValues(t, auditLogBatchSize+1, result.deleted)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	require.NotContains(t, <-clearSnapshot, "after-clear")
+	select {
+	case <-newWrite:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	service.Stop()
+	require.Equal(t, []string{AuditActionAuditLogClear, "after-clear"}, stored)
+}
+
+func TestAuditLogClearAllPreservesPendingEntriesOnFlushFailure(t *testing.T) {
+	writeErr := errors.New("audit batch write failed")
+	cleared := false
+	repo := auditClearTestRepository{
+		insertBatch: func(context.Context, []*AuditLog) (int64, error) {
+			return 0, writeErr
+		},
+		clear: func(context.Context, AuditLog) (int64, error) {
+			cleared = true
+			return 0, nil
+		},
+	}
+	service := NewAuditLogService(repo, nil)
+	t.Cleanup(service.Stop)
+	service.Record(&AuditLog{Action: "before-clear"})
+	deleted, err := service.ClearAll(t.Context(), AuditLog{})
+	require.ErrorIs(t, err, writeErr)
+	require.Zero(t, deleted)
+	require.False(t, cleared)
+	require.Equal(t, 1, service.Health().Pending)
+}
 
 func TestMaskAuditCredential(t *testing.T) {
 	cases := []struct {

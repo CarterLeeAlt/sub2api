@@ -4,15 +4,18 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/require"
 )
 
 type responseEnvelope struct {
@@ -25,6 +28,7 @@ type opsSystemLogCaptureRepo struct {
 	service.OpsRepository
 	listFilter    *service.OpsSystemLogFilter
 	cleanupFilter *service.OpsSystemLogCleanupFilter
+	cleanupErr    error
 }
 
 func (r *opsSystemLogCaptureRepo) ListSystemLogs(_ context.Context, filter *service.OpsSystemLogFilter) (*service.OpsSystemLogList, error) {
@@ -32,13 +36,12 @@ func (r *opsSystemLogCaptureRepo) ListSystemLogs(_ context.Context, filter *serv
 	return &service.OpsSystemLogList{Logs: []*service.OpsSystemLog{}, Page: filter.Page, PageSize: filter.PageSize}, nil
 }
 
-func (r *opsSystemLogCaptureRepo) DeleteSystemLogs(_ context.Context, filter *service.OpsSystemLogCleanupFilter) (int64, error) {
+func (r *opsSystemLogCaptureRepo) DeleteSystemLogsWithAudit(_ context.Context, filter *service.OpsSystemLogCleanupFilter, _ service.OpsSystemLogCleanupAudit) (int64, error) {
 	r.cleanupFilter = filter
+	if r.cleanupErr != nil {
+		return 0, r.cleanupErr
+	}
 	return 1, nil
-}
-
-func (r *opsSystemLogCaptureRepo) InsertSystemLogCleanupAudit(_ context.Context, _ *service.OpsSystemLogCleanupAudit) error {
-	return nil
 }
 
 func newOpsSystemLogTestRouter(handler *OpsHandler, withUser bool) *gin.Engine {
@@ -303,6 +306,22 @@ func TestOpsSystemLogHandler_CleanupRejectsUnsafeRange(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestOpsSystemLogHandler_CleanupAuditFailure(t *testing.T) {
+	repo := &opsSystemLogCaptureRepo{cleanupErr: errors.New("cleanup audit insert failed")}
+	svc := service.NewOpsService(repo, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	r := newOpsSystemLogTestRouter(NewOpsHandler(svc), true)
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/logs/cleanup", bytes.NewBufferString(`{"request_id":"r1","start_time":"2026-11-28T00:00:00Z","end_time":"2026-11-28T01:00:00Z"}`))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(w, req)
+
+	require.Equal(t, http.StatusInternalServerError, w.Code)
+	var result response.Response
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &result))
+	require.Equal(t, "OPS_SYSTEM_LOG_CLEANUP_FAILED", result.Reason)
+	require.Nil(t, result.Data)
 }
 
 func TestOpsSystemLogHandler_CleanupInvalidAPIKeyID(t *testing.T) {

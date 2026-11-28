@@ -1,5 +1,15 @@
 export default {
   audit: {
+    ingestion: {
+      title: 'Audit log write status',
+      refresh: 'Refresh write status',
+      pending: 'Pending entries / queue capacity',
+      oldest: 'Oldest pending entry',
+      dropped: 'Entries dropped when the queue was full',
+      retrying: 'The database write failed. Retrying.',
+      lastError: 'Most recent write error',
+      unavailable: 'Unable to load audit log write status.'
+    },
     title: 'Audit Logs',
     description: 'Records management-plane operations by admins and users. Header credentials keep only their first/last characters and request bodies are redacted. Entries cannot be deleted individually; clearing all requires two-factor verification.',
     clearAll: 'Clear All',

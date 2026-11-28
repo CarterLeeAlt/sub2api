@@ -1,14 +1,17 @@
 package repository
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"strings"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/google/uuid"
 )
 
 // auditLogRepository 审计日志仓储（raw SQL，append-only）。
@@ -34,6 +37,15 @@ func auditLogInsertValues(log *service.AuditLog) []any {
 	extraJSON := "{}"
 	if len(log.Extra) > 0 {
 		if encoded, err := json.Marshal(log.Extra); err == nil {
+			// PostgreSQL JSONB rejects a decoded NUL. Preserve escaped literal backslashes.
+			for i := 0; i < len(encoded); i++ {
+				if encoded[i] == '\\' {
+					if bytes.HasPrefix(encoded[i:], []byte(`\u0000`)) {
+						copy(encoded[i:], `\ufffd`)
+					}
+					i++
+				}
+			}
 			extraJSON = string(encoded)
 		}
 	}
@@ -50,7 +62,7 @@ func auditLogInsertValues(log *service.AuditLog) []any {
 		truncateString(log.RequestID, 64),
 		truncateString(log.ClientIP, 64),
 		truncateString(log.UserAgent, 512),
-		log.RequestBody,
+		auditLogText(log.RequestBody),
 		log.StatusCode,
 		log.LatencyMs,
 		extraJSON,
@@ -65,59 +77,33 @@ func (r *auditLogRepository) BatchInsert(ctx context.Context, logs []*service.Au
 		return 0, nil
 	}
 
-	tx, err := r.db.BeginTx(ctx, nil)
-	if err != nil {
-		return 0, err
-	}
-	stmt, err := tx.PrepareContext(ctx, `COPY audit_logs (
-		created_at, actor_user_id, actor_email, actor_role, auth_method,
-		credential_masked, action, method, path, request_id, client_ip, user_agent,
-		request_body, status_code, latency_ms, extra
-	) FROM STDIN`)
-	if err != nil {
-		_ = tx.Rollback()
-		return 0, err
-	}
-
-	var inserted int64
+	var values []string
+	args := make([]any, 0, len(logs)*17)
 	for _, log := range logs {
 		if log == nil {
 			continue
 		}
-		if _, err := stmt.ExecContext(ctx, auditLogInsertValues(log)...); err != nil {
-			_ = stmt.Close()
-			_ = tx.Rollback()
-			return inserted, err
+		row := append(auditLogInsertValues(log), nil)
+		if log.EventID != uuid.Nil {
+			row[len(row)-1] = log.EventID
 		}
-		inserted++
+		params := make([]string, len(row))
+		for i := range params {
+			params[i] = "$" + itoa(len(args)+i+1)
+		}
+		values = append(values, "("+strings.Join(params, ",")+")")
+		args = append(args, row...)
 	}
-
-	if _, err := stmt.ExecContext(ctx); err != nil {
-		_ = stmt.Close()
-		_ = tx.Rollback()
-		return inserted, err
+	if len(values) == 0 {
+		return 0, nil
 	}
-	if err := stmt.Close(); err != nil {
-		_ = tx.Rollback()
-		return inserted, err
+	query := "INSERT INTO audit_logs (" + auditLogInsertColumns + ", event_id) VALUES " +
+		strings.Join(values, ",") + " ON CONFLICT (event_id) DO NOTHING"
+	result, err := r.db.ExecContext(ctx, query, args...)
+	if err != nil {
+		return 0, err
 	}
-	if err := tx.Commit(); err != nil {
-		return inserted, err
-	}
-	return inserted, nil
-}
-
-func (r *auditLogRepository) Insert(ctx context.Context, log *service.AuditLog) error {
-	if r == nil || r.db == nil {
-		return fmt.Errorf("nil audit log repository")
-	}
-	if log == nil {
-		return fmt.Errorf("nil audit log")
-	}
-	query := `INSERT INTO audit_logs (` + auditLogInsertColumns + `)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`
-	_, err := r.db.ExecContext(ctx, query, auditLogInsertValues(log)...)
-	return err
+	return result.RowsAffected()
 }
 
 func buildAuditLogsWhere(filter *service.AuditLogFilter) (string, []any) {
@@ -308,23 +294,41 @@ func (r *auditLogRepository) GetByID(ctx context.Context, id int64) (*service.Au
 	return item, nil
 }
 
-func (r *auditLogRepository) Count(ctx context.Context) (int64, error) {
+func (r *auditLogRepository) ClearAllWithAudit(ctx context.Context, trace service.AuditLog) (int64, error) {
 	if r == nil || r.db == nil {
 		return 0, fmt.Errorf("nil audit log repository")
 	}
-	var total int64
-	if err := r.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM audit_logs").Scan(&total); err != nil {
-		return 0, err
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, fmt.Errorf("begin audit log clear: %w", err)
 	}
-	return total, nil
-}
+	defer func() { _ = tx.Rollback() }()
 
-func (r *auditLogRepository) TruncateAll(ctx context.Context) error {
-	if r == nil || r.db == nil {
-		return fmt.Errorf("nil audit log repository")
+	// Take the lock needed by TRUNCATE before counting, so the total matches the rows cleared.
+	if _, err := tx.ExecContext(ctx, "LOCK TABLE audit_logs IN ACCESS EXCLUSIVE MODE"); err != nil {
+		return 0, fmt.Errorf("lock audit logs for clear: %w", err)
 	}
-	_, err := r.db.ExecContext(ctx, "TRUNCATE TABLE audit_logs")
-	return err
+	var deleted int64
+	if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM audit_logs").Scan(&deleted); err != nil {
+		return 0, fmt.Errorf("count audit logs: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, "TRUNCATE TABLE audit_logs"); err != nil {
+		return 0, fmt.Errorf("truncate audit logs: %w", err)
+	}
+
+	extra := make(map[string]any, len(trace.Extra)+1)
+	maps.Copy(extra, trace.Extra)
+	extra["deleted_rows"] = deleted
+	trace.Extra = extra
+	query := `INSERT INTO audit_logs (` + auditLogInsertColumns + `)
+ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`
+	if _, err := tx.ExecContext(ctx, query, auditLogInsertValues(&trace)...); err != nil {
+		return 0, fmt.Errorf("write audit log clear trace: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("commit audit log clear: %w", err)
+	}
+	return deleted, nil
 }
 
 func (r *auditLogRepository) DeleteBefore(ctx context.Context, cutoff time.Time, batchSize int) (int64, error) {
@@ -353,7 +357,7 @@ func nullInt64Ptr(v *int64) any {
 }
 
 func truncateString(s string, max int) string {
-	s = strings.TrimSpace(s)
+	s = strings.TrimSpace(auditLogText(s))
 	if len(s) <= max {
 		return s
 	}
@@ -363,4 +367,9 @@ func truncateString(s string, max int) string {
 		runes = runes[:len(runes)-1]
 	}
 	return string(runes)
+}
+
+// PostgreSQL text requires valid UTF-8 and cannot contain NUL bytes.
+func auditLogText(s string) string {
+	return strings.ToValidUTF8(strings.ReplaceAll(s, "\x00", "\uFFFD"), "\uFFFD")
 }

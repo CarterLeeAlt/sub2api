@@ -9,6 +9,7 @@ import (
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/util/logredact"
+	"github.com/google/uuid"
 )
 
 // ErrAuditLogNotFound 审计日志不存在。
@@ -44,6 +45,7 @@ const (
 // AuditLog 一条管理面操作审计记录。
 type AuditLog struct {
 	ID               int64          `json:"id"`
+	EventID          uuid.UUID      `json:"-"`
 	CreatedAt        time.Time      `json:"created_at"`
 	ActorUserID      *int64         `json:"actor_user_id,omitempty"`
 	ActorEmail       string         `json:"actor_email"`
@@ -93,13 +95,10 @@ type AuditLogList struct {
 // 注意：接口刻意不提供单条删除能力——审计日志只允许追加与全量清空。
 type AuditLogRepository interface {
 	BatchInsert(ctx context.Context, logs []*AuditLog) (int64, error)
-	// Insert 同步写入单条（用于清空留痕等必须落库的记录）。
-	Insert(ctx context.Context, log *AuditLog) error
 	List(ctx context.Context, filter *AuditLogFilter) (*AuditLogList, error)
 	GetByID(ctx context.Context, id int64) (*AuditLog, error)
-	Count(ctx context.Context) (int64, error)
-	// TruncateAll 全量清空（TRUNCATE），返回前需调用方自行 Count 记录行数。
-	TruncateAll(ctx context.Context) error
+	// ClearAllWithAudit 统计、清空并写入留痕，三步在同一事务中完成。
+	ClearAllWithAudit(ctx context.Context, trace AuditLog) (int64, error)
 	// DeleteBefore 按保留期批量删除，返回本批删除行数（幂等，可多实例并发）。
 	DeleteBefore(ctx context.Context, cutoff time.Time, batchSize int) (int64, error)
 }

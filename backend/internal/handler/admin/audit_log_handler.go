@@ -84,6 +84,16 @@ func (h *AuditLogHandler) List(c *gin.Context) {
 	response.Paginated(c, result.Logs, int64(result.Total), result.Page, result.PageSize)
 }
 
+// Health 返回当前进程的审计写入队列状态。
+// GET /api/v1/admin/audit-logs/health
+func (h *AuditLogHandler) Health(c *gin.Context) {
+	if h.auditService == nil {
+		response.Error(c, http.StatusServiceUnavailable, "Audit log writer unavailable")
+		return
+	}
+	response.Success(c, h.auditService.Health())
+}
+
 // Get 查询单条审计日志详情（含脱敏后的请求体）。
 // GET /api/v1/admin/audit-logs/:id
 func (h *AuditLogHandler) Get(c *gin.Context) {
@@ -111,7 +121,7 @@ type auditLogClearRequest struct {
 //  1. 每次清空都必须现场验证 TOTP 码（不复用 step-up sudo 窗口）
 //  2. 未启用 TOTP 的管理员不允许清空
 //  3. 机器凭证（admin API key、MCP OAuth 等非浏览器会话）不允许清空
-//  4. 清空完成后同步写入一条留痕记录（操作者、IP、UA、删除行数）
+//  4. 清空和留痕在同一事务中提交（操作者、IP、UA、删除行数）
 func (h *AuditLogHandler) Clear(c *gin.Context) {
 	if reason, machine := middleware.MachineCredentialReason(c); machine {
 		response.ErrorWithDetails(c, http.StatusForbidden,
@@ -141,7 +151,7 @@ func (h *AuditLogHandler) Clear(c *gin.Context) {
 
 	uid := subject.UserID
 	role, _ := middleware.GetUserRoleFromContext(c)
-	trace := &service.AuditLog{
+	trace := service.AuditLog{
 		ActorUserID:      &uid,
 		ActorEmail:       c.GetString(middleware.ContextKeyAuthEmail),
 		ActorRole:        role,

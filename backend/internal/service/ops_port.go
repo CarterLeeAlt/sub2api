@@ -13,8 +13,7 @@ type OpsRepository interface {
 	ListRequestDetails(ctx context.Context, filter *OpsRequestDetailFilter) ([]*OpsRequestDetail, int64, error)
 	BatchInsertSystemLogs(ctx context.Context, inputs []*OpsInsertSystemLogInput) (int64, error)
 	ListSystemLogs(ctx context.Context, filter *OpsSystemLogFilter) (*OpsSystemLogList, error)
-	DeleteSystemLogs(ctx context.Context, filter *OpsSystemLogCleanupFilter) (int64, error)
-	InsertSystemLogCleanupAudit(ctx context.Context, input *OpsSystemLogCleanupAudit) error
+	DeleteSystemLogsWithAudit(ctx context.Context, filter *OpsSystemLogCleanupFilter, audit OpsSystemLogCleanupAudit) (int64, error)
 
 	UpdateErrorResolution(ctx context.Context, errorID int64, resolved bool, resolvedByUserID *int64, resolvedAt *time.Time) error
 
@@ -242,10 +241,9 @@ type OpsSystemLogList struct {
 }
 
 type OpsSystemLogCleanupAudit struct {
-	CreatedAt   time.Time
-	OperatorID  int64
-	Conditions  string
-	DeletedRows int64
+	CreatedAt  time.Time
+	OperatorID int64
+	Conditions string
 }
 
 type OpsSystemMetricsSnapshot struct {

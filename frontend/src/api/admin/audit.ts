@@ -47,11 +47,26 @@ export interface AuditLogQuery {
 
 export type AuditLogListResponse = PaginatedResponse<AuditLog>
 
+export interface AuditLogHealth {
+  pending: number
+  capacity: number
+  dropped: number
+  oldest_pending_at?: string
+  last_error?: string
+  last_error_at?: string
+  retrying: boolean
+}
+
 /**
  * List audit logs (paginated, filterable).
  */
 export async function list(params: AuditLogQuery): Promise<AuditLogListResponse> {
   const { data } = await apiClient.get('/admin/audit-logs', { params })
+  return data
+}
+
+export async function health(): Promise<AuditLogHealth> {
+  const { data } = await apiClient.get('/admin/audit-logs/health')
   return data
 }
 
@@ -75,6 +90,7 @@ export async function clear(totpCode: string): Promise<{ deleted: number }> {
 
 export const auditAPI = {
   list,
+  health,
   get,
   clear
 }

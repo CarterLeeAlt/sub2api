@@ -1,5 +1,15 @@
 export default {
   audit: {
+    ingestion: {
+      title: '审计写入状态',
+      refresh: '刷新写入状态',
+      pending: '待写入条数 / 队列容量',
+      oldest: '最早待写时间',
+      dropped: '队列满时丢弃的条数',
+      retrying: '数据库写入失败，正在重试。',
+      lastError: '最近写入错误',
+      unavailable: '无法读取审计写入状态。'
+    },
     title: '操作日志',
     description: '记录管理员与用户的管理面操作，请求头凭证仅保留首尾、请求体已脱敏。日志无法单条删除，全量清理需二次验证。',
     clearAll: '全部清理',

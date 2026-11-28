@@ -828,7 +828,7 @@ LIMIT $` + itoa(len(args)+1) + ` OFFSET $` + itoa(len(args)+2)
 	}, nil
 }
 
-func (r *opsRepository) DeleteSystemLogs(ctx context.Context, filter *service.OpsSystemLogCleanupFilter) (int64, error) {
+func (r *opsRepository) DeleteSystemLogsWithAudit(ctx context.Context, filter *service.OpsSystemLogCleanupFilter, audit service.OpsSystemLogCleanupAudit) (int64, error) {
 	if r == nil || r.db == nil {
 		return 0, fmt.Errorf("nil ops repository")
 	}
@@ -838,37 +838,24 @@ func (r *opsRepository) DeleteSystemLogs(ctx context.Context, filter *service.Op
 
 	where, args, hasConstraint := buildOpsSystemLogsCleanupWhere(filter)
 	if !hasConstraint {
-		return 0, fmt.Errorf("cleanup requires at least one filter condition")
+		return 0, service.ErrSystemLogCleanupFilterRequired
 	}
 
-	query := "DELETE FROM ops_system_logs l " + where
-	res, err := r.db.ExecContext(ctx, query, args...)
+	// The delete and its audit are one PostgreSQL statement, so an audit write
+	// failure rolls back the delete as well.
+	query := fmt.Sprintf(`WITH deleted AS (
+  DELETE FROM ops_system_logs l %s RETURNING 1
+)
+INSERT INTO ops_system_log_cleanup_audits (created_at, operator_id, conditions, deleted_rows)
+SELECT $%d, $%d, $%d, count(*) FROM deleted
+RETURNING deleted_rows`, where, len(args)+1, len(args)+2, len(args)+3)
+	args = append(args, audit.CreatedAt.UTC(), audit.OperatorID, audit.Conditions)
+	var deleted int64
+	err := r.db.QueryRowContext(ctx, query, args...).Scan(&deleted)
 	if err != nil {
 		return 0, err
 	}
-	return res.RowsAffected()
-}
-
-func (r *opsRepository) InsertSystemLogCleanupAudit(ctx context.Context, input *service.OpsSystemLogCleanupAudit) error {
-	if r == nil || r.db == nil {
-		return fmt.Errorf("nil ops repository")
-	}
-	if input == nil {
-		return fmt.Errorf("nil input")
-	}
-	createdAt := input.CreatedAt
-	if createdAt.IsZero() {
-		createdAt = time.Now().UTC()
-	}
-	_, err := r.db.ExecContext(ctx, `
-INSERT INTO ops_system_log_cleanup_audits (
-  created_at,
-  operator_id,
-  conditions,
-  deleted_rows
-) VALUES ($1,$2,$3,$4)
-`, createdAt.UTC(), input.OperatorID, input.Conditions, input.DeletedRows)
-	return err
+	return deleted, nil
 }
 
 var likePatternReplacer = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)

@@ -3,6 +3,44 @@
     <TablePageLayout>
       <!-- Filters -->
       <template #filters>
+        <section class="card mb-4 p-4" :aria-label="t('admin.audit.ingestion.title')">
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <h2 class="text-sm font-semibold text-gray-900 dark:text-white">{{ t('admin.audit.ingestion.title') }}</h2>
+            <button type="button" class="btn btn-secondary" :disabled="healthLoading" @click="fetchHealth">
+              {{ t('admin.audit.ingestion.refresh') }}
+            </button>
+          </div>
+          <div aria-live="polite" class="mt-2 space-y-2 text-sm text-gray-600 dark:text-gray-300">
+            <p v-if="healthUnavailable">{{ t('admin.audit.ingestion.unavailable') }}</p>
+            <p v-else-if="!auditHealth">{{ t('common.loading') }}</p>
+            <template v-else>
+              <dl class="flex flex-wrap gap-x-6 gap-y-2">
+                <div>
+                  <dt class="text-xs text-gray-500 dark:text-gray-400">{{ t('admin.audit.ingestion.pending') }}</dt>
+                  <dd class="font-medium tabular-nums">{{ auditHealth.pending }} / {{ auditHealth.capacity }}</dd>
+                </div>
+                <div>
+                  <dt class="text-xs text-gray-500 dark:text-gray-400">{{ t('admin.audit.ingestion.oldest') }}</dt>
+                  <dd>{{ auditHealth.oldest_pending_at ? formatTime(auditHealth.oldest_pending_at) : '—' }}</dd>
+                </div>
+                <div v-if="auditHealth.dropped > 0">
+                  <dt class="text-xs text-gray-500 dark:text-gray-400">{{ t('admin.audit.ingestion.dropped') }}</dt>
+                  <dd class="font-medium text-amber-700 dark:text-amber-300">{{ auditHealth.dropped }}</dd>
+                </div>
+              </dl>
+              <p v-if="auditHealth.retrying" class="font-medium text-amber-700 dark:text-amber-300">
+                {{ t('admin.audit.ingestion.retrying') }}
+              </p>
+              <details v-if="auditHealth.last_error">
+                <summary class="cursor-pointer">
+                  {{ t('admin.audit.ingestion.lastError') }}
+                  <span v-if="auditHealth.last_error_at">{{ formatTime(auditHealth.last_error_at) }}</span>
+                </summary>
+                <p class="mt-1 break-words">{{ auditHealth.last_error }}</p>
+              </details>
+            </template>
+          </div>
+        </section>
         <div class="card p-4 sm:p-6">
           <div class="flex flex-wrap items-end justify-between gap-4">
             <!-- Left: filter fields -->
@@ -357,6 +395,7 @@ import { useLatestRequest } from '@/composables/useLatestRequest'
 import { usePageVisible } from '@/composables/usePageVisible'
 import { useI18n } from 'vue-i18n'
 import { adminAPI, type AuditLog } from '@/api/admin'
+import type { AuditLogHealth } from '@/api/admin/audit'
 import { totpAPI } from '@/api'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import TablePageLayout from '@/components/layout/TablePageLayout.vue'
@@ -377,6 +416,9 @@ const logs = ref<AuditLog[]>([])
 const total = ref(0)
 const page = ref(1)
 const pageSize = ref(20)
+const auditHealth = ref<AuditLogHealth | null>(null)
+const healthLoading = ref(false)
+const healthUnavailable = ref(false)
 
 const filters = reactive({
   q: '',
@@ -537,8 +579,26 @@ function buildQuery() {
 }
 
 const beginLogRequest = useLatestRequest()
+const beginHealthRequest = useLatestRequest()
+
+async function fetchHealth() {
+  const current = beginHealthRequest()
+  healthLoading.value = true
+  try {
+    const result = await adminAPI.audit.health()
+    if (!current()) return
+    auditHealth.value = result
+    healthUnavailable.value = false
+  } catch {
+    if (current()) healthUnavailable.value = true
+  } finally {
+    if (current()) healthLoading.value = false
+  }
+}
+
 async function fetchLogs() {
   const current = beginLogRequest()
+  void fetchHealth()
   loading.value = true
   try {
     const res = await adminAPI.audit.list(buildQuery())

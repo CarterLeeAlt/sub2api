@@ -5,14 +5,19 @@ import (
 	"fmt"
 	"os"
 	"sync"
-	"sync/atomic"
 	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/util/logredact"
+	"github.com/google/uuid"
 )
 
 const (
 	auditLogQueueCapacity = 4096
 	auditLogBatchSize     = 100
 	auditLogFlushInterval = time.Second
+	auditLogWriteTimeout  = 5 * time.Second
+	auditLogRetryMaxDelay = 30 * time.Second
+	auditLogClearTimeout  = 5 * time.Second
 
 	auditRetentionCheckInterval = 24 * time.Hour
 	auditRetentionStartupDelay  = 5 * time.Minute
@@ -26,15 +31,27 @@ type AuditLogService struct {
 	repo           AuditLogRepository
 	settingService *SettingService
 
-	queue chan *AuditLog
+	mu      sync.Mutex
+	started bool
+	queue   []*AuditLog
+	wake    chan struct{}
+	health  AuditLogHealth
+
+	writeGate chan struct{}
 
 	ctx    context.Context
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
+}
 
-	droppedCount uint64
-	writeFailed  uint64
-	writtenCount uint64
+type AuditLogHealth struct {
+	Pending       int        `json:"pending"`
+	Capacity      int        `json:"capacity"`
+	Dropped       uint64     `json:"dropped"`
+	OldestPending *time.Time `json:"oldest_pending_at,omitempty"`
+	LastError     string     `json:"last_error,omitempty"`
+	LastErrorAt   *time.Time `json:"last_error_at,omitempty"`
+	Retrying      bool       `json:"retrying"`
 }
 
 func NewAuditLogService(repo AuditLogRepository, settingService *SettingService) *AuditLogService {
@@ -42,7 +59,9 @@ func NewAuditLogService(repo AuditLogRepository, settingService *SettingService)
 	return &AuditLogService{
 		repo:           repo,
 		settingService: settingService,
-		queue:          make(chan *AuditLog, auditLogQueueCapacity),
+		queue:          make([]*AuditLog, 0, auditLogQueueCapacity),
+		wake:           make(chan struct{}, 1),
+		writeGate:      make(chan struct{}, 1),
 		ctx:            ctx,
 		cancel:         cancel,
 	}
@@ -53,6 +72,12 @@ func (s *AuditLogService) Start() {
 	if s == nil || s.repo == nil {
 		return
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.started || s.ctx.Err() != nil {
+		return
+	}
+	s.started = true
 	s.wg.Add(2)
 	go s.runWriter()
 	go s.runRetentionLoop()
@@ -63,28 +88,60 @@ func (s *AuditLogService) Stop() {
 	if s == nil {
 		return
 	}
+	s.mu.Lock()
 	s.cancel()
+	s.mu.Unlock()
 	s.wg.Wait()
 }
 
-// Record 非阻塞入队一条审计记录；队列打满时丢弃并计数（管理面流量下几乎不可能发生）。
+// Record 将审计记录加入内存队列；队列满时丢弃新记录并计数。
 func (s *AuditLogService) Record(entry *AuditLog) {
 	if s == nil || entry == nil {
 		return
 	}
-	if entry.CreatedAt.IsZero() {
-		entry.CreatedAt = time.Now().UTC()
-	}
-	select {
-	case <-s.ctx.Done():
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.ctx.Err() != nil {
 		return
-	default:
 	}
-	select {
-	case s.queue <- entry:
-	default:
-		atomic.AddUint64(&s.droppedCount, 1)
+	if len(s.queue) == cap(s.queue) {
+		s.health.Dropped++
+		return
 	}
+	queued := *entry
+	queued.EventID = uuid.New()
+	if queued.CreatedAt.IsZero() {
+		queued.CreatedAt = time.Now().UTC()
+	}
+	s.queue = append(s.queue, &queued)
+	if len(s.queue) == auditLogBatchSize {
+		select {
+		case s.wake <- struct{}{}:
+		default:
+		}
+	}
+}
+
+func (s *AuditLogService) Health() AuditLogHealth {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	health := s.health
+	health.Pending = len(s.queue)
+	health.Capacity = cap(s.queue)
+	var oldest time.Time
+	for _, entry := range s.queue {
+		if oldest.IsZero() || entry.CreatedAt.Before(oldest) {
+			oldest = entry.CreatedAt
+		}
+	}
+	if !oldest.IsZero() {
+		health.OldestPending = &oldest
+	}
+	if health.LastErrorAt != nil {
+		lastErrorAt := *health.LastErrorAt
+		health.LastErrorAt = &lastErrorAt
+	}
+	return health
 }
 
 // List 分页查询审计日志。
@@ -97,34 +154,35 @@ func (s *AuditLogService) GetByID(ctx context.Context, id int64) (*AuditLog, err
 	return s.repo.GetByID(ctx, id)
 }
 
-// ClearAll 全量清空审计日志并写入留痕记录。
-// 调用方（handler）必须先完成 TOTP 验证；本方法负责：
-//  1. 统计并清空全表
-//  2. 同步写入一条 "audit_log.clear" 留痕记录（绕过异步队列，保证落库）
-func (s *AuditLogService) ClearAll(ctx context.Context, trace *AuditLog) (int64, error) {
-	deleted, err := s.repo.Count(ctx)
-	if err != nil {
-		return 0, fmt.Errorf("count audit logs: %w", err)
+// ClearAll 在调用方完成 TOTP 验证后，清空数据库和清理边界前已入队的操作审计。
+func (s *AuditLogService) ClearAll(ctx context.Context, trace AuditLog) (int64, error) {
+	ctx, cancel := context.WithTimeout(ctx, auditLogClearTimeout)
+	defer cancel()
+	stopCancel := context.AfterFunc(s.ctx, cancel)
+	defer stopCancel()
+
+	if err := s.lockWriter(ctx); err != nil {
+		return 0, err
 	}
-	if err := s.repo.TruncateAll(ctx); err != nil {
-		return 0, fmt.Errorf("truncate audit logs: %w", err)
+	defer func() { <-s.writeGate }()
+	if err := s.ctx.Err(); err != nil {
+		return 0, err
 	}
 
-	if trace != nil {
-		trace.Action = AuditActionAuditLogClear
-		if trace.CreatedAt.IsZero() {
-			trace.CreatedAt = time.Now().UTC()
+	// 只写完此刻已入队的记录。之后入队的记录等清理提交后再写入。
+	s.mu.Lock()
+	remaining := len(s.queue)
+	s.mu.Unlock()
+	for remaining > 0 {
+		written, err := s.flushBatch(ctx, remaining)
+		if err != nil {
+			return 0, fmt.Errorf("flush pending audit logs before clearing: %w", err)
 		}
-		if trace.Extra == nil {
-			trace.Extra = map[string]any{}
-		}
-		trace.Extra["deleted_rows"] = deleted
-		if err := s.repo.Insert(ctx, trace); err != nil {
-			// 留痕失败必须显式暴露：清空已发生，但审计链断裂。
-			return deleted, fmt.Errorf("audit logs cleared (%d rows) but failed to persist clear-trace record: %w", deleted, err)
-		}
+		remaining -= written
 	}
-	return deleted, nil
+
+	trace.Action = AuditActionAuditLogClear
+	return s.repo.ClearAllWithAudit(ctx, trace)
 }
 
 func (s *AuditLogService) runWriter() {
@@ -133,55 +191,99 @@ func (s *AuditLogService) runWriter() {
 	ticker := time.NewTicker(auditLogFlushInterval)
 	defer ticker.Stop()
 
-	batch := make([]*AuditLog, 0, auditLogBatchSize)
-	flush := func() {
-		if len(batch) == 0 {
-			return
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		inserted, err := s.repo.BatchInsert(ctx, batch)
-		cancel()
-		if err != nil {
-			atomic.AddUint64(&s.writeFailed, uint64(len(batch)))
-			_, _ = fmt.Fprintf(os.Stderr, "time=%s level=WARN msg=\"audit log flush failed\" err=%v batch=%d\n",
-				time.Now().Format(time.RFC3339Nano), err, len(batch))
-		} else {
-			atomic.AddUint64(&s.writtenCount, uint64(inserted))
-		}
-		batch = batch[:0]
-	}
-
+	var retryAt time.Time
+	retryDelay := auditLogFlushInterval
 	for {
 		select {
 		case <-s.ctx.Done():
-			// 停机前排空队列。
-			for {
-				select {
-				case item := <-s.queue:
-					if item == nil {
-						continue
-					}
-					batch = append(batch, item)
-					if len(batch) >= auditLogBatchSize {
-						flush()
-					}
-				default:
-					flush()
-					return
+			ctx, cancel := context.WithTimeout(context.Background(), auditLogWriteTimeout)
+			for ctx.Err() == nil {
+				if written, err := s.flush(ctx); err != nil || written == 0 {
+					break
 				}
 			}
-		case item := <-s.queue:
-			if item == nil {
-				continue
+			cancel()
+			if health := s.Health(); health.Pending > 0 {
+				_, _ = fmt.Fprintf(os.Stderr, "time=%s level=WARN msg=\"audit log queue still pending at shutdown\" pending=%d\n",
+					time.Now().Format(time.RFC3339Nano), health.Pending)
 			}
-			batch = append(batch, item)
-			if len(batch) >= auditLogBatchSize {
-				flush()
-			}
+			return
+		case <-s.wake:
 		case <-ticker.C:
-			flush()
+		}
+		if time.Now().Before(retryAt) {
+			continue
+		}
+		for s.ctx.Err() == nil {
+			written, err := s.flush(s.ctx)
+			if err != nil {
+				retryAt = time.Now().Add(retryDelay)
+				retryDelay = min(retryDelay*2, auditLogRetryMaxDelay)
+				break
+			}
+			retryDelay = auditLogFlushInterval
+			if written < auditLogBatchSize {
+				break
+			}
 		}
 	}
+}
+
+func (s *AuditLogService) lockWriter(ctx context.Context) error {
+	select {
+	case s.writeGate <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (s *AuditLogService) flush(ctx context.Context) (int, error) {
+	if err := s.lockWriter(ctx); err != nil {
+		return 0, err
+	}
+	defer func() { <-s.writeGate }()
+	return s.flushBatch(ctx, auditLogBatchSize)
+}
+
+// flushBatch runs with writeGate held. Producers can still append to the queue.
+func (s *AuditLogService) flushBatch(parent context.Context, limit int) (int, error) {
+	if err := parent.Err(); err != nil {
+		return 0, err
+	}
+	s.mu.Lock()
+	size := min(len(s.queue), auditLogBatchSize, limit)
+	batch := s.queue[:size:size]
+	s.mu.Unlock()
+	if len(batch) == 0 {
+		return 0, nil
+	}
+
+	ctx, cancel := context.WithTimeout(parent, auditLogWriteTimeout)
+	_, err := s.repo.BatchInsert(ctx, batch)
+	cancel()
+	if err != nil {
+		if parent.Err() == nil {
+			now := time.Now().UTC()
+			detail := logredact.RedactText(err.Error())
+			s.mu.Lock()
+			s.health.LastError = detail
+			s.health.LastErrorAt = &now
+			s.health.Retrying = true
+			s.mu.Unlock()
+			_, _ = fmt.Fprintf(os.Stderr, "time=%s level=WARN msg=\"audit log flush failed\" err=%q batch=%d\n",
+				now.Format(time.RFC3339Nano), detail, len(batch))
+		}
+		return 0, err
+	}
+
+	s.mu.Lock()
+	copy(s.queue, s.queue[len(batch):])
+	clear(s.queue[len(s.queue)-len(batch):])
+	s.queue = s.queue[:len(s.queue)-len(batch)]
+	s.health.Retrying = false
+	s.mu.Unlock()
+	return len(batch), nil
 }
 
 // runRetentionLoop 按保留期定期删除过期审计日志。

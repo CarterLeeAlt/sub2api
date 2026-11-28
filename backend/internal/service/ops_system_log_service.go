@@ -2,10 +2,8 @@ package service
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
-	"log"
 	"strings"
 	"time"
 
@@ -44,6 +42,8 @@ func (s *OpsService) ListSystemLogs(ctx context.Context, filter *OpsSystemLogFil
 	return result, nil
 }
 
+var ErrSystemLogCleanupFilterRequired = errors.New("cleanup requires at least one filter condition")
+
 func (s *OpsService) CleanupSystemLogs(ctx context.Context, filter *OpsSystemLogCleanupFilter, operatorID int64) (int64, error) {
 	if err := s.RequireMonitoringEnabled(ctx); err != nil {
 		return 0, err
@@ -61,26 +61,18 @@ func (s *OpsService) CleanupSystemLogs(ctx context.Context, filter *OpsSystemLog
 		return 0, infraerrors.BadRequest("OPS_SYSTEM_LOG_CLEANUP_INVALID_RANGE", "invalid time range")
 	}
 
-	deletedRows, err := s.opsRepo.DeleteSystemLogs(ctx, filter)
+	deletedRows, err := s.opsRepo.DeleteSystemLogsWithAudit(ctx, filter, OpsSystemLogCleanupAudit{
+		CreatedAt:  time.Now().UTC(),
+		OperatorID: operatorID,
+		Conditions: marshalSystemLogCleanupConditions(filter),
+	})
 	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return 0, nil
-		}
-		if strings.Contains(strings.ToLower(err.Error()), "requires at least one filter") {
+		if errors.Is(err, ErrSystemLogCleanupFilterRequired) {
 			return 0, infraerrors.BadRequest("OPS_SYSTEM_LOG_CLEANUP_FILTER_REQUIRED", "cleanup requires at least one filter condition")
 		}
 		return 0, infraerrors.InternalServer("OPS_SYSTEM_LOG_CLEANUP_FAILED", "Failed to cleanup system logs").WithCause(err)
 	}
 
-	if auditErr := s.opsRepo.InsertSystemLogCleanupAudit(ctx, &OpsSystemLogCleanupAudit{
-		CreatedAt:   time.Now().UTC(),
-		OperatorID:  operatorID,
-		Conditions:  marshalSystemLogCleanupConditions(filter),
-		DeletedRows: deletedRows,
-	}); auditErr != nil {
-		// 审计失败不影响主流程，避免运维清理被阻塞。
-		log.Printf("[OpsSystemLog] cleanup audit failed: %v", auditErr)
-	}
 	return deletedRows, nil
 }
 
