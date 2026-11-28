@@ -27,6 +27,8 @@ export default {
       result: 'Result',
       resultSuccess: 'Success',
       resultFailure: 'Failure',
+      showRoutineQueries: 'Show routine queries',
+      routineQueriesHint: 'Includes successful bulk queries for today’s statistics from administrator sessions.',
       startTime: 'Start Time',
       endTime: 'End Time'
     },

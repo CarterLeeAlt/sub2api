@@ -42,6 +42,7 @@ export interface AuditLogQuery {
   method?: string
   client_ip?: string
   success?: string
+  hide_routine_queries?: boolean
   q?: string
 }
 

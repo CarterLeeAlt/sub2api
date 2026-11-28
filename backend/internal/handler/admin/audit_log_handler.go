@@ -75,6 +75,14 @@ func (h *AuditLogHandler) List(c *gin.Context) {
 		success := v == "true"
 		filter.Success = &success
 	}
+	if v := strings.TrimSpace(c.Query("hide_routine_queries")); v != "" {
+		hide, err := strconv.ParseBool(v)
+		if err != nil {
+			response.BadRequest(c, "Invalid hide_routine_queries, expect a boolean")
+			return
+		}
+		filter.HideRoutineQueries = hide
+	}
 
 	result, err := h.auditService.List(c.Request.Context(), filter)
 	if err != nil {

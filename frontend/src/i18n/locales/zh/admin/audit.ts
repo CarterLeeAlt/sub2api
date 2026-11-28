@@ -27,6 +27,8 @@ export default {
       result: '结果',
       resultSuccess: '成功',
       resultFailure: '失败',
+      showRoutineQueries: '显示例行查询',
+      routineQueriesHint: '包括管理员会话中成功的批量今日统计查询。',
       startTime: '开始时间',
       endTime: '结束时间'
     },

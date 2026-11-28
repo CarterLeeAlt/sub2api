@@ -117,6 +117,18 @@
               </button>
             </div>
           </div>
+          <label class="mt-4 inline-flex cursor-pointer items-center gap-2 text-sm text-gray-700 dark:text-gray-300">
+            <input
+              v-model="filters.showRoutineQueries"
+              type="checkbox"
+              aria-describedby="audit-routine-queries-hint"
+              @change="search"
+            />
+            {{ t('admin.audit.filters.showRoutineQueries') }}
+          </label>
+          <p id="audit-routine-queries-hint" class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+            {{ t('admin.audit.filters.routineQueriesHint') }}
+          </p>
         </div>
       </template>
 
@@ -427,7 +439,8 @@ const filters = reactive({
   client_ip: '',
   method: '',
   auth_method: '',
-  success: ''
+  success: '',
+  showRoutineQueries: false
 })
 
 // 时间范围：预设窗口（同 /admin/ops 时间下拉）+ 自定义起止（datetime-local，支持时分）
@@ -574,6 +587,7 @@ function buildQuery() {
     method: filters.method || undefined,
     auth_method: filters.auth_method || undefined,
     success: filters.success || undefined,
+    hide_routine_queries: !filters.showRoutineQueries,
     ...buildTimeRangeQuery()
   }
 }
@@ -626,6 +640,7 @@ function resetFilters() {
   filters.method = ''
   filters.auth_method = ''
   filters.success = ''
+  filters.showRoutineQueries = false
   timeRange.value = ''
   customStartTime.value = ''
   customEndTime.value = ''

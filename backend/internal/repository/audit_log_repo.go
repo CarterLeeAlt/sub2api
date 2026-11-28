@@ -150,6 +150,13 @@ func buildAuditLogsWhere(filter *service.AuditLogFilter) (string, []any) {
 			clauses = append(clauses, "l.status_code >= 400")
 		}
 	}
+	if filter.HideRoutineQueries {
+		args = append(args, service.AuditAuthMethodJWT)
+		clauses = append(clauses, `NOT (l.auth_method = $`+itoa(len(args))+`
+			AND l.method = 'POST'
+			AND l.path = '/api/v1/admin/accounts/today-stats/batch'
+			AND (l.status_code BETWEEN 200 AND 299 OR l.status_code = 304))`)
+	}
 	if v := strings.TrimSpace(filter.Query); v != "" {
 		args = append(args, "%"+escapeLikePattern(v)+"%")
 		idx := itoa(len(args))

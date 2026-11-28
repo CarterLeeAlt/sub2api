@@ -81,6 +81,8 @@ type AuditLogFilter struct {
 	Success *bool
 	// Query 对 path / action / actor_email 做模糊匹配。
 	Query string
+	// HideRoutineQueries 从列表中排除管理员会话成功读取批量今日统计的记录。
+	HideRoutineQueries bool
 }
 
 // AuditLogList 分页结果。
