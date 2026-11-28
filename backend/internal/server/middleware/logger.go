@@ -6,6 +6,8 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ip"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
+	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/util/logredact"
 	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
 )
@@ -22,8 +24,10 @@ func Logger() gin.HandlerFunc {
 		// 处理请求
 		c.Next()
 
-		// 跳过健康检查等高频探针路径的日志
-		if path == "/health" || path == "/setup/status" {
+		statusCode := c.Writer.Status()
+		failed := statusCode >= 500 || c.GetBool(requestPanickedKey) || len(service.GetOpsStreamErrors(c)) > 0
+		// 跳过正常的高频探针，故障仍记录。
+		if !failed && (path == "/health" || path == "/setup/status") {
 			return
 		}
 
@@ -31,7 +35,6 @@ func Logger() gin.HandlerFunc {
 		latency := endTime.Sub(startTime)
 
 		method := c.Request.Method
-		statusCode := c.Writer.Status()
 		clientIP := ip.GetClientIP(c)
 		protocol := c.Request.Proto
 		accountID, hasAccountID := c.Request.Context().Value(ctxkey.AccountID).(int64)
@@ -61,6 +64,10 @@ func Logger() gin.HandlerFunc {
 			zap.String("protocol", protocol),
 			zap.String("method", method),
 			zap.String("path", path),
+			zap.String("route", c.FullPath()),
+		}
+		if failed {
+			fields = append(fields, zap.String("request_outcome", "failed"))
 		}
 		if rejected {
 			fields = append(fields,
@@ -82,7 +89,7 @@ func Logger() gin.HandlerFunc {
 		l.Info("http request completed", zap.Time("completed_at", endTime))
 
 		if len(c.Errors) > 0 {
-			l.Warn("http request contains gin errors", zap.String("errors", c.Errors.String()))
+			l.Warn("http request contains gin errors", zap.String("errors", logredact.RedactText(c.Errors.String())))
 		}
 	}
 }

@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"go.uber.org/zap"
 )
 
 func TestInit_DualOutput(t *testing.T) {
@@ -62,7 +64,8 @@ func TestInit_DualOutput(t *testing.T) {
 	}
 
 	L().Info("dual-output-info")
-	L().Warn("dual-output-warn")
+	L().With(zap.String("component", "base"), zap.String("request_id", "initial")).
+		Warn("dual-output-warn", zap.String("component", "final"), zap.String("request_id", "final-id"))
 
 	// Skip Sync() — on Windows, fsync on pipes deadlocks (FlushFileBuffers).
 	// The log data is already in the pipe buffer; closing writers is sufficient.
@@ -88,6 +91,12 @@ func TestInit_DualOutput(t *testing.T) {
 	fileText := string(fileBytes)
 	if !strings.Contains(fileText, "dual-output-info") || !strings.Contains(fileText, "dual-output-warn") {
 		t.Fatalf("file missing logs: %s", fileText)
+	}
+	for _, output := range []string{stderrText, fileText} {
+		if strings.Count(output, `"component":`) != 1 || strings.Count(output, `"request_id":`) != 1 ||
+			!strings.Contains(output, `"component":"final"`) || !strings.Contains(output, `"request_id":"final-id"`) {
+			t.Fatalf("output must contain only the final field values: %s", output)
+		}
 	}
 }
 

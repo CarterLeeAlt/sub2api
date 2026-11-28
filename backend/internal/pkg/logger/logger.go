@@ -2,6 +2,7 @@ package logger
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -267,7 +268,6 @@ func buildLogger(options InitOptions) (*zap.Logger, zap.AtomicLevel, error) {
 		enc = zapcore.NewJSONEncoder(encoderCfg)
 	}
 
-	sinkCore := newSinkCore()
 	cores := make([]zapcore.Core, 0, 3)
 
 	if options.Output.ToStdout {
@@ -298,11 +298,10 @@ func buildLogger(options InitOptions) (*zap.Logger, zap.AtomicLevel, error) {
 		cores = append(cores, zapcore.NewCore(enc, zapcore.Lock(os.Stdout), atomic))
 	}
 
-	core := zapcore.NewTee(cores...)
+	var core zapcore.Core = &eventCore{outputs: cores}
 	if options.Sampling.Enabled {
 		core = zapcore.NewSamplerWithOptions(core, samplingTick(), options.Sampling.Initial, options.Sampling.Thereafter)
 	}
-	core = sinkCore.Wrap(core)
 
 	stacktraceLevel, _ := parseStacktraceLevel(options.StacktraceLevel)
 	zapOpts := make([]zap.Option, 0, 5)
@@ -341,56 +340,46 @@ func buildFileCore(enc zapcore.Encoder, atomic zap.AtomicLevel, options InitOpti
 	return zapcore.NewCore(enc, zapcore.AddSync(lj), atomic), filePath, nil
 }
 
-type sinkCore struct {
-	core   zapcore.Core
-	fields []zapcore.Field
+type eventCore struct {
+	outputs []zapcore.Core
+	fields  []zapcore.Field
 }
 
-func newSinkCore() *sinkCore {
-	return &sinkCore{}
-}
-
-func (s *sinkCore) Wrap(core zapcore.Core) zapcore.Core {
-	cp := *s
-	cp.core = core
-	return &cp
-}
-
-func (s *sinkCore) Enabled(level zapcore.Level) bool {
-	return s.core.Enabled(level)
-}
-
-func (s *sinkCore) With(fields []zapcore.Field) zapcore.Core {
-	nextFields := append([]zapcore.Field{}, s.fields...)
-	nextFields = append(nextFields, fields...)
-	return &sinkCore{
-		core:   s.core.With(fields),
-		fields: nextFields,
+func (s *eventCore) Enabled(level zapcore.Level) bool {
+	for _, output := range s.outputs {
+		if output.Enabled(level) {
+			return true
+		}
 	}
+	return false
 }
 
-func (s *sinkCore) Check(entry zapcore.Entry, ce *zapcore.CheckedEntry) *zapcore.CheckedEntry {
-	// Delegate to inner core (tee) so each sub-core's level enabler is respected.
-	// Then add ourselves for sink forwarding only.
-	ce = s.core.Check(entry, ce)
-	if ce != nil {
-		ce = ce.AddCore(entry, s)
+func (s *eventCore) With(fields []zapcore.Field) zapcore.Core {
+	return &eventCore{outputs: s.outputs, fields: mergeEventFields(s.fields, fields)}
+}
+
+func (s *eventCore) Check(entry zapcore.Entry, ce *zapcore.CheckedEntry) *zapcore.CheckedEntry {
+	if s.Enabled(entry.Level) {
+		return ce.AddCore(entry, s)
 	}
 	return ce
 }
 
-func (s *sinkCore) Write(entry zapcore.Entry, fields []zapcore.Field) error {
-	// Only handle sink forwarding — the inner cores write via their own
-	// Write methods (added to CheckedEntry by s.core.Check above).
+func (s *eventCore) Write(entry zapcore.Entry, fields []zapcore.Field) error {
+	fields = mergeEventFields(s.fields, fields)
+	var writeErr error
+	for _, output := range s.outputs {
+		if output.Enabled(entry.Level) {
+			writeErr = errors.Join(writeErr, output.Write(entry, fields))
+		}
+	}
+
 	sink := loadSink()
 	if sink == nil {
-		return nil
+		return writeErr
 	}
 
 	enc := zapcore.NewMapObjectEncoder()
-	for _, f := range s.fields {
-		f.AddTo(enc)
-	}
 	for _, f := range fields {
 		f.AddTo(enc)
 	}
@@ -404,11 +393,36 @@ func (s *sinkCore) Write(entry zapcore.Entry, fields []zapcore.Field) error {
 		Fields:     enc.Fields,
 	}
 	sink.WriteLogEvent(event)
-	return nil
+	return writeErr
 }
 
-func (s *sinkCore) Sync() error {
-	return s.core.Sync()
+func (s *eventCore) Sync() error {
+	return zapcore.NewTee(s.outputs...).Sync()
+}
+
+// A field supplied closer to the call site replaces an inherited field with
+// the same name. Positional zap fields retain their scope and order.
+func mergeEventFields(inherited, fields []zapcore.Field) []zapcore.Field {
+	merged := make([]zapcore.Field, 0, len(inherited)+len(fields))
+	positions := make(map[string]int, cap(merged))
+	for _, group := range [2][]zapcore.Field{inherited, fields} {
+		for _, field := range group {
+			switch field.Type {
+			case zapcore.SkipType:
+				continue
+			case zapcore.NamespaceType, zapcore.InlineMarshalerType:
+				clear(positions)
+			default:
+				if index, exists := positions[field.Key]; exists {
+					merged[index] = field
+					continue
+				}
+				positions[field.Key] = len(merged)
+			}
+			merged = append(merged, field)
+		}
+	}
+	return merged
 }
 
 type stdLogBridge struct {

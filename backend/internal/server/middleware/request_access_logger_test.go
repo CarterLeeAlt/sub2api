@@ -132,6 +132,30 @@ func TestRequestLoggerBoundsIncomingRequestID(t *testing.T) {
 	}
 }
 
+func TestClientRequestIDMatchesAccessLog(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	sink := initMiddlewareTestLogger(t)
+	for _, seed := range []string{"", "existing-client-id", strings.Repeat("a", 100)} {
+		r := gin.New()
+		r.Use(RequestLogger(), Logger(), ClientRequestID())
+		r.GET("/api/test", func(c *gin.Context) { c.Status(http.StatusNoContent) })
+		req := httptest.NewRequest(http.MethodGet, "/api/test", nil)
+		req = req.WithContext(context.WithValue(req.Context(), ctxkey.ClientRequestID, seed))
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+
+		id := w.Header().Get(clientRequestIDHeader)
+		wantID, valid := normalizeCorrelationID(seed)
+		if valid && id != wantID || !valid && len(id) != 36 {
+			t.Fatalf("unexpected client request ID %q for %q", id, seed)
+		}
+		events := sink.list()
+		if got := events[len(events)-1].Fields["client_request_id"]; got != id {
+			t.Fatalf("logged client request ID %q differs from returned ID %q", got, id)
+		}
+	}
+}
+
 func TestLogger_AccessLogIncludesCoreFields(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	sink := initMiddlewareTestLogger(t)

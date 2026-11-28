@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
 )
@@ -266,7 +267,18 @@ func recordAdminKeyRequest(c *gin.Context, audit *service.AuditLogService, item 
 	if audit == nil {
 		return
 	}
-	entry := &service.AuditLog{CreatedAt: time.Now().UTC(), AuthMethod: service.AuditAuthMethodAdminAPIKey, Action: "admin.api_key.request", Method: c.Request.Method, Path: c.Request.URL.Path, StatusCode: c.Writer.Status(), ClientIP: SecurityClientIP(c), UserAgent: c.Request.UserAgent()}
+	requestID, _ := c.Request.Context().Value(ctxkey.RequestID).(string)
+	entry := &service.AuditLog{
+		CreatedAt:  time.Now().UTC(),
+		AuthMethod: service.AuditAuthMethodAdminAPIKey,
+		Action:     "admin.api_key.request",
+		Method:     c.Request.Method,
+		Path:       c.Request.URL.Path,
+		RequestID:  requestID,
+		StatusCode: c.Writer.Status(),
+		ClientIP:   SecurityClientIP(c),
+		UserAgent:  c.Request.UserAgent(),
+	}
 	if item != nil {
 		entry.Extra = map[string]any{"admin_key_id": item.ID, "admin_key_name": item.Name, "full_access": item.Policy.FullAccess}
 		uid := item.CreatedBy

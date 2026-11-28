@@ -21,7 +21,6 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/util/logredact"
 
 	"github.com/golang-jwt/jwt/v5"
-	"go.uber.org/zap"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -468,13 +467,10 @@ func (s *AuthService) readCaptchaProviderConfig(ctx context.Context) (CaptchaPro
 	if errors.Is(ctx.Err(), context.Canceled) {
 		return CaptchaProviderConfig{}, context.Canceled
 	}
-	logger.FromContext(ctx).Error("failed to read captcha provider settings",
-		zap.String("component", "service.auth"),
-		zap.String("error", logredact.RedactText(err.Error(), SettingKeyTurnstileSecretKey,
-			SettingKeyTencentCaptchaAppSecretKey, SettingKeyTencentCaptchaCloudSecretID,
-			SettingKeyTencentCaptchaCloudSecretKey, SettingKeyAliyunCaptchaAccessKeyID, SettingKeyAliyunCaptchaAccessKeySecret)),
-	)
-	return CaptchaProviderConfig{}, ErrServiceUnavailable
+	detail := logredact.RedactText(err.Error(), SettingKeyTurnstileSecretKey,
+		SettingKeyTencentCaptchaAppSecretKey, SettingKeyTencentCaptchaCloudSecretID,
+		SettingKeyTencentCaptchaCloudSecretKey, SettingKeyAliyunCaptchaAccessKeyID, SettingKeyAliyunCaptchaAccessKeySecret)
+	return CaptchaProviderConfig{}, ErrServiceUnavailable.WithCause(fmt.Errorf("read captcha provider settings: %s", detail))
 }
 
 // captchaProvidersConflict 同一时间仅允许启用一家人机验证服务商

@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ip"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 
@@ -86,6 +87,7 @@ func enforceSessionBinding(
 		if path == "" {
 			path = c.Request.URL.Path
 		}
+		requestID, _ := c.Request.Context().Value(ctxkey.RequestID).(string)
 		auditService.Record(&service.AuditLog{
 			ActorUserID: &uid,
 			ActorEmail:  claims.Email,
@@ -94,6 +96,7 @@ func enforceSessionBinding(
 			Action:      service.AuditActionSessionBindingMismatch,
 			Method:      c.Request.Method,
 			Path:        path,
+			RequestID:   requestID,
 			ClientIP:    binding.IP,
 			UserAgent:   normalizePersistentText(c.Request.UserAgent(), maxPersistentUserAgentBytes),
 			StatusCode:  401,
