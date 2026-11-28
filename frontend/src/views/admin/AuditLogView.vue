@@ -1,8 +1,7 @@
 <template>
   <AppLayout>
-    <TablePageLayout>
-      <!-- Filters -->
-      <template #filters>
+    <div class="space-y-6">
+      <div>
         <section class="card mb-4 p-4" :aria-label="t('admin.audit.ingestion.title')">
           <div class="flex flex-wrap items-center justify-between gap-3">
             <h2 class="text-sm font-semibold text-gray-900 dark:text-white">{{ t('admin.audit.ingestion.title') }}</h2>
@@ -130,11 +129,10 @@
             {{ t('admin.audit.filters.routineQueriesHint') }}
           </p>
         </div>
-      </template>
+      </div>
 
-      <!-- Table -->
-      <template #table>
-        <DataTable :columns="columns" :data="logs" :loading="loading" row-key="id">
+      <div ref="tableSection" class="scroll-mt-20 lg:card lg:overflow-hidden">
+        <DataTable :columns="columns" :data="logs" :loading="loading" :virtualize-threshold="Number.POSITIVE_INFINITY" row-key="id">
           <template #cell-created_at="{ value }">
             <span class="whitespace-nowrap text-gray-600 dark:text-gray-300">{{ formatTime(value) }}</span>
           </template>
@@ -194,20 +192,17 @@
             </div>
           </template>
         </DataTable>
-      </template>
+      </div>
 
-      <!-- Pagination -->
-      <template #pagination>
-        <Pagination
-          v-if="total > 0"
-          :total="total"
-          :page="page"
-          :page-size="pageSize"
-          @update:page="onPageChange"
-          @update:pageSize="onPageSizeChange"
-        />
-      </template>
-    </TablePageLayout>
+      <Pagination
+        v-if="total > 0"
+        :total="total"
+        :page="page"
+        :page-size="pageSize"
+        @update:page="onPageChange"
+        @update:pageSize="onPageSizeChange"
+      />
+    </div>
 
     <!-- Detail dialog -->
     <BaseDialog
@@ -402,7 +397,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, nextTick, onMounted, reactive, ref } from 'vue'
 import { useLatestRequest } from '@/composables/useLatestRequest'
 import { usePageVisible } from '@/composables/usePageVisible'
 import { useI18n } from 'vue-i18n'
@@ -410,7 +405,6 @@ import { adminAPI, type AuditLog } from '@/api/admin'
 import type { AuditLogHealth } from '@/api/admin/audit'
 import { totpAPI } from '@/api'
 import AppLayout from '@/components/layout/AppLayout.vue'
-import TablePageLayout from '@/components/layout/TablePageLayout.vue'
 import DataTable from '@/components/common/DataTable.vue'
 import type { Column } from '@/components/common/types'
 import Pagination from '@/components/common/Pagination.vue'
@@ -428,6 +422,7 @@ const logs = ref<AuditLog[]>([])
 const total = ref(0)
 const page = ref(1)
 const pageSize = ref(20)
+const tableSection = ref<HTMLElement | null>(null)
 const auditHealth = ref<AuditLogHealth | null>(null)
 const healthLoading = ref(false)
 const healthUnavailable = ref(false)
@@ -610,7 +605,7 @@ async function fetchHealth() {
   }
 }
 
-async function fetchLogs() {
+async function fetchLogs(scrollToTable = false) {
   const current = beginLogRequest()
   void fetchHealth()
   loading.value = true
@@ -622,8 +617,13 @@ async function fetchLogs() {
   } catch (err: any) {
     if (!current()) return
     appStore.showError(err?.message || t('admin.audit.loadFailed'))
+    return
   } finally {
     if (current()) loading.value = false
+  }
+  if (scrollToTable) {
+    await nextTick()
+    if (current()) tableSection.value?.scrollIntoView({ block: 'start' })
   }
 }
 
@@ -649,13 +649,13 @@ function resetFilters() {
 
 function onPageChange(p: number) {
   page.value = p
-  fetchLogs()
+  fetchLogs(true)
 }
 
 function onPageSizeChange(ps: number) {
   pageSize.value = ps
   page.value = 1
-  fetchLogs()
+  fetchLogs(true)
 }
 
 // Detail dialog
