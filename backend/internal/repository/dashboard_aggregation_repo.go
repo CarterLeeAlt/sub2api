@@ -32,7 +32,7 @@ func NewDashboardAggregationRepository(sqlDB *sql.DB) service.DashboardAggregati
 		return nil
 	}
 	if !isPostgresDriver(sqlDB) {
-		log.Printf("[DashboardAggregation] 检测到非 PostgreSQL 驱动，已自动禁用预聚合")
+		log.Printf("[DashboardAggregation] pre-aggregation disabled for non-PostgreSQL driver")
 		return nil
 	}
 	return newDashboardAggregationRepositoryWithSQL(sqlDB)
@@ -565,7 +565,7 @@ func (r *dashboardAggregationRepository) dropUsageLogsPartitions(ctx context.Con
 		if err := r.dropUsageLogsPartition(ctx, partition.name); err != nil {
 			// 父表锁等待超时：保留该分区，其中的过期记录由随后的按行删除清理，空分区在下次清理时删除。
 			if isPostgresLockNotAvailable(err) {
-				log.Printf("[DashboardAggregation] 删除分区 %s 等待锁超时，本次改为按行删除", partition.name)
+				log.Printf("[DashboardAggregation] timed out waiting for a lock to drop partition %s, falling back to row deletion", partition.name)
 				continue
 			}
 			return err

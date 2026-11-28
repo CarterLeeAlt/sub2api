@@ -346,7 +346,7 @@ func (s *OpenAIGatewayService) createUpstreamLiveCall(
 
 func logLiveCreateStageFailure(ctx context.Context, accountID int64, stage string, err error) {
 	logger.FromContext(ctx).Warn(
-		"OpenAI Live 创建阶段失败",
+		"OpenAI Live failed during creation",
 		zap.Int64("account_id", accountID),
 		zap.String("stage", stage),
 		zap.String("error_type", fmt.Sprintf("%T", err)),
@@ -377,7 +377,7 @@ func logLiveUpstreamFailure(
 	}
 
 	logger.FromContext(ctx).Warn(
-		"OpenAI Live 上游拒绝请求",
+		"OpenAI Live upstream rejected the request",
 		zap.Int64("account_id", accountID),
 		zap.Int("upstream_status_code", statusCode),
 		zap.String("upstream_error_type", truncateOpenAIWSLogValue(errorType, 120)),

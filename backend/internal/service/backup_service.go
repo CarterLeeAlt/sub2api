@@ -244,12 +244,12 @@ func (s *BackupService) Start() {
 	defer cancel()
 	schedule, err := s.GetSchedule(ctx)
 	if err != nil {
-		logger.LegacyPrintf("service.backup", "[Backup] 加载定时备份配置失败: %v", err)
+		logger.LegacyPrintf("service.backup", "[Backup] failed to load scheduled backup settings: %v", err)
 		return
 	}
 	if schedule.Enabled && schedule.CronExpr != "" {
 		if err := s.applyCronSchedule(schedule); err != nil {
-			logger.LegacyPrintf("service.backup", "[Backup] 应用定时备份配置失败: %v", err)
+			logger.LegacyPrintf("service.backup", "[Backup] failed to apply scheduled backup settings: %v", err)
 		}
 	}
 }
@@ -300,7 +300,7 @@ func (s *BackupService) recoverStaleRecords() {
 		return
 	}
 	if err := s.saveRecordsLocked(ctx, records); err != nil {
-		logger.LegacyPrintf("service.backup", "[Backup] 保存中断记录失败: %v", err)
+		logger.LegacyPrintf("service.backup", "[Backup] failed to save interrupted operation records: %v", err)
 		return // Never delete objects if the state transition did not commit.
 	}
 	for _, i := range stale {
@@ -311,7 +311,7 @@ func (s *BackupService) recoverStaleRecords() {
 	}
 	if len(stale) > 0 {
 		if err := s.saveRecordsLocked(ctx, records); err != nil {
-			logger.LegacyPrintf("service.backup", "[Backup] 保存中断清理结果失败: %v", err)
+			logger.LegacyPrintf("service.backup", "[Backup] failed to save cleanup results for interrupted backups: %v", err)
 		}
 	}
 }
@@ -529,7 +529,7 @@ func (s *BackupService) applyCronSchedule(cfg *BackupScheduleConfig) error {
 		return infraerrors.BadRequest("INVALID_CRON", fmt.Sprintf("failed to schedule: %v", err))
 	}
 	s.cronEntryID = entryID
-	logger.LegacyPrintf("service.backup", "[Backup] 定时备份已启用: %s", cfg.CronExpr)
+	logger.LegacyPrintf("service.backup", "[Backup] scheduled backups enabled: %s", cfg.CronExpr)
 	return nil
 }
 
@@ -539,7 +539,7 @@ func (s *BackupService) removeCronSchedule() {
 	if s.cronSched != nil && s.cronEntryID != 0 {
 		s.cronSched.Remove(s.cronEntryID)
 		s.cronEntryID = 0
-		logger.LegacyPrintf("service.backup", "[Backup] 定时备份已停用")
+		logger.LegacyPrintf("service.backup", "[Backup] scheduled backups disabled")
 	}
 }
 
@@ -555,7 +555,7 @@ func (s *BackupService) runScheduledBackup() {
 	// 手动触发的备份 (CreateBackup/StartBackup) 不受此限, 运维仍可随时在任一节点强制备份。
 	release, ok := tryAcquireSingletonLeaderLock(ctx, s.lockCache, s.db, backupScheduledLeaderLockKey, s.instanceID, backupScheduledLeaderLockTTL)
 	if !ok {
-		logger.LegacyPrintf("service.backup", "[Backup] 定时备份跳过: 本实例非 leader")
+		logger.LegacyPrintf("service.backup", "[Backup] scheduled backup skipped: this instance is not the leader")
 		return
 	}
 	defer release()
@@ -563,7 +563,7 @@ func (s *BackupService) runScheduledBackup() {
 	// 读取定时备份配置中的过期天数
 	schedule, err := s.GetSchedule(ctx)
 	if err != nil {
-		logger.LegacyPrintf("service.backup", "[Backup] 加载备份配置失败: %v", err)
+		logger.LegacyPrintf("service.backup", "[Backup] failed to load backup settings: %v", err)
 		return
 	}
 	expireDays := 14 // 默认14天过期
@@ -571,24 +571,24 @@ func (s *BackupService) runScheduledBackup() {
 		expireDays = schedule.RetainDays
 	}
 
-	logger.LegacyPrintf("service.backup", "[Backup] 开始执行定时备份, 过期天数: %d", expireDays)
+	logger.LegacyPrintf("service.backup", "[Backup] starting scheduled backup, retention days: %d", expireDays)
 	record, err := s.createBackup(ctx, "scheduled", expireDays, schedule)
 	if err != nil {
 		if errors.Is(err, ErrBackupInProgress) {
-			logger.LegacyPrintf("service.backup", "[Backup] 定时备份跳过: 已有备份正在进行中")
+			logger.LegacyPrintf("service.backup", "[Backup] scheduled backup skipped: another backup is in progress")
 		} else {
-			logger.LegacyPrintf("service.backup", "[Backup] 定时备份失败: %v", err)
+			logger.LegacyPrintf("service.backup", "[Backup] scheduled backup failed: %v", err)
 		}
 		return
 	}
-	logger.LegacyPrintf("service.backup", "[Backup] 定时备份完成: id=%s size=%d", record.ID, record.SizeBytes)
+	logger.LegacyPrintf("service.backup", "[Backup] scheduled backup completed: id=%s size=%d", record.ID, record.SizeBytes)
 
 	// 清理过期备份（复用已加载的 schedule）
 	if schedule == nil {
 		return
 	}
 	if err := s.cleanupOldBackups(ctx, schedule); err != nil {
-		logger.LegacyPrintf("service.backup", "[Backup] 清理过期备份失败: %v", err)
+		logger.LegacyPrintf("service.backup", "[Backup] failed to clean up expired backups: %v", err)
 	}
 }
 
@@ -811,7 +811,7 @@ func (s *BackupService) executeBackup(record *BackupRecord, objectStore BackupOb
 	record.Progress = ""
 	record.FinishedAt = time.Now().Format(time.RFC3339)
 	if err := s.saveRecord(context.Background(), record); err != nil {
-		logger.LegacyPrintf("service.backup", "[Backup] 保存备份记录失败: %v", err)
+		logger.LegacyPrintf("service.backup", "[Backup] failed to save backup record: %v", err)
 	}
 }
 
@@ -1076,7 +1076,7 @@ func (s *BackupService) executeRestore(record *BackupRecord, objectStore BackupO
 		record.RestoreStatus = "completed"
 		record.RestoredAt = time.Now().Format(time.RFC3339)
 		if err := s.saveRestoreRecord(context.Background(), record); err != nil {
-			logger.LegacyPrintf("service.backup", "[Backup] 保存恢复记录失败: %v", err)
+			logger.LegacyPrintf("service.backup", "[Backup] failed to save restore record: %v", err)
 		}
 		return
 	}
@@ -1109,7 +1109,7 @@ func (s *BackupService) executeRestore(record *BackupRecord, objectStore BackupO
 	record.RestoreStatus = "completed"
 	record.RestoredAt = time.Now().Format(time.RFC3339)
 	if err := s.saveRestoreRecord(context.Background(), record); err != nil {
-		logger.LegacyPrintf("service.backup", "[Backup] 保存恢复记录失败: %v", err)
+		logger.LegacyPrintf("service.backup", "[Backup] failed to save restore record: %v", err)
 	}
 }
 
@@ -1331,7 +1331,7 @@ func (s *BackupService) loadS3Config(ctx context.Context) (*BackupS3Config, erro
 		decrypted, err := s.encryptor.Decrypt(cfg.SecretAccessKey)
 		if err != nil {
 			// 兼容未加密的旧数据：如果解密失败，保持原值
-			logger.LegacyPrintf("service.backup", "[Backup] S3 SecretAccessKey 解密失败（可能是旧的未加密数据）: %v", err)
+			logger.LegacyPrintf("service.backup", "[Backup] failed to decrypt S3 SecretAccessKey (the stored value may be unencrypted): %v", err)
 		} else {
 			cfg.SecretAccessKey = decrypted
 		}
@@ -1551,7 +1551,7 @@ func (s *BackupService) cleanupOldBackups(ctx context.Context, schedule *BackupS
 			cleanupErrs = append(cleanupErrs, fmt.Errorf("save backup records after cleanup: %w", err))
 		}
 		if deletedCount > 0 {
-			logger.LegacyPrintf("service.backup", "[Backup] 自动清理了 %d 个过期备份", deletedCount)
+			logger.LegacyPrintf("service.backup", "[Backup] automatically removed %d expired backups", deletedCount)
 		}
 		return errors.Join(cleanupErrs...)
 	}

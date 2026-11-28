@@ -319,7 +319,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 	// 扩展，passthrough 刻意不对齐该行为。
 
 	logger.LegacyPrintf("service.openai_gateway",
-		"[OpenAI 自动透传] 命中自动透传分支: account=%d name=%s type=%s model=%s stream=%v",
+		"[OpenAI passthrough] using automatic passthrough: account=%d name=%s type=%s model=%s stream=%v",
 		account.ID,
 		account.Name,
 		account.Type,
@@ -334,9 +334,9 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 				zap.Strings("timeout_headers", timeoutHeaders),
 			)
 			if s.isOpenAIPassthroughTimeoutHeadersAllowed() {
-				streamWarnLogger.Warn("OpenAI passthrough 透传请求包含超时相关请求头，且当前配置为放行，可能导致上游提前断流")
+				streamWarnLogger.Warn("OpenAI passthrough is forwarding timeout headers, which may cause the upstream stream to end early")
 			} else {
-				streamWarnLogger.Warn("OpenAI passthrough 检测到超时相关请求头，将按配置过滤以降低断流风险")
+				streamWarnLogger.Warn("OpenAI passthrough is filtering timeout headers to reduce early stream termination")
 			}
 		}
 	}
@@ -2605,7 +2605,7 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 		s.recordOpenAIProxyStreamDisconnect(account, err, upstreamRequestID)
 		writeInterrupted()
 		logger.LegacyPrintf("service.openai_gateway",
-			"[OpenAI passthrough] 流读取异常中断: account=%d request_id=%s err=%v",
+			"[OpenAI passthrough] stream read interrupted: account=%d request_id=%s err=%v",
 			account.ID,
 			upstreamRequestID,
 			err,
@@ -2620,7 +2620,7 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 			zap.String("component", "service.openai_gateway"),
 			zap.Int64("account_id", account.ID),
 			zap.String("upstream_request_id", upstreamRequestID),
-		).Info("OpenAI passthrough 上游流在未收到 [DONE] 时结束，疑似断流")
+		).Info("OpenAI passthrough upstream stream ended without [DONE] and may have been interrupted")
 		if !openAIStreamClientOutputStarted(c, clientOutputStarted) {
 			return resultWithUsage(),
 				s.newOpenAIStreamFailoverError(c, account, true, upstreamRequestID, nil, "OpenAI stream ended before a terminal event")

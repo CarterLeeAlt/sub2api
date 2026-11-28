@@ -71,13 +71,13 @@ func NewUserPlatformQuotaUsageFlusher(cfg *config.Config, cache BillingCache, qu
 	}
 	if batchSize > maxFlushBatchSize {
 		logger.LegacyPrintf("quota_flusher",
-			"[QuotaFlusher] flush_batch_size %d 超过上限 %d,已 clamp(避免 BatchSnapshotUsage 多子批非原子)",
+			"[QuotaFlusher] flush_batch_size %d exceeds limit %d. Using the limit to keep BatchSnapshotUsage atomic",
 			cfg.Database.UserPlatformQuotaFlushBatchSize, maxFlushBatchSize)
 		batchSize = maxFlushBatchSize
 	}
 	interval := time.Duration(cfg.Database.UserPlatformQuotaFlushIntervalMs) * time.Millisecond
 	if interval <= 0 {
-		logger.LegacyPrintf("quota_flusher", "[QuotaFlusher] flush_interval_ms %d 非法,回退 2000ms", cfg.Database.UserPlatformQuotaFlushIntervalMs)
+		logger.LegacyPrintf("quota_flusher", "[QuotaFlusher] invalid flush_interval_ms %d, using 2000 ms", cfg.Database.UserPlatformQuotaFlushIntervalMs)
 		interval = 2 * time.Second
 	}
 	return &UserPlatformQuotaUsageFlusher{
@@ -109,7 +109,7 @@ func (s *UserPlatformQuotaUsageFlusher) updateLatencyMax(ms int64) {
 func (s *UserPlatformQuotaUsageFlusher) readdOrCountLost(ctx context.Context, keys []UserPlatformQuotaKey, stage string) {
 	if err := s.cache.ReaddDirtyUserPlatformQuotaKeys(ctx, keys); err != nil {
 		s.metrics.DirtyLostTotal.Add(int64(len(keys)))
-		logger.LegacyPrintf("quota_flusher", "[QuotaFlusher] ALERT: Readd after %s failed, %d keys 丢出脏集(DB 镜像缺这批,Redis 仍权威,活跃 key 下次 SADD 自愈): %v", stage, len(keys), err)
+		logger.LegacyPrintf("quota_flusher", "[QuotaFlusher] ALERT: failed to requeue after %s. %d keys were lost from the dirty set and are missing from the database mirror. Redis remains authoritative, and active keys will be requeued on the next update: %v", stage, len(keys), err)
 		return
 	}
 	s.metrics.DirtyReaddTotal.Add(int64(len(keys)))
@@ -235,7 +235,7 @@ func (s *UserPlatformQuotaUsageFlusher) flush() {
 	// 记一条 log 便于 oncall 发现 distinct 活跃 key 远超 maxBatchesPerTick×batchSize(DB 镜像延迟上升);
 	// 可配合 Redis SCARD billing:upq:dirty 观察脏集存量。
 	logger.LegacyPrintf("quota_flusher",
-		"[QuotaFlusher] 单 tick 达到 max batches 上限(%d × batchSize=%d),脏集仍非空,积压顺延至下一 tick",
+		"[QuotaFlusher] reached the per-tick limit (%d batches of %d). Remaining dirty keys will be processed on the next tick",
 		flusherMaxBatchesPerTick, s.batchSize)
 }
 
