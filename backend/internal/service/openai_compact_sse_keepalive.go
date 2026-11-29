@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/opsdelivery"
 	"github.com/gin-gonic/gin"
 )
 
@@ -216,6 +217,10 @@ func OpenAICompactKeepaliveAdjustedWrittenSize(c *gin.Context) int {
 type openAICompactKeepaliveWriter struct {
 	gin.ResponseWriter
 	k *openAICompactSSEKeepalive
+}
+
+func (w *openAICompactKeepaliveWriter) BeginDeliveryStream() *opsdelivery.OutputCapture {
+	return opsdelivery.ClaimDownstream(w.ResponseWriter)
 }
 
 // suspend 停拍心跳；幂等。任何响应构造（含 Header 访问——写响应必先操作

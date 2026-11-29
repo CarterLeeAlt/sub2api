@@ -21,6 +21,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/opsdelivery"
 	"github.com/Wei-Shaw/sub2api/internal/util/responseheaders"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
@@ -2187,6 +2188,8 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 	}
 
 	w := c.Writer
+	downstreamCapture := opsdelivery.ClaimDownstream(w)
+	defer downstreamCapture.Close()
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		return nil, errors.New("streaming not supported")
@@ -2266,16 +2269,25 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 		if clientDisconnected || !flushPending {
 			return
 		}
+		downstreamCapture.Commit()
 		flusher.Flush()
 		flushPending = false
 	}
 	defer flushPendingOutput()
 	writePendingLines := func() bool {
+		pendingEvent := ""
 		for _, pending := range pendingLines {
 			if _, err := fmt.Fprintln(w, pending); err != nil {
 				clientDisconnected = true
 				logger.LegacyPrintf("service.openai_gateway", "[OpenAI passthrough] Client disconnected during streaming, continue draining upstream for usage: account=%d", account.ID)
 				return false
+			}
+			if event, ok := extractOpenAISSEEventLine(pending); ok {
+				pendingEvent = event
+			}
+			observeDownstreamLine(downstreamCapture, pending, pendingEvent)
+			if pending == "" {
+				pendingEvent = ""
 			}
 		}
 		pendingLines = pendingLines[:0]
@@ -2534,6 +2546,7 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 				clientDisconnected = true
 				logger.LegacyPrintf("service.openai_gateway", "[OpenAI passthrough] Client disconnected during streaming, continue draining upstream for usage: account=%d", account.ID)
 			} else {
+				observeDownstreamLine(downstreamCapture, line, pendingSSEEventType)
 				clientOutputStarted = true
 				flushPending = true
 				if line == "" {

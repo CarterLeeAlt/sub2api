@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"strings"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/opsdelivery"
@@ -40,4 +41,23 @@ func observeDeliveryPayload(capture *opsdelivery.Capture, at time.Time, payload 
 		return
 	}
 	capture.Observe(at, parseRawJSONView(payload), event, format)
+}
+
+func observeDownstreamLine(capture *opsdelivery.OutputCapture, line, event string) {
+	if capture == nil {
+		return
+	}
+	data, ok := extractOpenAISSEDataLine(line)
+	if !ok {
+		return
+	}
+	if strings.TrimSpace(data) == "[DONE]" {
+		capture.Done()
+		return
+	}
+	if !gjson.Valid(data) {
+		capture.Invalid()
+		return
+	}
+	capture.Observe(gjson.Parse(data), event)
 }

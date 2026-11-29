@@ -553,9 +553,10 @@ func isOpsNoAvailableAccountError(err error) bool {
 }
 
 type opsCaptureWriter struct {
-	delivery       *opsdelivery.Body
-	deliveryMu     sync.Mutex
-	deliveryFailed bool
+	delivery         *opsdelivery.Body
+	deliveryMu       sync.Mutex
+	deliveryFailed   bool
+	deliveryObserved bool
 	// Handles are never pooled. A generation binds each handle to exactly one
 	// pooled state lease, so a stale handle cannot reach a later request.
 	state      *opsCaptureWriterState
@@ -915,9 +916,28 @@ func (w *opsCaptureWriter) observeDelivery(rw gin.ResponseWriter, b []byte, n in
 		w.deliveryFailed = true
 		w.delivery.Session.Missing()
 	}
-	if n > 0 && rw.Status() < 400 {
+	if n > 0 && rw.Status() < 400 && !w.deliveryObserved {
 		w.delivery.Write(time.Now(), rw.Header().Get("Content-Type"), b[:n])
 	}
+}
+
+func (w *opsCaptureWriter) BeginDeliveryStream() *opsdelivery.OutputCapture {
+	w.deliveryMu.Lock()
+	defer w.deliveryMu.Unlock()
+	if w.delivery == nil || w.deliveryObserved {
+		return nil
+	}
+	w.deliveryObserved = true
+	w.delivery.BeginStream()
+	return opsdelivery.NewOutputCapture(func(observation opsdelivery.OutputObservation) {
+		w.deliveryMu.Lock()
+		defer w.deliveryMu.Unlock()
+		w.delivery.ApplyOutput(observation)
+	}, func() {
+		w.deliveryMu.Lock()
+		defer w.deliveryMu.Unlock()
+		w.deliveryObserved = false
+	})
 }
 
 var _ gin.ResponseWriter = (*opsCaptureWriter)(nil)

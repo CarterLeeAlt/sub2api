@@ -25,6 +25,7 @@ type Body struct {
 	skipLF                 bool
 	streamed, done, failed bool
 	awaitImageOutput       bool
+	imageGeneration        bool
 }
 
 const maxEventBytes = 2 << 20
@@ -71,6 +72,7 @@ func (b *Body) frameRoot(at time.Time, root gjson.Result, event string) {
 		content = classifyContent(root, typ)
 	}
 	if content.imageGeneration {
+		b.imageGeneration = true
 		if b.Upstream != nil {
 			b.Upstream.ImageGeneration()
 		} else {
