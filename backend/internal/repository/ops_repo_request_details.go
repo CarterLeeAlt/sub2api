@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -134,7 +135,8 @@ WITH combined AS (
     ul.account_id AS account_id,
     ul.group_id AS group_id,
     ul.stream AS stream,
-    ul.id::text AS row_id
+    ul.id::text AS row_id,
+    NULL::jsonb AS timing, NULL::float8 AS first_body_ms, NULL::timestamptz AS started_at
   FROM usage_logs ul
   LEFT JOIN groups g ON g.id = ul.group_id
   LEFT JOIN accounts a ON a.id = ul.account_id
@@ -161,7 +163,8 @@ WITH combined AS (
     o.account_id AS account_id,
     o.group_id AS group_id,
     o.stream AS stream,
-    o.id::text AS row_id
+    o.id::text AS row_id,
+    NULL::jsonb AS timing, NULL::float8 AS first_body_ms, NULL::timestamptz AS started_at
   FROM ops_error_logs o
   WHERE o.created_at >= $1 AND o.created_at < $2
     AND COALESCE(o.status_code, 0) >= 400
@@ -170,9 +173,9 @@ WITH combined AS (
 
   UNION ALL
   SELECT CASE outcome WHEN 'completed' THEN 'success' WHEN 'failed' THEN 'error' ELSE outcome END,
-     r.ended_at,r.request_id,r.platform,r.model,round(extract(epoch FROM ended_at-started_at)*1000)::bigint,
-     round(first_ms)::bigint,
-    logged.status_code,logged.id,logged.error_phase,logged.severity,logged.error_message,r.user_id,r.api_key_id,r.account_id,nullif(r.group_id,0),r.stream,r.id::text
+     r.ended_at,r.request_id,r.platform,r.model,round(` + deliveryDurationValue + `)::bigint,
+      round(` + deliveryTTFTValue + `)::bigint,
+     logged.status_code,logged.id,logged.error_phase,logged.severity,logged.error_message,r.user_id,r.api_key_id,r.account_id,nullif(r.group_id,0),r.stream,r.id::text,r.timing,r.first_ms,r.started_at
    FROM ops_delivery_requests r
    JOIN ops_delivery_coverage c ON c.bucket=date_bin('5 seconds',r.ended_at,timestamptz 'epoch')
   LEFT JOIN LATERAL (
@@ -184,7 +187,7 @@ WITH combined AS (
     ORDER BY o.created_at DESC LIMIT 1
   ) logged ON true
    WHERE $3::boolean AND r.ended_at >= $1 AND r.ended_at < $2
-      AND r.first_ms IS NOT NULL AND ` + deliveryTextSample + `
+       AND ` + deliveryTTFTSample + `
 )
 `
 
@@ -217,7 +220,7 @@ SELECT
   api_key_id,
   account_id,
   group_id,
-  stream
+  stream, timing, first_body_ms, started_at
 FROM combined
 %s
 ORDER BY %s, kind, row_id
@@ -269,7 +272,10 @@ LIMIT $%d OFFSET $%d
 			accountID sql.NullInt64
 			groupID   sql.NullInt64
 
-			stream bool
+			stream      bool
+			timing      []byte
+			firstBodyMs *float64
+			startedAt   *time.Time
 		)
 
 		if err := rows.Scan(
@@ -290,6 +296,9 @@ LIMIT $%d OFFSET $%d
 			&accountID,
 			&groupID,
 			&stream,
+			&timing,
+			&firstBodyMs,
+			&startedAt,
 		); err != nil {
 			return nil, 0, err
 		}
@@ -314,7 +323,12 @@ LIMIT $%d OFFSET $%d
 			AccountID: toInt64Ptr(accountID),
 			GroupID:   toInt64Ptr(groupID),
 
-			Stream: stream,
+			Stream: stream, FirstBodyMs: firstBodyMs, StartedAt: startedAt,
+		}
+		if len(timing) > 0 {
+			if err := json.Unmarshal(timing, &item.Timing); err != nil {
+				return nil, 0, err
+			}
 		}
 
 		if item.Platform == "" {

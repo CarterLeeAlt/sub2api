@@ -24,9 +24,9 @@ func (r *opsRepository) SaveDelivery(ctx context.Context, rows []opsdelivery.Row
 		}
 		_, err = tx.ExecContext(ctx, `INSERT INTO ops_delivery_requests (
     id,started_at,ended_at,request_id,platform,group_id,model,outcome,first_ms,span_ms,chars,tokens,unknown_chars,
-    first_chars,first_tokens,attempts,upstream_errors,limited_attempts,incomplete_measurement,user_id,api_key_id,account_id,stream,body_batches
-  ) SELECT * FROM jsonb_to_recordset($1) AS d("ID" uuid,"Started" timestamptz,"Ended" timestamptz,"RequestID" text,"Platform" text,"GroupID" bigint,"Model" text,"Outcome" text,"FirstMs" float8,"SpanMs" float8,"Chars" bigint,"Tokens" bigint,"UnknownChars" bigint,"FirstChars" bigint,"FirstTokens" bigint,"Attempts" int,"UpstreamErrors" int,"LimitedAttempts" int,"Incomplete" boolean,"UserID" bigint,"APIKeyID" bigint,"AccountID" bigint,"Stream" boolean,"BodyBatches" int)
-  ON CONFLICT(id) DO UPDATE SET ended_at=excluded.ended_at,platform=excluded.platform,group_id=excluded.group_id,model=excluded.model,outcome=excluded.outcome,first_ms=excluded.first_ms,span_ms=excluded.span_ms,chars=excluded.chars,tokens=excluded.tokens,unknown_chars=excluded.unknown_chars,first_chars=excluded.first_chars,first_tokens=excluded.first_tokens,attempts=excluded.attempts,upstream_errors=excluded.upstream_errors,limited_attempts=excluded.limited_attempts,incomplete_measurement=excluded.incomplete_measurement,user_id=excluded.user_id,api_key_id=excluded.api_key_id,account_id=excluded.account_id,stream=excluded.stream,body_batches=excluded.body_batches`, string(data))
+    first_chars,first_tokens,attempts,upstream_errors,limited_attempts,incomplete_measurement,user_id,api_key_id,account_id,stream,body_batches,timing
+  ) SELECT * FROM jsonb_to_recordset($1) AS d("ID" uuid,"Started" timestamptz,"Ended" timestamptz,"RequestID" text,"Platform" text,"GroupID" bigint,"Model" text,"Outcome" text,"FirstMs" float8,"SpanMs" float8,"Chars" bigint,"Tokens" bigint,"UnknownChars" bigint,"FirstChars" bigint,"FirstTokens" bigint,"Attempts" int,"UpstreamErrors" int,"LimitedAttempts" int,"Incomplete" boolean,"UserID" bigint,"APIKeyID" bigint,"AccountID" bigint,"Stream" boolean,"BodyBatches" int,"Timing" jsonb)
+  ON CONFLICT(id) DO UPDATE SET ended_at=excluded.ended_at,platform=excluded.platform,group_id=excluded.group_id,model=excluded.model,outcome=excluded.outcome,first_ms=excluded.first_ms,span_ms=excluded.span_ms,chars=excluded.chars,tokens=excluded.tokens,unknown_chars=excluded.unknown_chars,first_chars=excluded.first_chars,first_tokens=excluded.first_tokens,attempts=excluded.attempts,upstream_errors=excluded.upstream_errors,limited_attempts=excluded.limited_attempts,incomplete_measurement=excluded.incomplete_measurement,user_id=excluded.user_id,api_key_id=excluded.api_key_id,account_id=excluded.account_id,stream=excluded.stream,body_batches=excluded.body_batches,timing=excluded.timing`, string(data))
 		if err != nil {
 			return err
 		}
@@ -53,6 +53,10 @@ func (r *opsRepository) SaveDelivery(ctx context.Context, rows []opsdelivery.Row
 const deliveryScope = ` AND ($3='' OR r.platform=$3) AND ($4::bigint IS NULL OR r.group_id=$4) `
 
 const deliveryTextSample = `r.body_batches > 0 AND NOT r.incomplete_measurement`
+const deliveryDurationValue = `coalesce((r.timing->>'ended_ms')::float8, extract(epoch FROM r.ended_at-r.started_at)*1000)`
+const deliveryTTFTValue = `(r.timing->>'first_content_ms')::float8`
+const deliveryTTFTSample = `r.stream AND ` + deliveryTTFTValue + ` >= 0 AND coalesce(r.timing->>'content_missing','')=''`
+const deliveryTTFTReason = `CASE WHEN r.timing IS NULL THEN 'not_collected' WHEN NOT r.stream THEN 'non_stream' WHEN coalesce(r.timing->>'content_missing','')<>'' THEN 'incomplete' WHEN ` + deliveryTTFTValue + ` IS NOT NULL THEN 'included' WHEN (r.timing->'kinds'->>'media')::boolean THEN 'media_only' ELSE 'no_content' END`
 const deliverySpeedSample = deliveryTextSample + ` AND r.body_batches >= 2 AND r.stream AND r.outcome = 'completed' AND r.span_ms >= 1000 AND r.chars > r.first_chars`
 
 func (r *opsRepository) addDeliveryTrend(ctx context.Context, f *service.OpsDashboardFilter, seconds int, points []*service.OpsThroughputTrendPoint) error {
@@ -126,9 +130,10 @@ func (r *opsRepository) deliverySamples(ctx context.Context, args []any, d *serv
 	var err error
 	var exact bool
 	const samples = `WITH finished AS (
- SELECT r.*, extract(epoch from ended_at-started_at)*1000 duration,
+  SELECT r.*, ` + deliveryDurationValue + ` duration,
         (` + deliverySpeedSample + `) AS measured_speed,
-        CASE WHEN ` + deliveryTextSample + ` THEN first_ms END AS measured_first_ms
+        CASE WHEN ` + deliveryTTFTSample + ` THEN ` + deliveryTTFTValue + ` END AS measured_first_ms,
+        ` + deliveryTTFTReason + ` AS ttft_reason
  FROM ops_delivery_requests r WHERE ended_at >=$1 AND ended_at<$2 ` + deliveryScope + ` AND EXISTS(SELECT 1 FROM ops_delivery_coverage c WHERE c.bucket=date_bin('5 seconds',r.ended_at,timestamptz 'epoch'))
 ), rates AS (
  SELECT *, coalesce(bool_and(unknown_chars=0) FILTER(WHERE measured_speed) OVER(),false) exact FROM finished
@@ -137,11 +142,13 @@ func (r *opsRepository) deliverySamples(ctx context.Context, args []any, d *serv
  SELECT count(*) FILTER(WHERE outcome='completed'),count(*) FILTER(WHERE outcome='failed'),count(*) FILTER(WHERE outcome='limited'),count(*) FILTER(WHERE outcome='cancelled'),coalesce(sum(attempts),0),coalesce(sum(upstream_errors),0),coalesce(sum(limited_attempts),0),coalesce(bool_or(incomplete_measurement),false),coalesce(bool_or(exact),false),count(speed),
  percentile_cont(.05) within group(order by speed),percentile_cont(.1) within group(order by speed),percentile_cont(.5) within group(order by speed),avg(speed),
   round(percentile_cont(.5) within group(order by measured_first_ms))::int,round(percentile_cont(.9) within group(order by measured_first_ms))::int,round(percentile_cont(.95) within group(order by measured_first_ms))::int,round(percentile_cont(.99) within group(order by measured_first_ms))::int,round(avg(measured_first_ms))::int,round(max(measured_first_ms))::int,
- round(percentile_cont(.5) within group(order by duration))::int,round(percentile_cont(.9) within group(order by duration))::int,round(percentile_cont(.95) within group(order by duration))::int,round(percentile_cont(.99) within group(order by duration))::int,round(avg(duration))::int,round(max(duration))::int FROM metrics`
+  round(percentile_cont(.5) within group(order by duration))::int,round(percentile_cont(.9) within group(order by duration))::int,round(percentile_cont(.95) within group(order by duration))::int,round(percentile_cont(.99) within group(order by duration))::int,round(avg(duration))::int,round(max(duration))::int,
+  count(measured_first_ms),count(*) FILTER(WHERE ttft_reason='not_collected'),count(*) FILTER(WHERE ttft_reason='non_stream'),count(*) FILTER(WHERE ttft_reason='incomplete'),count(*) FILTER(WHERE ttft_reason='media_only'),count(*) FILTER(WHERE ttft_reason='no_content') FROM metrics`
 	var missing bool
 	p := &d.TTFT
 	l := &d.Duration
-	err = r.db.QueryRowContext(ctx, samples, args...).Scan(&d.Complete, &d.Failed, &d.Limited, &d.Cancelled, &d.Attempts, &d.AttemptErrors, &d.AttemptLimited, &missing, &exact, &d.Speed.SampleCount, &d.Speed.P5, &d.Speed.P10, &d.Speed.P50, &d.Speed.Avg, &p.P50, &p.P90, &p.P95, &p.P99, &p.Avg, &p.Max, &l.P50, &l.P90, &l.P95, &l.P99, &l.Avg, &l.Max)
+	err = r.db.QueryRowContext(ctx, samples, args...).Scan(&d.Complete, &d.Failed, &d.Limited, &d.Cancelled, &d.Attempts, &d.AttemptErrors, &d.AttemptLimited, &missing, &exact, &d.Speed.SampleCount, &d.Speed.P5, &d.Speed.P10, &d.Speed.P50, &d.Speed.Avg, &p.P50, &p.P90, &p.P95, &p.P99, &p.Avg, &p.Max, &l.P50, &l.P90, &l.P95, &l.P99, &l.Avg, &l.Max,
+		&d.TTFTSamples.Included, &d.TTFTSamples.NotCollected, &d.TTFTSamples.NonStream, &d.TTFTSamples.Incomplete, &d.TTFTSamples.MediaOnly, &d.TTFTSamples.NoContent)
 	if err != nil {
 		return nil, err
 	}

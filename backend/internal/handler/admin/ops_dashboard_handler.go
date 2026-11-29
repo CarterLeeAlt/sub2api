@@ -262,6 +262,16 @@ func parseOpsOpenAITokenStatsFilter(c *gin.Context) (*service.OpsOpenAITokenStat
 	}
 	end := time.Now().UTC()
 	start := end.Add(-dur)
+	if c.Query("start_time") != "" || c.Query("end_time") != "" {
+		if c.Query("start_time") == "" || c.Query("end_time") == "" {
+			return nil, fmt.Errorf("start_time and end_time are both required")
+		}
+		var err error
+		start, end, err = parseOpsTimeRange(c, "1h")
+		if err != nil {
+			return nil, err
+		}
+	}
 
 	filter := &service.OpsOpenAITokenStatsFilter{
 		TimeRange: timeRange,

@@ -12,10 +12,12 @@ import (
 // Body counts downstream content and publishes streaming counts at the flush boundary.
 type Body struct {
 	Session                *Session
+	Upstream               *Attempt
 	ImageOnly              bool
 	line, data             []byte
 	event                  string
 	pending                Counts
+	pendingContent         contentEvent
 	responses              responsesText
 	dropping, lineHasData  bool
 	skipLF                 bool
@@ -24,19 +26,49 @@ type Body struct {
 
 const maxEventBytes = 2 << 20
 
-func (b *Body) frame(raw []byte, event string) {
+func (b *Body) frame(at time.Time, raw []byte, event string) {
 	if bytes.Equal(bytes.TrimSpace(raw), []byte("[DONE]")) {
 		b.done = true
+		b.Upstream.End(at, "completed")
 		return
 	}
 	if !gjson.ValidBytes(raw) {
-		b.Session.Missing()
+		b.missing()
 		return
 	}
 	root := gjson.ParseBytes(raw)
 	typ := root.Get("type").String()
 	if typ == "" {
 		typ = event
+	}
+	content := classifyContent(root, typ)
+	if b.Upstream != nil {
+		b.Upstream.Content(at, content)
+		switch typ {
+		case "response.completed", "response.done", "message_stop":
+			b.done = true
+		case "error", "response.failed", "response.incomplete", "response.cancelled", "response.canceled":
+			b.failed = true
+		}
+		switch root.Get("response.status").String() {
+		case "failed", "incomplete", "cancelled", "canceled":
+			b.failed = true
+		}
+		b.failed = b.failed || root.Get("error").Exists()
+		root.Get("candidates").ForEach(func(_, v gjson.Result) bool {
+			b.done = b.done || v.Get("finishReason").String() != ""
+			return true
+		})
+		if b.failed {
+			b.Upstream.End(at, "failed")
+		} else if b.done {
+			b.Upstream.End(at, "completed")
+		}
+		return
+	}
+	b.pendingContent.kinds.add(content.kinds)
+	if b.pendingContent.kind == "" || (b.pendingContent.kind == "media" && content.kind != "" && content.kind != "media") {
+		b.pendingContent.kind, b.pendingContent.event = content.kind, content.event
 	}
 	add := b.pending.addText
 	switch typ {
@@ -153,26 +185,31 @@ func (c *Counts) addText(text, tokens gjson.Result) {
 
 func (b *Body) Write(at time.Time, contentType string, p []byte) {
 	if b.ImageOnly {
-		return // The image handler records its delivery result after forwarding.
+		b.pendingContent = contentEvent{kind: "media", event: "image_response", kinds: ContentKinds{Media: true}}
+		return
 	}
 	if strings.HasPrefix(contentType, "application/json") {
 		if !b.dropping {
 			if len(p)+len(b.data) > maxEventBytes {
-				b.Session.Missing()
+				b.missing()
 				b.dropping = true
 				b.data = nil
 			} else {
 				b.data = append(b.data, p...)
 				if gjson.ValidBytes(b.data) {
-					b.frame(b.data, "")
+					b.frame(at, b.data, "")
 					b.data = nil
-					b.Flush(at)
 				}
 			}
 		}
 		return
 	}
 	if !strings.HasPrefix(contentType, "text/event-stream") {
+		if len(p) > 0 && (strings.HasPrefix(contentType, "image/") || strings.HasPrefix(contentType, "audio/") || strings.HasPrefix(contentType, "video/")) {
+			b.pendingContent = contentEvent{kind: "media", event: "media_response", kinds: ContentKinds{Media: true}}
+		} else if len(p) > 0 {
+			b.missing()
+		}
 		return
 	}
 	b.streamed = true
@@ -192,7 +229,7 @@ func (b *Body) Write(at time.Time, contentType string, p []byte) {
 		b.lineHasData = b.lineHasData || len(part) > 0
 		if len(b.line)+len(part)+len(b.data) > maxEventBytes {
 			b.dropping = true
-			b.Session.Missing()
+			b.missing()
 			b.line = nil
 			b.data = nil
 		}
@@ -207,7 +244,7 @@ func (b *Body) Write(at time.Time, contentType string, p []byte) {
 		line := b.line
 		if !b.dropping && len(line) == 0 {
 			if len(b.data) > 0 {
-				b.frame(b.data, b.event)
+				b.frame(at, b.data, b.event)
 				b.data = b.data[:0]
 			}
 			b.event = ""
@@ -228,15 +265,27 @@ func (b *Body) Write(at time.Time, contentType string, p []byte) {
 }
 
 func (b *Body) Flush(at time.Time) {
+	if b.pendingContent.kind != "" {
+		b.Session.Content(at, b.pendingContent)
+	}
 	b.Session.Output(at, b.pending)
 	b.pending = Counts{}
+	b.pendingContent = contentEvent{}
 }
 
-func (b *Body) HasPendingText() bool { return b.pending.Chars > 0 }
+func (b *Body) HasPendingContent() bool { return b.pending.Chars > 0 || b.pendingContent.kind != "" }
+
+func (b *Body) missing() {
+	if b.Upstream != nil {
+		b.Upstream.Missing()
+	} else {
+		b.Session.Missing()
+	}
+}
 
 func (b *Body) Finish() {
-	if b.dropping || len(b.line) > 0 || len(b.data) > 0 || b.HasPendingText() {
-		b.Session.Missing()
+	if b.dropping || len(b.line) > 0 || len(b.data) > 0 || b.HasPendingContent() {
+		b.missing()
 	}
 }
 
@@ -260,6 +309,23 @@ func (s *Session) WSFrame(payload []byte, err error) {
 	}
 	s.wsMu.Lock()
 	defer s.wsMu.Unlock()
+	s.wsFrameLocked(payload, err)
+}
+
+// WriteWSFrame serializes a successful terminal write and its measurement with
+// the next response.create. A fast client may send the next turn before Write returns.
+func (s *Session) WriteWSFrame(payload []byte, write func() error) error {
+	if s == nil {
+		return write()
+	}
+	s.wsMu.Lock()
+	defer s.wsMu.Unlock()
+	err := write()
+	s.wsFrameLocked(payload, err)
+	return err
+}
+
+func (s *Session) wsFrameLocked(payload []byte, err error) {
 	if err != nil {
 		s.Finish(time.Now(), "cancelled")
 		return
@@ -269,7 +335,7 @@ func (s *Session) WSFrame(payload []byte, err error) {
 	}
 	body := s.wsBody
 	now := time.Now()
-	body.frame(payload, "")
+	body.frame(now, payload, "")
 	body.Flush(now)
 	if body.failed {
 		s.FailAttempt(int(gjson.GetBytes(payload, "status").Int()))

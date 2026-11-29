@@ -87,8 +87,10 @@
       <!-- Row: Token Stats -->
       <div v-if="opsEnabled && showOpenAITokenStats && !(loading && !hasLoadedOnce)" class="grid grid-cols-1 gap-6">
         <OpsOpenAITokenStatsCard
-          :platform-filter="platform"
-          :group-id-filter="groupId"
+          :platform-filter="overview?.platform || ''"
+          :group-id-filter="overview?.group_id"
+          :window-start="overview?.start_time || ''"
+          :window-end="overview?.end_time || ''"
           :refresh-token="dashboardRefreshToken"
         />
       </div>
@@ -136,8 +138,8 @@
           :custom-start-time="customStartTime"
           :custom-end-time="customEndTime"
           :preset="requestDetailsPreset"
-          :platform="platform"
-          :group-id="groupId"
+          :platform="overview?.platform || ''"
+          :group-id="overview?.group_id ?? null"
           :resume-state="resumeListState"
           @openErrorDetail="openError"
         />

@@ -42,6 +42,7 @@ export interface OpsDeliveryWindow {
   rate: OpsDashboardOverview['qps']
   speed: NonNullable<OpsDashboardOverview['output_tps']>
   ttft: OpsPercentiles
+  ttft_samples?: { included: number; not_collected: number; non_stream: number; incomplete: number; media_only: number; no_content: number }
   attempts: number
   attempt_errors: number
   limited_attempts: number
@@ -144,7 +145,38 @@ export type OpsRequestKind = 'success' | 'error' | 'active' | 'cancelled' | 'lim
 export type OpsRequestDetailsKind = 'success' | 'error' | 'all'
 export type OpsRequestDetailsSort = `${'created_at' | 'duration' | 'ttft'}_${'asc' | 'desc'}`
 
+export interface OpsDeliveryTiming {
+  body_ready_ms: number | null
+  prepared_ms: number | null
+  first_output_ms: number | null
+  first_content_ms: number | null
+  first_content_kind: string
+  first_content_event: string
+  first_content_attempt: number
+  content_missing: string
+  kinds: { text: boolean; refusal: boolean; reasoning: boolean; tool: boolean; media: boolean }
+  ended_ms: number | null
+  attempts_missing: boolean
+  attempts: Array<{
+    number: number
+    account_id: number | null
+    model: string
+    started_ms: number
+    sent_ms: number | null
+    headers_ms: number | null
+    first_response_ms: number | null
+    first_content_ms: number | null
+    first_content_kind: string
+    first_content_event: string
+    ended_ms: number | null
+    status: number
+    outcome: string
+    content_missing: boolean
+  }> | null
+}
+
 export interface OpsRequestDetail {
+  started_at?: string | null
   kind: OpsRequestKind
   created_at: string
   request_id: string
@@ -153,6 +185,8 @@ export interface OpsRequestDetail {
   model?: string
   duration_ms?: number | null
   first_token_ms?: number | null
+  first_body_ms?: number | null
+  timing?: OpsDeliveryTiming
   status_code?: number | null
 
   error_id?: number | null
@@ -275,6 +309,8 @@ export interface OpsOpenAITokenStatsResponse {
 }
 
 export interface OpsOpenAITokenStatsParams {
+  start_time?: string
+  end_time?: string
   time_range?: OpsOpenAITokenStatsTimeRange
   platform?: string
   group_id?: number | null

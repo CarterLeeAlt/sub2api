@@ -72,6 +72,9 @@ const sampleResponse = {
   top_n: null,
 }
 
+const snapshotWindow = { windowStart: '2026-01-01T00:00:00Z', windowEnd: '2026-01-02T00:00:00Z' }
+const snapshotParams = { start_time: '2026-01-01T00:00:00.000Z', end_time: snapshotWindow.windowEnd }
+
 describe('OpsOpenAITokenStatsCard', () => {
   beforeEach(() => {
     vi.clearAllMocks()
@@ -88,7 +91,7 @@ describe('OpsOpenAITokenStatsCard', () => {
     })
 
     const wrapper = mount(OpsOpenAITokenStatsCard, {
-      props: { refreshToken: 0 },
+      props: { refreshToken: 0, ...snapshotWindow },
       global: {
         stubs: {
           Select: SelectStub,
@@ -101,6 +104,7 @@ describe('OpsOpenAITokenStatsCard', () => {
     expect(mockGetOpenAITokenStats).toHaveBeenCalledTimes(1)
     expect(mockGetOpenAITokenStats).toHaveBeenCalledWith({
       time_range: '1d',
+      ...snapshotParams,
       platform: undefined,
       group_id: undefined,
       top_n: 20,
@@ -125,7 +129,7 @@ describe('OpsOpenAITokenStatsCard', () => {
     }))
 
     const wrapper = mount(OpsOpenAITokenStatsCard, {
-      props: { platformFilter: 'openai', groupIdFilter: 7, refreshToken: 0 },
+      props: { platformFilter: 'openai', groupIdFilter: 7, refreshToken: 0, ...snapshotWindow },
       global: {
         stubs: {
           Select: SelectStub,
@@ -147,6 +151,7 @@ describe('OpsOpenAITokenStatsCard', () => {
     expect(mockGetOpenAITokenStats).toHaveBeenCalledTimes(1)
     expect(mockGetOpenAITokenStats).toHaveBeenCalledWith({
       time_range: '1d',
+      ...snapshotParams,
       platform,
       group_id: 7,
       page: 1,
@@ -164,6 +169,7 @@ describe('OpsOpenAITokenStatsCard', () => {
         platformFilter: 'openai',
         groupIdFilter: 7,
         refreshToken: 0,
+        ...snapshotWindow,
       },
       global: {
         stubs: {
@@ -190,6 +196,8 @@ describe('OpsOpenAITokenStatsCard', () => {
     expect(mockGetOpenAITokenStats).toHaveBeenCalledWith(
       expect.objectContaining({
         time_range: '1h',
+        start_time: '2026-01-01T23:00:00.000Z',
+        end_time: snapshotWindow.windowEnd,
         platform: 'openai',
         group_id: 7,
       })
@@ -209,6 +217,7 @@ describe('OpsOpenAITokenStatsCard', () => {
     const wrapper = mount(OpsOpenAITokenStatsCard, {
       props: {
         refreshToken: 0,
+        ...snapshotWindow,
       },
       global: {
         stubs: {
@@ -264,7 +273,7 @@ describe('OpsOpenAITokenStatsCard', () => {
     })
 
     const wrapper = mount(OpsOpenAITokenStatsCard, {
-      props: { refreshToken: 0 },
+      props: { refreshToken: 0, ...snapshotWindow },
       global: {
         stubs: {
           Select: SelectStub,
@@ -281,7 +290,7 @@ describe('OpsOpenAITokenStatsCard', () => {
     mockGetOpenAITokenStats.mockResolvedValue(sampleResponse)
 
     const wrapper = mount(OpsOpenAITokenStatsCard, {
-      props: { refreshToken: 0 },
+      props: { refreshToken: 0, ...snapshotWindow },
       global: {
         stubs: {
           Select: SelectStub,
@@ -298,7 +307,7 @@ describe('OpsOpenAITokenStatsCard', () => {
     mockGetOpenAITokenStats.mockRejectedValue(new Error('加载失败'))
 
     const wrapper = mount(OpsOpenAITokenStatsCard, {
-      props: { refreshToken: 0 },
+      props: { refreshToken: 0, ...snapshotWindow },
       global: {
         stubs: {
           Select: SelectStub,
@@ -309,5 +318,25 @@ describe('OpsOpenAITokenStatsCard', () => {
     await flushPromises()
 
     expect(wrapper.text()).toContain('加载失败')
+  })
+
+  it('clips the local range to the selected historical window and ignores stale replies', async () => {
+    let firstReply!: (value: typeof sampleResponse) => void
+    mockGetOpenAITokenStats.mockImplementationOnce(() => new Promise(resolve => { firstReply = resolve }))
+    mockGetOpenAITokenStats.mockResolvedValue({ ...sampleResponse, items: [{ ...sampleResponse.items[0], model: 'new-window' }] })
+    const wrapper = mount(OpsOpenAITokenStatsCard, {
+      props: { refreshToken: 0, windowStart: '2026-01-01T23:00:00Z', windowEnd: snapshotWindow.windowEnd },
+      global: { stubs: { Select: SelectStub, EmptyState: EmptyStateStub } },
+    })
+    expect(mockGetOpenAITokenStats).toHaveBeenCalledWith(expect.objectContaining({
+      start_time: '2026-01-01T23:00:00.000Z', end_time: snapshotWindow.windowEnd,
+    }))
+    await wrapper.setProps({ windowStart: '2026-01-02T23:00:00Z', windowEnd: '2026-01-03T00:00:00Z' })
+    await flushPromises()
+    firstReply(sampleResponse)
+    await flushPromises()
+    expect(wrapper.text()).toContain('new-window')
+    expect(wrapper.text()).not.toContain('gpt-4o-mini')
+    wrapper.unmount()
   })
 })

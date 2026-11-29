@@ -856,7 +856,7 @@ export default {
         errors: 'For the selected window: failures counted in SLA / (logged successes + failures counted in SLA).',
         upstreamErrors: 'Failed attempts / all upstream attempts. 429/529 are shown separately.',
         latency: 'Request duration statistics, including p50, p90, p95, p99 percentiles.',
-        ttft: 'Time from request arrival to the first visible text write. Excludes heartbeats, reasoning and tool arguments.',
+        ttft: 'Time from streaming request arrival to the first successfully delivered content, including text, reasoning and tool arguments. Excludes heartbeats, empty structural events and media-only responses.',
         health: 'System health score (0-100), considering SLA, error rate, and resource usage.'
       },
       charts: {

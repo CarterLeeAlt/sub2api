@@ -82,6 +82,26 @@ func TestParseOpsOpenAITokenStatsDuration(t *testing.T) {
 	}
 }
 
+func TestParseOpsOpenAITokenStatsFilter_SnapshotWindow(t *testing.T) {
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodGet, "/?time_range=1d&start_time=2026-11-29T15:00:00Z&end_time=2026-11-29T16:00:00Z", nil)
+	filter, err := parseOpsOpenAITokenStatsFilter(c)
+	require.NoError(t, err)
+	require.Equal(t, time.Date(2026, 11, 29, 15, 0, 0, 0, time.UTC), filter.StartTime)
+	require.Equal(t, time.Hour, filter.EndTime.Sub(filter.StartTime))
+	for _, query := range []string{
+		"/?start_time=2026-11-29T15:00:00Z",
+		"/?end_time=2026-11-29T15:00:00Z",
+		"/?start_time=invalid&end_time=2026-11-29T15:00:00Z",
+		"/?start_time=2026-11-29T16:00:00Z&end_time=2026-11-29T15:00:00Z",
+	} {
+		c, _ = gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodGet, query, nil)
+		_, err = parseOpsOpenAITokenStatsFilter(c)
+		require.Error(t, err)
+	}
+}
+
 func TestParseOpsOpenAITokenStatsFilter_Defaults(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	w := httptest.NewRecorder()

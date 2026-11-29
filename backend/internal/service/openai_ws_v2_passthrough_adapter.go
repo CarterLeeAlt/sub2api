@@ -653,9 +653,9 @@ func (c *openAIWSClientFrameConn) WriteFrame(ctx context.Context, msgType coderw
 			payload = c.restoreToolNames(payload)
 		}
 	}
-	err := c.conn.Write(ctx, msgType, payload)
-	opsdelivery.From(c.controlCtx).WSFrame(payload, err)
-	return err
+	return opsdelivery.From(c.controlCtx).WriteWSFrame(payload, func() error {
+		return c.conn.Write(ctx, msgType, payload)
+	})
 }
 
 func (c *openAIWSClientFrameConn) Close() error {
@@ -1189,7 +1189,8 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 	}
 	upstreamFirstMessageSent := false
 	firstWriteCtx, cancelFirstWrite := context.WithTimeout(ctx, s.openAIWSWriteTimeout())
-	opsdelivery.From(ctx).Attempt(200)
+	opsdelivery.From(ctx).Prepared(time.Now())
+	firstAttempt := opsdelivery.From(ctx).BeginAttempt(time.Now())
 	firstWriteErr := relayUpstreamFrameConn.WriteFrame(firstWriteCtx, coderws.MessageText, firstClientMessage)
 	cancelFirstWrite()
 	if firstWriteErr != nil {
@@ -1200,6 +1201,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 			false,
 		)
 	}
+	firstAttempt.Sent(time.Now())
 	upstreamFirstMessageSent = true
 
 	readNextClientFrame := func(readCtx context.Context, conn openaiwsv2.FrameConn) (coderws.MessageType, []byte, error) {

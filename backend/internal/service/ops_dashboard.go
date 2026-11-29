@@ -39,6 +39,7 @@ func (s *OpsService) GetDashboardOverview(ctx context.Context, filter *OpsDashbo
 			return nil, err
 		}
 		overview.Delivery = d
+		overview.TTFT = d.TTFT
 	}
 
 	// Best-effort system health + jobs; dashboard metrics should still render if these are missing.

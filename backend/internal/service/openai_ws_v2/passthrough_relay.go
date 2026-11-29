@@ -213,12 +213,17 @@ func Relay(
 		writeCtx, cancel := context.WithTimeout(relayCtx, writeTimeout)
 		defer cancel()
 		turn := isClientResponseCreateFrame(msgType, payload)
+		var attempt *opsdelivery.Attempt
 		if turn {
-			opsdelivery.From(ctx).Attempt(200)
+			opsdelivery.From(ctx).Prepared(time.Now())
+			attempt = opsdelivery.From(ctx).BeginAttempt(time.Now())
 		}
 		err := upstreamConn.WriteFrame(writeCtx, msgType, payload)
 		if err != nil && turn {
 			opsdelivery.From(ctx).FailAttempt(0)
+		}
+		if err == nil {
+			attempt.Sent(time.Now())
 		}
 		return err
 	}
@@ -563,6 +568,9 @@ func runUpstreamToClient(
 	wroteDownstream := false
 	for {
 		msgType, payload, err := upstreamConn.ReadFrame(ctx)
+		if err == nil {
+			opsdelivery.From(ctx).UpstreamFrame(time.Now(), payload)
+		}
 		if err != nil {
 			emitTurnComplete(onTurnComplete, state, finalizePendingBareError(state, nowFn()))
 			graceful := isDisconnectError(err)

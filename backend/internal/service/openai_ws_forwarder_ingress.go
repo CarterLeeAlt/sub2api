@@ -514,9 +514,9 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		writeCtx, cancel := newOpenAIWSDownstreamWriteContext(ctx, hooks, s.openAIWSWriteTimeout())
 		defer cancel()
 		message = restoreCodexToolNamesFromContext(c, message)
-		err := clientConn.Write(writeCtx, coderws.MessageText, message)
-		opsdelivery.From(ctx).WSFrame(message, err)
-		return err
+		return opsdelivery.From(ctx).WriteWSFrame(message, func() error {
+			return clientConn.Write(writeCtx, coderws.MessageText, message)
+		})
 	}
 
 	readClientMessage := func() ([]byte, error) {
@@ -1034,7 +1034,8 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		}
 		turnStart := time.Now()
 		wroteDownstream := false
-		opsdelivery.From(ctx).Attempt(200)
+		opsdelivery.From(ctx).Prepared(turnStart)
+		attempt := opsdelivery.From(ctx).BeginAttempt(turnStart)
 		if err := lease.WriteJSONWithContextTimeout(ctx, json.RawMessage(payload), s.openAIWSWriteTimeout()); err != nil {
 			opsdelivery.From(ctx).FailAttempt(0)
 			return nil, wrapOpenAIWSIngressTurnError(
@@ -1043,6 +1044,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				false,
 			)
 		}
+		attempt.Sent(time.Now())
 		if debugEnabled {
 			logOpenAIWSModeDebug(
 				"ingress_ws_turn_request_sent account_id=%d turn=%d conn_id=%s payload_bytes=%d",
@@ -1183,6 +1185,9 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				}
 			}
 			upstreamMessage, readErr := lease.ReadMessageWithContextTimeout(upstreamReadCtx, currentReadTimeout)
+			if readErr == nil {
+				opsdelivery.From(ctx).UpstreamFrame(time.Now(), upstreamMessage)
+			}
 			if readErr != nil {
 				// 首次观测到取消（非抢占）时切换排水上下文并继续读，而不是直接放弃本轮
 				// 用量。注意此分支不能先 MarkBroken：排水还要在这条连接上继续读终端事件。

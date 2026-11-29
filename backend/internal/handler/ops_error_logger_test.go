@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"bufio"
 	"context"
 	"io"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
+	pkghttputil "github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/opsdelivery"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -51,6 +53,7 @@ func TestOpsCaptureWriterMeasuresSuccessfulFlushes(t *testing.T) {
 		batches int
 	}{
 		{name: "success", chars: 6, batches: 2},
+		{name: "first flush fails", failAt: 1, chars: 0, batches: 0},
 		{name: "second flush fails", failAt: 2, chars: 3, batches: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -78,13 +81,101 @@ func TestOpsCaptureWriterMeasuresSuccessfulFlushes(t *testing.T) {
 			collector.Stop()
 			require.Equal(t, 2, recorder.flushes)
 			require.Len(t, store.rows, 1)
-			require.NotNil(t, store.rows[0].FirstMs)
-			require.EqualValues(t, 3, store.rows[0].FirstChars)
+			if tc.batches > 0 {
+				require.NotNil(t, store.rows[0].FirstMs)
+				require.NotNil(t, store.rows[0].Timing.FirstContentMs)
+				require.Empty(t, store.rows[0].Timing.ContentMissing)
+				require.EqualValues(t, 3, store.rows[0].FirstChars)
+			} else {
+				require.Nil(t, store.rows[0].FirstMs)
+				require.Nil(t, store.rows[0].Timing.FirstContentMs)
+				require.NotEmpty(t, store.rows[0].Timing.ContentMissing)
+			}
 			require.Equal(t, tc.chars, store.rows[0].Chars)
 			require.Equal(t, tc.batches, store.rows[0].BodyBatches)
 			require.Equal(t, tc.failAt != 0, store.rows[0].Incomplete)
 		})
 	}
+}
+
+func TestOpsDeliveryHTTPFirstContentMatchesClientReceive(t *testing.T) {
+	store := &deliveryCaptureStore{}
+	collector := opsdelivery.NewCollector(store, func() bool { return true })
+	t.Cleanup(collector.Stop)
+	router := gin.New()
+	router.Use(OpsErrorLoggerMiddleware(&service.OpsService{Delivery: collector}))
+	resume := make(chan struct{})
+	entered := make(chan struct{})
+	bodyRead := make(chan struct{})
+	prepared := make(chan struct{})
+	router.POST("/v1/responses", func(c *gin.Context) {
+		setOpsRequestContext(c, "model", true)
+		close(entered)
+		if _, err := pkghttputil.ReadRequestBodyWithPrealloc(c.Request); err != nil {
+			return
+		}
+		close(bodyRead)
+		select {
+		case <-prepared:
+		case <-c.Request.Context().Done():
+			return
+		}
+		opsdelivery.From(c.Request.Context()).Prepared(time.Now())
+		c.Header("Content-Type", "text/event-stream")
+		_, _ = c.Writer.WriteString("data: {\"type\":\"response.reasoning_text.delta\",\"delta\":\"thinking\"}\n\n")
+		c.Writer.Flush()
+		select {
+		case <-resume:
+		case <-c.Request.Context().Done():
+			return
+		}
+		_, _ = c.Writer.WriteString("data: {\"type\":\"response.output_text.delta\",\"delta\":\"answer\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{}}\n\n")
+	})
+	server := httptest.NewServer(router)
+	t.Cleanup(server.Close)
+	client := &http.Client{Timeout: 5 * time.Second}
+	uploadReader, uploadWriter := io.Pipe()
+	defer uploadReader.Close()
+	defer uploadWriter.Close()
+	var uploadReleased, schedulingReleased time.Time
+	go func() {
+		<-entered
+		time.Sleep(25 * time.Millisecond)
+		uploadReleased = time.Now()
+		_, _ = io.WriteString(uploadWriter, `{"stream":true}`)
+		_ = uploadWriter.Close()
+		<-bodyRead
+		time.Sleep(25 * time.Millisecond)
+		schedulingReleased = time.Now()
+		close(prepared)
+	}()
+	response, err := client.Post(server.URL+"/v1/responses", "application/json", uploadReader)
+	require.NoError(t, err)
+	<-prepared
+	defer response.Body.Close()
+	reader := bufio.NewReader(response.Body)
+	line, err := reader.ReadString('\n')
+	require.NoError(t, err)
+	require.Contains(t, line, "thinking")
+	firstReceived := time.Now()
+	close(resume)
+	rest, err := io.ReadAll(reader)
+	require.NoError(t, err)
+	require.Contains(t, string(rest), "answer")
+	collector.Stop()
+	require.Len(t, store.rows, 1)
+	row := store.rows[0]
+	require.GreaterOrEqual(t, *row.Timing.BodyReadyMs, float64(uploadReleased.Sub(row.Started))/float64(time.Millisecond))
+	require.GreaterOrEqual(t, *row.Timing.PreparedMs, float64(schedulingReleased.Sub(row.Started))/float64(time.Millisecond))
+	require.GreaterOrEqual(t, *row.Timing.FirstContentMs, *row.Timing.PreparedMs)
+	require.Equal(t, "reasoning", row.Timing.FirstContentKind)
+	require.NotNil(t, row.FirstMs)
+	require.LessOrEqual(t, *row.Timing.FirstContentMs, *row.FirstMs)
+	require.LessOrEqual(t, *row.Timing.FirstContentMs, float64(firstReceived.Sub(row.Started))/float64(time.Millisecond))
+	require.EqualValues(t, 6, row.Chars)
+	require.Equal(t, 1, row.BodyBatches)
+	require.Empty(t, row.Timing.ContentMissing)
+	require.Equal(t, "completed", row.Outcome)
 }
 
 type ingressRejectSettingRepo struct {

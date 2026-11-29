@@ -29,7 +29,8 @@ func TestOpsDeliveryPostgres(t *testing.T) {
 	firstMs, spanMs := 2000., 4000.
 	id := uuid.NewString()
 	group := time.Now().UnixNano()
-	row := opsdelivery.Row{ID: id, RequestID: id, Started: start.Add(time.Second), Ended: &end, Platform: "openai", GroupID: group, Model: "test-model", Outcome: "completed", Stream: true, BodyBatches: 2, FirstMs: &firstMs, SpanMs: &spanMs, FirstChars: 10, Attempts: 2, UpstreamErrors: 1, Counts: opsdelivery.Counts{Chars: 90, UnknownChars: 90}}
+	row := opsdelivery.Row{ID: id, RequestID: id, Started: start.Add(time.Second), Ended: &end, Platform: "openai", GroupID: group, Model: "test-model", Outcome: "completed", Stream: true, BodyBatches: 2, FirstMs: &firstMs, SpanMs: &spanMs, FirstChars: 10, Attempts: 2, UpstreamErrors: 1, Counts: opsdelivery.Counts{Chars: 90, UnknownChars: 90}, Timing: &opsdelivery.Timing{FirstContentMs: &firstMs, FirstContentKind: "text"}}
+	row.Timing.EndedMs = new(5001.) // Deliberately differs from UTC subtraction.
 	buckets := []opsdelivery.Bucket{{ID: id, Bucket: start, Counts: opsdelivery.Counts{Chars: 10, UnknownChars: 10}}, {ID: id, Bucket: second, Counts: opsdelivery.Counts{Chars: 80, UnknownChars: 80}}}
 	covered := []time.Time{start, second, second.Add(5 * time.Second)}
 	for range 2 {
@@ -47,6 +48,7 @@ func TestOpsDeliveryPostgres(t *testing.T) {
 	require.EqualValues(t, 6, d.Rate.Avg)
 	require.EqualValues(t, 20, *d.Speed.P50)
 	require.EqualValues(t, 2000, *d.TTFT.P99)
+	require.EqualValues(t, 5001, *d.Duration.Avg)
 	require.EqualValues(t, 1, d.Complete)
 	require.EqualValues(t, 2, d.Attempts)
 	require.EqualValues(t, 1, d.AttemptErrors)
@@ -59,6 +61,7 @@ func TestOpsDeliveryPostgres(t *testing.T) {
 	require.Len(t, stats.Items, 1)
 	require.EqualValues(t, 90, *stats.Items[0].Output)
 	require.EqualValues(t, 20, *stats.Items[0].P50)
+	require.EqualValues(t, 5001, stats.Items[0].AvgDurationMs)
 
 	t.Run("TTFT details and historical request counts use their respective sources", func(t *testing.T) {
 		_, err := db.ExecContext(ctx, `
@@ -72,7 +75,11 @@ CREATE TEMP TABLE ops_error_logs (id bigint,created_at timestamptz,request_id te
 		require.EqualValues(t, 1, total)
 		require.Equal(t, id, items[0].RequestID)
 		require.EqualValues(t, 2000, *items[0].FirstTokenMs)
-		require.EqualValues(t, 5000, *items[0].DurationMs)
+		require.EqualValues(t, 5001, *items[0].DurationMs)
+		require.NotNil(t, items[0].Timing)
+		require.Equal(t, firstMs, *items[0].Timing.FirstContentMs)
+		require.Equal(t, firstMs, *items[0].FirstBodyMs)
+		require.True(t, row.Started.Equal(*items[0].StartedAt))
 		_, err = db.ExecContext(ctx, `INSERT INTO groups (id,name,platform) VALUES ($1,'OpenAI','openai')`, group)
 		require.NoError(t, err)
 		_, err = db.ExecContext(ctx, `INSERT INTO usage_logs (created_at,request_id,group_id,stream) VALUES ($1,$2,$3,true)`, end, id, group)
@@ -95,6 +102,7 @@ CREATE TEMP TABLE ops_error_logs (id bigint,created_at timestamptz,request_id te
 			incomplete.ID = uuid.NewString()
 			incomplete.RequestID = incomplete.ID
 			incomplete.Incomplete = true
+			incomplete.Timing = &opsdelivery.Timing{ContentMissing: "incomplete_capture"}
 			incomplete.FirstMs = new(9500.)
 			incomplete.Attempts = 1
 			incomplete.UpstreamErrors = 0
@@ -106,7 +114,7 @@ CREATE TEMP TABLE ops_error_logs (id bigint,created_at timestamptz,request_id te
 				boundaryID := uuid.NewString()
 				boundaryRows = append(boundaryRows, opsdelivery.Row{
 					ID: boundaryID, RequestID: boundaryID, Started: ended.Add(-time.Second), Ended: &ended,
-					Platform: f.Platform, GroupID: group, Outcome: "completed", FirstMs: new(500.), BodyBatches: 1,
+					Platform: f.Platform, GroupID: group, Outcome: "completed", FirstMs: new(500.), BodyBatches: 1, Stream: true, Timing: &opsdelivery.Timing{FirstContentMs: new(500.)},
 				})
 			}
 			require.NoError(t, repo.SaveDelivery(ctx, append(boundaryRows, incomplete),
@@ -160,6 +168,9 @@ CREATE TEMP TABLE ops_error_logs (id bigint,created_at timestamptz,request_id te
 			sample.GroupID = filteredGroup
 			sample.BodyBatches, sample.SpanMs = tc.batches, &tc.span
 			sample.Stream, sample.Outcome, sample.Incomplete = tc.stream, tc.outcome, tc.incomplete
+			if tc.incomplete {
+				sample.Timing = &opsdelivery.Timing{ContentMissing: "incomplete_capture"}
+			}
 			samples = append(samples, sample)
 		}
 		require.NoError(t, repo.SaveDelivery(ctx, samples, nil, nil))
@@ -181,7 +192,7 @@ CREATE TEMP TABLE ops_error_logs (id bigint,created_at timestamptz,request_id te
 		require.NoError(t, err)
 		require.Len(t, models.Items, 1)
 		require.EqualValues(t, 80, *models.Items[0].P50)
-		require.EqualValues(t, 5, models.Items[0].RequestsWithFirstToken)
+		require.EqualValues(t, 4, models.Items[0].RequestsWithFirstToken)
 	})
 
 	t.Run("exact percentiles across hours", func(t *testing.T) {
@@ -197,7 +208,7 @@ CREATE TEMP TABLE ops_error_logs (id bigint,created_at timestamptz,request_id te
 				ms = 10000
 			}
 			finished := at.Add(time.Second)
-			samples = append(samples, opsdelivery.Row{ID: uuid.NewString(), Started: at, Ended: &finished, Platform: "anthropic", GroupID: group, Outcome: "completed", FirstMs: &ms, BodyBatches: 1})
+			samples = append(samples, opsdelivery.Row{ID: uuid.NewString(), Started: at, Ended: &finished, Platform: "anthropic", GroupID: group, Outcome: "completed", FirstMs: &ms, BodyBatches: 1, Stream: true, Timing: &opsdelivery.Timing{FirstContentMs: &ms}})
 		}
 		require.NoError(t, repo.SaveDelivery(ctx, samples, nil, cover))
 		result, err := repo.DeliveryWindow(ctx, &service.OpsDashboardFilter{StartTime: longStart, EndTime: longEnd, Platform: "anthropic", GroupID: &group}, false)
@@ -205,5 +216,56 @@ CREATE TEMP TABLE ops_error_logs (id bigint,created_at timestamptz,request_id te
 		require.EqualValues(t, 1000, *result.TTFT.P95)
 		require.EqualValues(t, 1090, *result.TTFT.P99)
 		require.EqualValues(t, 10000, *result.TTFT.Max)
+	})
+
+	t.Run("TTFT counts tools and keeps confirmed timestamps after cancellation", func(t *testing.T) {
+		newGroup := group + 2
+		filter := *f
+		filter.GroupID = &newGroup
+		var samples []opsdelivery.Row
+		for _, tc := range []struct {
+			stream     bool
+			timing     *opsdelivery.Timing
+			incomplete bool
+			outcome    string
+		}{
+			{true, &opsdelivery.Timing{FirstContentMs: new(1000.), FirstContentKind: "tool"}, false, "completed"},
+			{true, &opsdelivery.Timing{FirstContentMs: new(3000.), FirstContentKind: "reasoning"}, true, "cancelled"},
+			{true, &opsdelivery.Timing{FirstContentMs: new(99000.), ContentMissing: "incomplete_capture"}, true, "completed"},
+			{true, &opsdelivery.Timing{Kinds: opsdelivery.ContentKinds{Media: true}}, false, "completed"},
+			{true, &opsdelivery.Timing{}, false, "completed"},
+			{false, &opsdelivery.Timing{FirstContentMs: new(99000.)}, false, "completed"},
+			{true, nil, false, "completed"},
+		} {
+			sample := row
+			sample.ID = uuid.NewString()
+			sample.RequestID = sample.ID
+			sample.GroupID = newGroup
+			sample.Timing = tc.timing
+			sample.Stream = tc.stream
+			sample.Incomplete = tc.incomplete
+			sample.Outcome = tc.outcome
+			sample.BodyBatches = 0
+			sample.FirstMs = nil
+			sample.SpanMs = nil
+			sample.Counts = opsdelivery.Counts{}
+			samples = append(samples, sample)
+		}
+		require.NoError(t, repo.SaveDelivery(ctx, samples, nil, nil))
+		result, err := repo.DeliveryWindow(ctx, &filter, false)
+		require.NoError(t, err)
+		require.EqualValues(t, 2000, *result.TTFT.Avg)
+		require.Equal(t, service.OpsTTFTSamples{Included: 2, NotCollected: 1, NonStream: 1, Incomplete: 1, MediaOnly: 1, NoContent: 1}, result.TTFTSamples)
+		for _, sort := range []string{"created_at_desc", "created_at_asc", "ttft_desc", "ttft_asc"} {
+			items, total, err := repo.ListRequestDetails(ctx, &service.OpsRequestDetailFilter{StartTime: &filter.StartTime, EndTime: &filter.EndTime, GroupID: &newGroup, Metric: "ttft", Sort: sort})
+			require.NoError(t, err)
+			require.EqualValues(t, 2, total)
+			require.ElementsMatch(t, []int{1000, 3000}, []int{*items[0].FirstTokenMs, *items[1].FirstTokenMs})
+		}
+		models, err := repo.GetOpenAITokenStats(ctx, &service.OpsOpenAITokenStatsFilter{StartTime: filter.StartTime, EndTime: filter.EndTime, GroupID: filter.GroupID, TopN: 10})
+		require.NoError(t, err)
+		require.Len(t, models.Items, 1)
+		require.EqualValues(t, 2000, *models.Items[0].AvgFirstTokenMs)
+		require.EqualValues(t, 2, models.Items[0].RequestsWithFirstToken)
 	})
 }

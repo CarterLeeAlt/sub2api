@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/opsdelivery"
 	"github.com/klauspost/compress/zstd"
 )
 
@@ -68,6 +69,9 @@ func (p *PrereadBody) Bytes() []byte {
 // reader 是否已被消费——见 PrereadBody 的文档说明。
 func ReadRequestBodyWithPrealloc(req *http.Request) ([]byte, error) {
 	body, err := readRequestBodyWithBudget(req)
+	if err == nil && req != nil {
+		opsdelivery.From(req.Context()).BodyReady(time.Now())
+	}
 	return body.data, err
 }
 

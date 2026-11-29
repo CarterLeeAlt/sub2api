@@ -44,8 +44,8 @@ WITH covered AS (SELECT bucket FROM ops_delivery_coverage WHERE bucket >= $1 AND
  FROM ops_delivery_buckets b JOIN covered USING(bucket) JOIN ops_delivery_requests r ON r.id=b.id WHERE b.bucket >= $1 AND b.bucket < $2 ` + deliveryScope + `
  UNION ALL
  SELECT r.model,0,0,0,0,
-  CASE WHEN ` + deliveryTextSample + ` THEN first_ms END,
-  extract(epoch FROM ended_at-started_at)*1000,
+  CASE WHEN ` + deliveryTTFTSample + ` THEN ` + deliveryTTFTValue + ` END,
+  ` + deliveryDurationValue + `,
   CASE WHEN ` + deliverySpeedSample + ` THEN (chars-first_chars)*1000.0/span_ms END,
   CASE WHEN ` + deliverySpeedSample + ` AND unknown_chars=0 THEN (tokens-first_tokens)*1000.0/span_ms END
  FROM ops_delivery_requests r JOIN covered ON bucket=date_bin('5 seconds',ended_at,timestamptz 'epoch') WHERE ended_at >= $1 AND ended_at < $2 ` + deliveryScope + `

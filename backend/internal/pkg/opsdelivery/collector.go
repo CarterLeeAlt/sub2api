@@ -30,6 +30,7 @@ type Row struct {
 	UserID, APIKeyID, AccountID               *int64
 	Stream                                    bool
 	BodyBatches                               int
+	Timing                                    *Timing
 }
 type Bucket struct {
 	ID     string
@@ -147,8 +148,11 @@ type Session struct {
 	groupID                    int64
 	row                        Row
 	first                      time.Time
+	started                    time.Time
+	upstreamModel              string
 	bucket                     Bucket
 	lastAttemptOpen            bool
+	overflowAttempt            *AttemptTrace
 	wsMu                       sync.Mutex
 	wsBody                     *Body
 }
@@ -176,10 +180,13 @@ func (s *Session) Start(at time.Time, model string) {
 		return
 	}
 	s.first = time.Time{}
+	s.started = at
+	s.upstreamModel = ""
 	s.wsBody = nil
 	s.bucket = Bucket{}
 	s.lastAttemptOpen = false
-	s.row = Row{ID: uuid.NewString(), Started: at.UTC(), RequestID: s.requestID, Platform: s.platform, GroupID: s.groupID, Model: model, Outcome: "active"}
+	s.overflowAttempt = nil
+	s.row = Row{ID: uuid.NewString(), Started: at.UTC(), RequestID: s.requestID, Platform: s.platform, GroupID: s.groupID, Model: model, Outcome: "active", Timing: &Timing{}, UserID: s.row.UserID, APIKeyID: s.row.APIKeyID, AccountID: s.row.AccountID, Stream: s.row.Stream}
 	s.save()
 }
 func (s *Session) Dimensions(platform string, group int64, model string) {
@@ -203,9 +210,12 @@ func (s *Session) save() {
 	if len(s.collector.rows)+len(s.collector.buckets) >= maxPendingMeasurements {
 		s.collector.markLost(time.Now())
 		s.row.Incomplete = true
+		if s.row.Timing != nil && s.row.Timing.FirstContentMs == nil {
+			s.row.Timing.ContentMissing = "collector_overflow"
+		}
 		return
 	}
-	s.collector.rows[s.row.ID] = s.row
+	s.collector.rows[s.row.ID] = s.snapshot()
 }
 func (s *Session) Identity(user, key, account int64, stream bool) {
 	if s == nil {
@@ -213,9 +223,6 @@ func (s *Session) Identity(user, key, account int64, stream bool) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.row.ID == "" {
-		return
-	}
 	if user > 0 {
 		s.row.UserID = &user
 	}
@@ -226,7 +233,9 @@ func (s *Session) Identity(user, key, account int64, stream bool) {
 		s.row.AccountID = &account
 	}
 	s.row.Stream = stream
-	s.save()
+	if s.row.ID != "" {
+		s.save()
+	}
 }
 func (s *Session) Output(at time.Time, n Counts) {
 	if s == nil || n.Chars <= 0 {
@@ -241,7 +250,7 @@ func (s *Session) Output(at time.Time, n Counts) {
 		s.first = at
 		s.row.FirstChars = n.Chars
 		s.row.FirstTokens = n.Tokens
-		ms := float64(at.Sub(s.row.Started)) / float64(time.Millisecond)
+		ms := s.offset(at)
 		s.row.FirstMs = &ms
 	}
 	s.row.BodyBatches++
@@ -262,29 +271,17 @@ func (s *Session) Output(at time.Time, n Counts) {
 	if len(s.collector.rows)+len(s.collector.buckets) >= maxPendingMeasurements {
 		s.collector.markLost(at)
 		s.row.Incomplete = true
+		if s.row.Timing != nil && s.row.Timing.FirstContentMs == nil {
+			s.row.Timing.ContentMissing = "collector_overflow"
+		}
 		return
 	}
-	s.collector.rows[s.row.ID] = s.row
+	s.collector.rows[s.row.ID] = s.snapshot()
 	s.collector.buckets[bucketKey{s.row.ID, t.Unix()}] = s.bucket
 }
 func (s *Session) Attempt(status int) {
-	if s == nil {
-		return
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.row.ID == "" || s.row.Ended != nil {
-		return
-	}
-	s.row.Attempts++
-	s.lastAttemptOpen = status > 0 && status < 400
-	switch {
-	case status == 429 || status == 529:
-		s.row.LimitedAttempts++
-	case status == 0 || status >= 400:
-		s.row.UpstreamErrors++
-	}
-	s.save()
+	now := time.Now()
+	s.BeginAttempt(now).Headers(now, status)
 }
 func (s *Session) Finish(at time.Time, outcome string) {
 	if s == nil {
@@ -297,6 +294,16 @@ func (s *Session) Finish(at time.Time, outcome string) {
 	}
 	s.row.Outcome = outcome
 	s.row.Ended = &at
+	if s.row.Timing != nil {
+		s.row.Timing.EndedMs = new(s.offset(at))
+		for index := range s.row.Timing.Attempts {
+			trace := &s.row.Timing.Attempts[index]
+			if trace.EndedMs == nil {
+				trace.EndedMs = new(s.offset(at))
+				trace.Outcome = outcome
+			}
+		}
+	}
 	s.save()
 }
 
@@ -311,10 +318,10 @@ func (s *Session) FailAttempt(status int) {
 		return
 	}
 	s.lastAttemptOpen = false
-	if status == 429 || status == 529 {
-		s.row.LimitedAttempts++
-	} else {
-		s.row.UpstreamErrors++
+	if s.row.Attempts <= len(s.row.Timing.Attempts) {
+		s.failAttemptLocked(&s.row.Timing.Attempts[s.row.Attempts-1], status, time.Now())
+	} else if s.overflowAttempt != nil {
+		s.failAttemptLocked(s.overflowAttempt, status, time.Now())
 	}
 	s.save()
 }
@@ -326,6 +333,9 @@ func (s *Session) Missing() {
 	defer s.mu.Unlock()
 	if s.row.ID != "" {
 		s.row.Incomplete = true
+		if s.row.Timing != nil && s.row.Timing.FirstContentMs == nil {
+			s.row.Timing.ContentMissing = "incomplete_capture"
+		}
 		s.save()
 	}
 }

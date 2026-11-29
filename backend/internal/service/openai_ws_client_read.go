@@ -3,17 +3,18 @@ package service
 import (
 	"context"
 	"errors"
-	"github.com/Wei-Shaw/sub2api/internal/pkg/opsdelivery"
-	"github.com/tidwall/gjson"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/opsdelivery"
 	coderws "github.com/coder/websocket"
+	"github.com/tidwall/gjson"
 )
 
 type openAIWSClientReadResult struct {
 	messageType coderws.MessageType
 	payload     []byte
 	err         error
+	receivedAt  time.Time
 }
 
 // ReadOpenAIWSClientMessage keeps one reader alive while control events send
@@ -58,7 +59,7 @@ func readOpenAIWSClientMessageWithTimeoutStart(
 	readDone := make(chan openAIWSClientReadResult, 1)
 	go func() {
 		messageType, payload, err := conn.Read(context.Background())
-		readDone <- openAIWSClientReadResult{messageType: messageType, payload: payload, err: err}
+		readDone <- openAIWSClientReadResult{messageType: messageType, payload: payload, err: err, receivedAt: time.Now()}
 	}()
 
 	var timer *time.Timer
@@ -100,7 +101,8 @@ func readOpenAIWSClientMessageWithTimeoutStart(
 		select {
 		case result := <-readDone:
 			if s := opsdelivery.From(controlCtx); s != nil && result.err == nil && gjson.GetBytes(result.payload, "type").String() == "response.create" {
-				s.Start(time.Now(), gjson.GetBytes(result.payload, "model").String())
+				s.Start(result.receivedAt, gjson.GetBytes(result.payload, "model").String())
+				s.BodyReady(result.receivedAt)
 			}
 			return result.messageType, result.payload, result.err
 		case <-timeoutStart:

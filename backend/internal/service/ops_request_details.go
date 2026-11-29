@@ -3,6 +3,8 @@ package service
 import (
 	"context"
 	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/pkg/opsdelivery"
 )
 
 type OpsRequestKind string
@@ -17,14 +19,16 @@ const (
 type OpsRequestDetail struct {
 	Kind      OpsRequestKind `json:"kind"`
 	CreatedAt time.Time      `json:"created_at"`
+	StartedAt *time.Time     `json:"started_at,omitempty"`
 	RequestID string         `json:"request_id"`
 
 	Platform string `json:"platform,omitempty"`
 	Model    string `json:"model,omitempty"`
 
-	DurationMs   *int `json:"duration_ms,omitempty"`
-	FirstTokenMs *int `json:"first_token_ms,omitempty"`
-	StatusCode   *int `json:"status_code,omitempty"`
+	DurationMs   *int     `json:"duration_ms,omitempty"`
+	FirstTokenMs *int     `json:"first_token_ms,omitempty"`
+	FirstBodyMs  *float64 `json:"first_body_ms,omitempty"`
+	StatusCode   *int     `json:"status_code,omitempty"`
 
 	// When Kind == "error", ErrorID links to /admin/ops/errors/:id.
 	ErrorID *int64 `json:"error_id,omitempty"`
@@ -38,7 +42,8 @@ type OpsRequestDetail struct {
 	AccountID *int64 `json:"account_id,omitempty"`
 	GroupID   *int64 `json:"group_id,omitempty"`
 
-	Stream bool `json:"stream"`
+	Stream bool                `json:"stream"`
+	Timing *opsdelivery.Timing `json:"timing,omitempty"`
 }
 
 type OpsRequestDetailFilter struct {

@@ -11,6 +11,8 @@ interface Props {
   platformFilter?: string
   groupIdFilter?: number | null
   refreshToken: number
+  windowStart: string
+  windowEnd: string
 }
 
 type ViewMode = 'topn' | 'pagination'
@@ -81,8 +83,12 @@ function formatInt(v?: number | null): string {
 }
 
 function buildParams() {
+  const durationMinutes = { '30m': 30, '1h': 60, '1d': 1440, '15d': 21600, '30d': 43200 }[timeRange.value]
+  const start = Math.max(Date.parse(props.windowStart), Date.parse(props.windowEnd) - durationMinutes * 60000)
   const params: Record<string, any> = {
     time_range: timeRange.value,
+    start_time: new Date(start).toISOString(),
+    end_time: props.windowEnd,
     platform: props.platformFilter || undefined,
     group_id: typeof props.groupIdFilter === 'number' && props.groupIdFilter > 0 ? props.groupIdFilter : undefined
   }
@@ -96,22 +102,34 @@ function buildParams() {
   return params
 }
 
+let fetchSequence = 0
 async function loadData() {
-  loading.value = true
+  const sequence = ++fetchSequence
+  response.value = null
   errorMessage.value = ''
+  if (!props.windowStart || !props.windowEnd) {
+    loading.value = false
+    return
+  }
+  loading.value = true
   try {
-    response.value = await opsAPI.getOpenAITokenStats(buildParams())
+    let result = await opsAPI.getOpenAITokenStats(buildParams())
+    if (sequence !== fetchSequence) return
+    response.value = result
     // 防御：若 total 变化导致当前页超出最大页，则回退到末页并重新拉取一次。
     if (viewMode.value === 'pagination' && page.value > totalPages.value) {
       page.value = totalPages.value
-      response.value = await opsAPI.getOpenAITokenStats(buildParams())
+      result = await opsAPI.getOpenAITokenStats(buildParams())
+      if (sequence !== fetchSequence) return
+      response.value = result
     }
   } catch (err: any) {
+    if (sequence !== fetchSequence) return
     console.error('[OpsOpenAITokenStatsCard] Failed to load data', err)
     response.value = null
     errorMessage.value = err?.message || t('admin.ops.openaiTokenStats.failedToLoad')
   } finally {
-    loading.value = false
+    if (sequence === fetchSequence) loading.value = false
   }
 }
 
@@ -124,13 +142,16 @@ watch(
     pageSize: pageSize.value,
     platform: props.platformFilter,
     groupId: props.groupIdFilter,
-    refreshToken: props.refreshToken
+    refreshToken: props.refreshToken,
+    windowStart: props.windowStart,
+    windowEnd: props.windowEnd
   }),
   (next, prev) => {
     // 避免“筛选变化 -> 重置页码 -> 触发两次请求”：
     // 先只重置页码，等待下一次 watch（仅 page 变化）再发起请求。
     const filtersChanged = !prev ||
       next.timeRange !== prev.timeRange ||
+      next.windowStart !== prev.windowStart || next.windowEnd !== prev.windowEnd ||
       next.viewMode !== prev.viewMode ||
       next.pageSize !== prev.pageSize ||
       next.platform !== prev.platform ||

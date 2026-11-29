@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/opsdelivery"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
@@ -86,6 +87,9 @@ func SetOpsLatencyMs(c *gin.Context, key string, value int64) {
 		return
 	}
 	c.Set(key, value)
+	if key == OpsAuthLatencyMsKey && c.Request != nil {
+		opsdelivery.From(c.Request.Context()).Prepared(time.Now())
+	}
 }
 
 // SetOpsUpstreamModel stores only the effective model slug for final Ops
@@ -96,6 +100,9 @@ func SetOpsUpstreamModel(c *gin.Context, model string) {
 	}
 	if model = strings.TrimSpace(model); model != "" {
 		c.Set(OpsUpstreamModelKey, model)
+		if c.Request != nil {
+			opsdelivery.From(c.Request.Context()).SetUpstreamModel(model)
+		}
 	}
 }
 
@@ -106,6 +113,9 @@ func ClearOpsUpstreamModel(c *gin.Context) {
 		return
 	}
 	c.Set(OpsUpstreamModelKey, "")
+	if c.Request != nil {
+		opsdelivery.From(c.Request.Context()).SetUpstreamModel("")
+	}
 }
 
 func MarkOpsClientBusinessLimited(c *gin.Context, reason string) {

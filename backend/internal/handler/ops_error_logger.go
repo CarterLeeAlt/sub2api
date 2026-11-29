@@ -1178,7 +1178,7 @@ func OpsErrorLoggerMiddleware(ops *service.OpsService) gin.HandlerFunc {
 				}
 				streamFailure := len(service.GetOpsStreamErrors(c)) > 0
 				canceled := w.deliveryFailed || errors.Is(ctx.Err(), context.Canceled)
-				if !canceled && w.delivery.HasPendingText() {
+				if !canceled && w.delivery.HasPendingContent() {
 					w.flushDelivery(originalWriter)
 					canceled = w.deliveryFailed
 				}
