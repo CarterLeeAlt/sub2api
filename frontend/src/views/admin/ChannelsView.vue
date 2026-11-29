@@ -1,6 +1,12 @@
 <template>
   <AppLayout>
-    <TablePageLayout>
+    <div class="mb-5 flex gap-1 border-b border-gray-200 dark:border-dark-700" role="tablist" :aria-label="t('admin.channels.platformPricing.title')">
+      <button v-for="tab in pricingTabs" :id="`pricing-tab-${tab}`" :key="tab" type="button" role="tab" :aria-selected="pricingTab === tab" :aria-controls="`pricing-panel-${tab}`" :tabindex="pricingTab === tab ? 0 : -1" class="channel-tab" :class="pricingTab === tab ? 'channel-tab-active' : 'channel-tab-inactive'" @click="pricingTab = tab" @keydown.right.prevent="switchPricingTab" @keydown.left.prevent="switchPricingTab">
+        {{ t(`admin.channels.platformPricing.${tab === 'platform' ? 'title' : 'customTab'}`) }}
+      </button>
+    </div>
+    <div v-if="pricingTab === 'platform'" id="pricing-panel-platform" role="tabpanel" aria-labelledby="pricing-tab-platform"><PlatformPricingPanel /></div>
+    <TablePageLayout v-show="pricingTab === 'custom'" id="pricing-panel-custom" role="tabpanel" aria-labelledby="pricing-tab-custom">
       <template #filters>
         <div class="flex flex-col justify-between gap-4 lg:flex-row lg:items-start">
           <!-- Left: Search + Filters -->
@@ -630,6 +636,7 @@
 <script setup lang="ts">
 import { usePageVisible } from '@/composables/usePageVisible'
 import { ref, reactive, computed, onMounted, onUnmounted } from 'vue'
+import PlatformPricingPanel from '@/components/admin/channel/PlatformPricingPanel.vue'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
 import { extractApiErrorMessage } from '@/utils/apiError'
@@ -1697,6 +1704,13 @@ async function confirmDelete() {
   } catch (error: unknown) {
     appStore.showError(extractApiErrorMessage(error, t('admin.channels.deleteError', 'Failed to delete channel')))
   }
+}
+
+const pricingTabs = ['platform', 'custom'] as const
+const pricingTab = ref<(typeof pricingTabs)[number]>('platform')
+function switchPricingTab() {
+  pricingTab.value = pricingTab.value === 'platform' ? 'custom' : 'platform'
+  document.getElementById(`pricing-tab-${pricingTab.value}`)?.focus()
 }
 
 // ── Lifecycle ──

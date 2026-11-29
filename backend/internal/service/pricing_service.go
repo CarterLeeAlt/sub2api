@@ -331,6 +331,7 @@ type PricingService struct {
 	// fallback/override 文件在最近一次成功重建时的内容指纹，定时器据此判断是否
 	// 需要从本地目录缓存重建叠加层。
 	customFilesHash string
+	openAIPrices    *platformPriceCatalog
 
 	// 停止信号
 	stopCh chan struct{}
@@ -345,6 +346,12 @@ func NewPricingService(cfg *config.Config, remoteClient PricingRemoteClient) *Pr
 		pricingData:  make(map[string]*LiteLLMModelPricing),
 		stopCh:       make(chan struct{}),
 	}
+	dataDir := ""
+	if cfg != nil {
+		dataDir = cfg.Pricing.DataDir
+	}
+	fetcher, _ := remoteClient.(OfficialPricingFetcher)
+	s.openAIPrices = newPlatformPriceCatalog(dataDir, fetcher)
 	return s
 }
 
@@ -362,6 +369,7 @@ func (s *PricingService) Initialize() error {
 
 	// 启动定时更新
 	s.startUpdateScheduler()
+	s.startOpenAIPriceCatalog()
 
 	s.mu.RLock()
 	modelCount := len(s.pricingData)
@@ -373,6 +381,9 @@ func (s *PricingService) Initialize() error {
 // Stop 停止价格服务
 func (s *PricingService) Stop() {
 	close(s.stopCh)
+	if s.openAIPrices != nil && s.openAIPrices.cancel != nil {
+		s.openAIPrices.cancel()
+	}
 	s.wg.Wait()
 	logger.LegacyPrintf("service.pricing", "%s", "[Pricing] Service stopped")
 }

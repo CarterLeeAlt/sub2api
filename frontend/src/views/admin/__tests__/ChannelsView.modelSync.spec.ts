@@ -35,6 +35,7 @@ function mountView() {
   return mount(ChannelsView, {
     global: {
       stubs: {
+        PlatformPricingPanel: true,
         AppLayout: defineComponent({ template: '<main><slot /></main>' }),
         TablePageLayout: defineComponent({
           template: '<section><slot name="filters" /><slot name="table" /><slot name="pagination" /></section>'
@@ -91,6 +92,20 @@ describe('ChannelsView pricing model sync', () => {
 
   afterEach(() => {
     resetPlatformCatalog()
+  })
+
+  it('opens platform prices by default and can switch to custom channel pricing', async () => {
+    const wrapper = mountView()
+    await flushPromises()
+    const tabs = wrapper.findAll('[role=tab]')
+    expect(tabs[0].attributes('aria-selected')).toBe('true')
+    expect(wrapper.find('platform-pricing-panel-stub').exists()).toBe(true)
+    await tabs[1].trigger('click')
+    expect(tabs[1].attributes('aria-selected')).toBe('true')
+    expect(wrapper.get('#pricing-panel-custom').isVisible()).toBe(true)
+    await tabs[1].trigger('keydown', { key: 'ArrowLeft' })
+    expect(tabs[0].attributes('aria-selected')).toBe('true')
+    wrapper.unmount()
   })
 
   it.each([
