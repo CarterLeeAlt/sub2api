@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -17,6 +18,7 @@ var ErrUsageBillingRequestConflict = errors.New("usage billing request fingerpri
 
 // UsageBillingCommand describes one billable request that must be applied at most once.
 type UsageBillingCommand struct {
+	OpenAIConsumption  *OpenAIConsumption
 	RequestID          string
 	APIKeyID           int64
 	RequestFingerprint string
@@ -136,6 +138,14 @@ func buildUsageBillingFingerprint(c *UsageBillingCommand) string {
 	)
 	if payloadHash := strings.TrimSpace(c.RequestPayloadHash); payloadHash != "" {
 		raw += "|" + payloadHash
+	}
+	if entry := c.OpenAIConsumption; entry != nil {
+		// Completion/recording timestamps do not change the metering identity.
+		payload, _ := json.Marshal(struct {
+			Member, Pool string
+			Parts        []OpenAIConsumptionPart
+		}{entry.MemberIdentity, entry.Pool, entry.Parts})
+		raw += "|" + string(payload)
 	}
 	sum := sha256.Sum256([]byte(raw))
 	return hex.EncodeToString(sum[:])

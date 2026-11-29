@@ -1353,13 +1353,13 @@ func TestProxyOpenAIWSHTTPBridgeTurnKeepaliveWriteFailure(t *testing.T) {
 
 			require.Len(t, writes, 1)
 			require.JSONEq(t, `{"type":"keepalive"}`, string(writes[0]))
+			require.NotNil(t, result)
+			require.True(t, result.ClientDisconnect)
+			require.Equal(t, 3, result.Usage.InputTokens)
+			require.Equal(t, 2, result.Usage.OutputTokens)
 			if tc.wantDrain {
 				require.NoError(t, err)
-				require.NotNil(t, result)
-				require.Equal(t, 3, result.Usage.InputTokens)
-				require.Equal(t, 2, result.Usage.OutputTokens)
 			} else {
-				require.Nil(t, result)
 				require.ErrorIs(t, err, tc.writeErr)
 				var turnErr *openAIWSIngressTurnError
 				require.ErrorAs(t, err, &turnErr)

@@ -2807,17 +2807,25 @@ func (r *accountRepository) ReconcileAccountSchedulingThresholdPause(
 }
 
 // ReconcileAccountSchedulingThresholdPauseIfSnapshotUnchanged extends the
-// reason CAS with the exact authoritative WHAM snapshot timestamp used by the
-// recovery decision. A newer quota write therefore makes an older recovery a
-// no-op even when the structured pause reason itself has not changed.
+// reason CAS with the credential identity and authoritative WHAM timestamp used
+// by the recovery decision. Reauthorization and newer snapshots reject recovery
+// even when the structured pause reason itself has not changed.
 func (r *accountRepository) ReconcileAccountSchedulingThresholdPauseIfSnapshotUnchanged(
 	ctx context.Context,
 	id int64,
+	expectedIdentity *service.Account,
 	expectedReason string,
 	expectedWhamUpdatedAt string,
 	until *time.Time,
 	reason string,
 ) (bool, error) {
+	if expectedIdentity == nil || expectedIdentity.ID != id || !expectedIdentity.IsOpenAIOAuth() || expectedIdentity.IsShadow() {
+		return false, nil
+	}
+	identity, nulls, err := marshalOAuthCredentialIdentity(expectedIdentity.Credentials)
+	if err != nil {
+		return false, err
+	}
 	var untilValue any
 	var reasonValue any
 	if until != nil {
@@ -2835,11 +2843,14 @@ func (r *accountRepository) ReconcileAccountSchedulingThresholdPauseIfSnapshotUn
 				AND deleted_at IS NULL
 				AND temp_unschedulable_reason = $4
 				AND extra->>'codex_wham_usage_updated_at' = $5
+				AND platform = 'openai' AND type = 'oauth' AND parent_account_id IS NULL
+				AND ($8::jsonb || COALESCE(credentials, '{}'::jsonb)) @> $7::jsonb
+				AND proxy_id IS NOT DISTINCT FROM $9
 			RETURNING id
 		)
 		INSERT INTO scheduler_outbox (event_type, account_id, group_id, payload)
 		SELECT $6, updated.id, NULL, NULL FROM updated
-	`, untilValue, reasonValue, id, expectedReason, expectedWhamUpdatedAt, service.SchedulerOutboxEventAccountChanged)
+	`, untilValue, reasonValue, id, expectedReason, expectedWhamUpdatedAt, service.SchedulerOutboxEventAccountChanged, identity, nulls, expectedIdentity.ProxyID)
 	if err != nil {
 		return false, err
 	}
@@ -2948,11 +2959,19 @@ func (r *accountRepository) ClearRateLimit(ctx context.Context, id int64) error 
 func (r *accountRepository) ClearOpenAICodexQuotaRateLimitIfSnapshotUnchanged(
 	ctx context.Context,
 	id int64,
+	expectedIdentity *service.Account,
 	observedLimitedAt time.Time,
 	observedResetAt time.Time,
 	expectedStateJSON string,
 	expectedWhamUpdatedAt string,
 ) (bool, error) {
+	if expectedIdentity == nil || expectedIdentity.ID != id || !expectedIdentity.IsOpenAIOAuth() || expectedIdentity.IsShadow() {
+		return false, nil
+	}
+	identity, nulls, err := marshalOAuthCredentialIdentity(expectedIdentity.Credentials)
+	if err != nil {
+		return false, err
+	}
 	if !json.Valid([]byte(expectedStateJSON)) || strings.TrimSpace(expectedWhamUpdatedAt) == "" {
 		return false, nil
 	}
@@ -2971,6 +2990,9 @@ func (r *accountRepository) ClearOpenAICodexQuotaRateLimitIfSnapshotUnchanged(
 				AND rate_limit_reset_at = $6
 				AND extra->$1 = $7::jsonb
 				AND extra->>'codex_wham_usage_updated_at' = $8
+				AND parent_account_id IS NULL
+				AND ($11::jsonb || COALESCE(credentials, '{}'::jsonb)) @> $10::jsonb
+				AND proxy_id IS NOT DISTINCT FROM $12
 				AND (overload_until IS NULL OR overload_until <= NOW())
 				AND (temp_unschedulable_until IS NULL OR temp_unschedulable_until <= NOW())
 			RETURNING id
@@ -2979,7 +3001,7 @@ func (r *accountRepository) ClearOpenAICodexQuotaRateLimitIfSnapshotUnchanged(
 		SELECT $9, updated.id, NULL, NULL FROM updated
 	`, service.OpenAICodexRateLimitStateExtraKey, id, service.PlatformOpenAI, service.AccountTypeOAuth,
 		observedLimitedAt.UTC(), observedResetAt.UTC(), expectedStateJSON, expectedWhamUpdatedAt,
-		service.SchedulerOutboxEventAccountChanged)
+		service.SchedulerOutboxEventAccountChanged, identity, nulls, expectedIdentity.ProxyID)
 	if err != nil {
 		return false, err
 	}
@@ -3194,14 +3216,15 @@ func (r *accountRepository) AutoPauseExpiredAccounts(ctx context.Context, now ti
 	return int64(len(accountIDs)), nil
 }
 
-// UpdateOpenAICodexWhamSnapshotIfNewer atomically rejects an out-of-order WHAM
-// write and commits the metadata retry event with an accepted snapshot. New
+// UpdateOpenAICodexWhamSnapshotIfNewer atomically rejects a WHAM write from an
+// obsolete credential identity or observation and commits its metadata event. New
 // generations use a fixed-width UTC timestamp, so lexical order is temporal
 // order without losing nanoseconds. Legacy RFC3339 values may carry the server's
 // local offset, so the SQL predicate compares those as timestamptz instants.
 func (r *accountRepository) UpdateOpenAICodexWhamSnapshotIfNewer(
 	ctx context.Context,
 	id int64,
+	expectedIdentity *service.Account,
 	expectedWhamUpdatedAt string,
 	updates map[string]any,
 ) (bool, error) {
@@ -3217,11 +3240,17 @@ func (r *accountRepository) UpdateOpenAICodexWhamSnapshotIfNewer(
 	if !ok || strings.TrimSpace(actual) != expectedWhamUpdatedAt {
 		return false, errors.New("WHAM snapshot generation does not match update payload")
 	}
+	if expectedIdentity == nil || expectedIdentity.ID <= 0 || !expectedIdentity.IsOpenAIOAuth() || expectedIdentity.IsShadow() {
+		return false, nil
+	}
+	identity, nulls, err := marshalOAuthCredentialIdentity(expectedIdentity.Credentials)
+	if err != nil {
+		return false, err
+	}
 	baseCtx := ctx
 	contextTx := dbent.TxFromContext(ctx)
 	client := clientFromContext(ctx, r.client)
 	var tx *dbent.Tx
-	var err error
 	if contextTx == nil {
 		if r.client == nil {
 			return false, errors.New("account repository client is unavailable")
@@ -3237,6 +3266,14 @@ func (r *accountRepository) UpdateOpenAICodexWhamSnapshotIfNewer(
 		}
 	}
 
+	if observations := service.BuildOpenAIQuotaObservations(expectedIdentity, updates); len(observations) > 0 {
+		if err := lockOpenAIConsumptionMember(ctx, client, observations[0].MemberIdentity); err != nil {
+			return false, err
+		}
+	}
+	if locked, err := lockOpenAIQuotaCredentialOwner(ctx, client, id, expectedIdentity, identity, nulls); err != nil || !locked {
+		return false, err
+	}
 	var weeklyReset *service.OpenAIWeeklyReset
 	if _, hasWeek := updates["codex_wham_7d_window_present"]; hasWeek {
 		row, err := client.Account.Query().Where(dbaccount.IDEQ(id), dbaccount.DeletedAtIsNil()).Select(dbaccount.FieldExtra).ForUpdate().Only(ctx)
@@ -3272,6 +3309,11 @@ func (r *accountRepository) UpdateOpenAICodexWhamSnapshotIfNewer(
 			updated_at = NOW()
 		WHERE id = $2
 			AND deleted_at IS NULL
+			AND platform = 'openai' AND type = 'oauth'
+			AND ((id = $4 AND parent_account_id IS NULL
+				AND ($6::jsonb || COALESCE(credentials, '{}'::jsonb)) @> $5::jsonb
+				AND proxy_id IS NOT DISTINCT FROM $7)
+				OR (id <> $4 AND parent_account_id = $4))
 			AND (
 				COALESCE(extra->>'codex_wham_usage_updated_at', '') = ''
 				OR CASE
@@ -3292,7 +3334,7 @@ func (r *accountRepository) UpdateOpenAICodexWhamSnapshotIfNewer(
 					ELSE TRUE
 				END
 			)
-	`, string(payload), id, expectedWhamUpdatedAt)
+	`, string(payload), id, expectedWhamUpdatedAt, expectedIdentity.ID, identity, nulls, expectedIdentity.ProxyID)
 	if err != nil {
 		return false, err
 	}
@@ -3307,6 +3349,9 @@ func (r *accountRepository) UpdateOpenAICodexWhamSnapshotIfNewer(
 		if err := insertOpenAIWeeklyObservation(ctx, client, id, expectedWhamUpdatedAt, weeklyReset); err != nil {
 			return false, err
 		}
+	}
+	if err := insertOpenAIQuotaObservations(ctx, client, expectedIdentity, updates); err != nil {
+		return false, err
 	}
 	if err := enqueueSchedulerOutbox(ctx, client, service.SchedulerOutboxEventAccountChanged, &id, nil, schedulerMetadataOnlyOutboxPayload()); err != nil {
 		return false, err
@@ -3328,6 +3373,7 @@ func (r *accountRepository) UpdateOpenAICodexWhamSnapshotIfNewer(
 func (r *accountRepository) UpdateOpenAIResetCreditSnapshotIfNewer(
 	ctx context.Context,
 	id int64,
+	expectedIdentity *service.Account,
 	expectedFetchedAt string,
 	snapshot *service.OpenAIResetCreditSnapshot,
 ) (bool, error) {
@@ -3341,12 +3387,39 @@ func (r *accountRepository) UpdateOpenAIResetCreditSnapshotIfNewer(
 	if strings.TrimSpace(snapshot.FetchedAt) != expectedFetchedAt {
 		return false, errors.New("reset-credit snapshot generation does not match payload")
 	}
+	if expectedIdentity == nil || expectedIdentity.ID <= 0 || !expectedIdentity.IsOpenAIOAuth() || expectedIdentity.IsShadow() {
+		return false, nil
+	}
+	identity, nulls, err := marshalOAuthCredentialIdentity(expectedIdentity.Credentials)
+	if err != nil {
+		return false, err
+	}
 	payload, err := json.Marshal(snapshot)
 	if err != nil {
 		return false, err
 	}
 
-	result, err := r.sql.ExecContext(ctx, `
+	contextTx := dbent.TxFromContext(ctx)
+	client := clientFromContext(ctx, r.client)
+	var tx *dbent.Tx
+	if contextTx == nil {
+		if r.client == nil {
+			return false, errors.New("account repository client is unavailable")
+		}
+		tx, err = r.client.Tx(ctx)
+		if err != nil && !errors.Is(err, dbent.ErrTxStarted) {
+			return false, err
+		}
+		if tx != nil {
+			defer func() { _ = tx.Rollback() }()
+			ctx = dbent.NewTxContext(ctx, tx)
+			client = tx.Client()
+		}
+	}
+	if locked, err := lockOpenAIQuotaCredentialOwner(ctx, client, id, expectedIdentity, identity, nulls); err != nil || !locked {
+		return false, err
+	}
+	result, err := client.ExecContext(ctx, `
 		UPDATE accounts
 		SET extra = jsonb_set(
 			COALESCE(extra, '{}'::jsonb),
@@ -3357,6 +3430,11 @@ func (r *accountRepository) UpdateOpenAIResetCreditSnapshotIfNewer(
 			updated_at = NOW()
 		WHERE id = $2
 			AND deleted_at IS NULL
+			AND platform='openai' AND type='oauth'
+			AND ((id=$4 AND parent_account_id IS NULL
+				AND ($6::jsonb || COALESCE(credentials,'{}'::jsonb)) @> $5::jsonb
+				AND proxy_id IS NOT DISTINCT FROM $7)
+				OR (id<>$4 AND parent_account_id=$4))
 			AND (
 				COALESCE(extra->'codex_reset_credit_snapshot'->>'fetched_at', '') = ''
 				OR CASE
@@ -3368,7 +3446,7 @@ func (r *accountRepository) UpdateOpenAIResetCreditSnapshotIfNewer(
 					ELSE TRUE
 				END
 			)
-	`, string(payload), id, expectedFetchedAt)
+	`, string(payload), id, expectedFetchedAt, expectedIdentity.ID, identity, nulls, expectedIdentity.ProxyID)
 	if err != nil {
 		return false, err
 	}
@@ -3376,7 +3454,15 @@ func (r *accountRepository) UpdateOpenAIResetCreditSnapshotIfNewer(
 	if err != nil {
 		return false, err
 	}
-	return affected > 0, nil
+	if affected == 0 {
+		return false, nil
+	}
+	if tx != nil {
+		if err := tx.Commit(); err != nil {
+			return false, err
+		}
+	}
+	return true, nil
 }
 
 func (r *accountRepository) UpdateExtra(ctx context.Context, id int64, updates map[string]any) error {

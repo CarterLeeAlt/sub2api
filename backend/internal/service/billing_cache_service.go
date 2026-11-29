@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"strconv"
@@ -114,6 +115,7 @@ type BillingCacheService struct {
 	cfg                   *config.Config
 	circuitBreaker        *billingCircuitBreaker
 	userPlatformQuotaRepo UserPlatformQuotaRepository
+	imageTaskUsageRepo    DurableImageUsageRepository
 
 	cacheWriteChan     chan cacheWriteTask
 	cacheWriteWg       sync.WaitGroup
@@ -191,15 +193,12 @@ func (s *BillingCacheService) startCacheWriteWorkers() {
 
 // enqueueCacheWrite 尝试将任务入队，队列满时返回 false（并记录告警）。
 func (s *BillingCacheService) enqueueCacheWrite(task cacheWriteTask) (enqueued bool) {
-	if s.stopped.Load() {
-		s.logCacheWriteDrop(task, "closed")
-		return false
-	}
-
 	s.cacheWriteMu.RLock()
 	defer s.cacheWriteMu.RUnlock()
 
-	if s.cacheWriteChan == nil {
+	// Check under the same lock that protects close: Stop may have closed the
+	// channel while a producer was waiting for this read lock.
+	if s.stopped.Load() || s.cacheWriteChan == nil {
 		s.logCacheWriteDrop(task, "closed")
 		return false
 	}
@@ -236,11 +235,7 @@ func (s *BillingCacheService) cacheWriteWorker(ch <-chan cacheWriteTask) {
 				}
 			}
 		case cacheWriteUpdateRateLimitUsage:
-			if s.cache != nil {
-				if err := s.cache.UpdateAPIKeyRateLimitUsage(ctx, task.apiKeyID, task.amount); err != nil {
-					logger.LegacyPrintf("service.billing_cache", "Warning: update rate limit usage cache failed for api key %d: %v", task.apiKeyID, err)
-				}
-			}
+			_ = s.updateAPIKeyRateLimitUsageCache(ctx, task.apiKeyID, task.amount)
 		}
 		cancel()
 	}
@@ -696,16 +691,45 @@ func (s *BillingCacheService) evaluateRateLimits(ctx context.Context, apiKey *AP
 	return nil
 }
 
-// QueueUpdateAPIKeyRateLimitUsage asynchronously updates rate limit usage in the cache.
+// QueueUpdateAPIKeyRateLimitUsage queues a committed charge, or applies it
+// synchronously when the queue is full/stopped. Failures are logged and the
+// cache is invalidated. Stop must follow billing producers.
 func (s *BillingCacheService) QueueUpdateAPIKeyRateLimitUsage(apiKeyID int64, cost float64) {
 	if s.cache == nil {
 		return
 	}
-	s.enqueueCacheWrite(cacheWriteTask{
+	if s.enqueueCacheWrite(cacheWriteTask{
 		kind:     cacheWriteUpdateRateLimitUsage,
 		apiKeyID: apiKeyID,
 		amount:   cost,
-	})
+	}) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), cacheWriteTimeout)
+	defer cancel()
+	_ = s.updateAPIKeyRateLimitUsageCache(ctx, apiKeyID, cost)
+}
+
+func (s *BillingCacheService) updateAPIKeyRateLimitUsageCache(ctx context.Context, apiKeyID int64, cost float64) error {
+	if s.cache == nil {
+		return nil
+	}
+	if err := s.cache.UpdateAPIKeyRateLimitUsage(ctx, apiKeyID, cost); err != nil {
+		// The Redis increment may have succeeded before its reply was lost. Do
+		// not replay the delta or replace it with a read-modify-write snapshot.
+		// A fresh timeout lets invalidation run even when the update timed out;
+		// the next admission reloads the already committed usage from the DB.
+		invalidateCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cacheWriteTimeout)
+		invalidateErr := s.cache.InvalidateAPIKeyRateLimit(invalidateCtx, apiKeyID)
+		cancel()
+		failure := fmt.Errorf("update rate limit usage cache for api key %d: %w", apiKeyID, err)
+		if invalidateErr != nil {
+			failure = errors.Join(failure, fmt.Errorf("invalidate rate limit cache for api key %d: %w", apiKeyID, invalidateErr))
+		}
+		logger.LegacyPrintf("service.billing_cache", "Error: %v", failure)
+		return failure
+	}
+	return nil
 }
 
 // IncrementUserPlatformQuotaUsage 同步累加 user × platform usage 到 Redis 缓存。
@@ -842,6 +866,7 @@ func (s *BillingCacheService) ReserveFixedCharge(ctx context.Context, user *User
 		res.Release()
 		return nil, err
 	}
+	res.startRenewal()
 	return res, nil
 }
 
@@ -1235,6 +1260,9 @@ func (s *BillingCacheService) checkUserPlatformQuotaEligibility(
 	userID int64,
 	platform string,
 ) error {
+	if s.imageTaskUsageRepo != nil && platform != "" {
+		return s.checkDurableImagePlatformQuota(ctx, userID, platform)
+	}
 	if platform == "" || s.userPlatformQuotaRepo == nil {
 		return nil
 	}

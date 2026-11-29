@@ -221,7 +221,15 @@ func (s *OpenAIGatewayService) forwardAsRawChatCompletionsWithStartTime(
 
 	// 7. Handle error response with failover
 	if resp.StatusCode >= 400 {
-		respBody, upstreamMsg := s.readOpenAIUpstreamError(resp)
+		readTracker := &openAIUsageReadTracker{Reader: resp.Body}
+		resp.Body = readTracker
+		respBody, upstreamMsg, completeErrorBody := s.readOpenAIUpstreamErrorWithCompleteness(resp)
+		if completeErrorBody {
+			usage, _ := extractOpenAIUsageFromJSONBytes(respBody)
+			if openAIUsageHasTokens(&usage) {
+				markOpenAIUsageBufferedBody(c, respBody, readTracker.receivedAt)
+			}
+		}
 		if account.Platform == PlatformGrok {
 			kind := "http_error"
 			if s.shouldFailoverGrokUpstreamError(resp.StatusCode, respBody) {
@@ -252,12 +260,23 @@ func (s *OpenAIGatewayService) forwardAsRawChatCompletionsWithStartTime(
 					SameAccountRetryMax:      retryMax,
 				}
 			}
-			return s.handleChatCompletionsErrorResponse(resp, c, account, billingModel)
+			result, err := s.handleChatCompletionsErrorResponse(resp, c, account, billingModel)
+			if result != nil {
+				result.ServiceTier = serviceTier
+			}
+			return result, err
 		}
 		if foErr := s.failoverOpenAIUpstreamHTTPError(ctx, c, account, resp, respBody, upstreamMsg, upstreamModel); foErr != nil {
 			return nil, foErr
 		}
-		return s.handleChatCompletionsErrorResponse(resp, c, account, billingModel)
+		result, err := s.handleChatCompletionsErrorResponse(resp, c, account, billingModel)
+		if result != nil {
+			result.ServiceTier = serviceTier
+			if !completeErrorBody {
+				result.UsageCompletionUnknown = true
+			}
+		}
+		return result, err
 	}
 
 	if account.Platform == PlatformGrok {
@@ -327,7 +346,8 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 		}
 		flushPending = false
 	}
-	scanner := s.newUpstreamSSEScanner(&flushBeforeUpstreamRead{r: resp.Body, flush: flushToClient})
+	readTracker := &openAIUsageReadTracker{Reader: resp.Body}
+	scanner := s.newUpstreamSSEScanner(&flushBeforeUpstreamRead{r: readTracker, flush: flushToClient})
 	pendingLines := make([]string, 0, 8)
 	refusalDetector := newOpenAIChatSilentRefusalDetector(requestBodyLen)
 	var terminal openAIRawStreamTerminalState
@@ -374,6 +394,9 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 				upstreamFailed = true
 			}
 			terminal.ObserveDataLine(trimmedPayload)
+			if trimmedPayload == "[DONE]" || gjson.Valid(payload) && (terminal.sawFinishReason || isOpenAIChatUsageOnlyStreamChunk(payload) || upstreamFailed && extractCCStreamUsage(payload) != nil) {
+				markOpenAIUsageCompleted(c, readTracker.receivedAt)
+			}
 			if trimmedPayload != "[DONE]" {
 				observer.ObserveOpenAI([]byte(payload), strings.TrimSpace(gjson.Get(payload, "type").String()))
 				usageOnlyChunk := isOpenAIChatUsageOnlyStreamChunk(payload)
@@ -543,13 +566,15 @@ func (s *OpenAIGatewayService) bufferRawChatCompletions(
 ) (*OpenAIForwardResult, error) {
 	requestID := resp.Header.Get("x-request-id")
 
-	respBody, err := ReadUpstreamResponseBody(resp.Body, s.cfg, c, openAITooLargeError)
+	readTracker := &openAIUsageReadTracker{Reader: resp.Body}
+	respBody, err := ReadUpstreamResponseBody(readTracker, s.cfg, c, openAITooLargeError)
 	if err != nil {
 		if !errors.Is(err, ErrUpstreamResponseBodyTooLarge) {
 			writeChatCompletionsError(c, http.StatusBadGateway, "api_error", "Failed to read upstream response")
 		}
 		return nil, fmt.Errorf("read upstream body: %w", err)
 	}
+	markOpenAIUsageBufferedBody(c, respBody, readTracker.receivedAt)
 	observer := upstreamResponseModelObserverFromContext(c)
 	if observer == nil {
 		observer = beginUpstreamResponseModelObservation(c)

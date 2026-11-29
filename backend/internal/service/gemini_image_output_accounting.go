@@ -1,6 +1,7 @@
 package service
 
 import (
+	"crypto/sha256"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -10,18 +11,16 @@ import (
 // geminiImageOutputCounterKey 是请求级图片计数器挂在 gin.Context 上的键。
 const geminiImageOutputCounterKey = "gemini_image_output_counter"
 
-// geminiImageOutputCounter 记录一次转发里 Gemini 上游真正回吐的图片数量。
-//
-// 取「单个 payload 内的最大值」而不是累加：Gemini 兼容上游的 SSE 分片可能是
-// 累积式的（同一份内容在后续 chunk 里重复整段回来——本文件同目录的
-// computeGeminiTextDelta 就是为此存在的），逐 chunk 累加会把同一张图算很多次。
-// 计费上宁可少算不可多算，所以用 max 兜底：
-//   - 非流式：整份响应体只观测一次，max 即真实张数；
-//   - 累积式流：最后一个 chunk 含全部图片，max 仍是真实张数；
-//   - 增量式流且多图分散在不同 chunk：会低估到 1，与改动前的模型名启发式同值，
-//     不构成回退。
+// 同一候选的图片按数据/URI 摘要去重，避免累计式中转重复计费。
+// 同一 payload 内的重复图片按实际份数保留；不同候选分别计数。
+type geminiImageOutputKey struct {
+	candidate int64
+	source    [sha256.Size]byte
+}
+
 type geminiImageOutputCounter struct {
 	count int
+	seen  map[geminiImageOutputKey]int
 }
 
 // beginGeminiImageOutputObservation 在每次 Forward 开头重置计数器。
@@ -52,11 +51,31 @@ func geminiImageOutputCounterFromContext(c *gin.Context) *geminiImageOutputCount
 // 解包后的上游响应体，这里需要的是同一份字节。
 func observeGeminiImageOutputs(c *gin.Context, payload []byte) {
 	counter := geminiImageOutputCounterFromContext(c)
-	if counter == nil {
+	if counter == nil || !gjson.ValidBytes(payload) {
 		return
 	}
-	if count := countGeminiImageOutputs(payload); count > counter.count {
-		counter.count = count
+	counts := make(map[geminiImageOutputKey]int)
+	gjson.GetBytes(payload, "candidates").ForEach(func(position, candidate gjson.Result) bool {
+		index := position.Int()
+		if explicit := candidate.Get("index"); explicit.Exists() {
+			index = explicit.Int()
+		}
+		candidate.Get("content.parts").ForEach(func(_, part gjson.Result) bool {
+			if source := geminiPartImageSource(part); source != "" {
+				counts[geminiImageOutputKey{candidate: index, source: sha256.Sum256([]byte(source))}]++
+			}
+			return true
+		})
+		return true
+	})
+	if counter.seen == nil {
+		counter.seen = make(map[geminiImageOutputKey]int)
+	}
+	for key, count := range counts {
+		if previous := counter.seen[key]; count > previous {
+			counter.count += count - previous
+			counter.seen[key] = count
+		}
 	}
 }
 
@@ -68,24 +87,6 @@ func observedGeminiImageOutputs(c *gin.Context) int {
 	return counter.count
 }
 
-// resolveGeminiImageCount 决定本次请求按几张图计费。
-//
-// 优先用上游真正返回的图片数：API Key + 自定义模型映射可能使用未知别名，
-// 仅依赖模型名识别会漏记按次图片费用。
-//
-// 只有响应里数不出图时（例如聚合函数丢掉了图片 part）才退回既有的模型名
-// 启发式，保证老行为不回退；这里额外也认映射后的上游模型名，与 shouldSkipCodexPlanGatedImageModelCooldown 对
-// requestedModel / modelKey 双取的口径一致。
-func resolveGeminiImageCount(c *gin.Context, originalModel, mappedModel string) int {
-	if observed := observedGeminiImageOutputs(c); observed > 0 {
-		return observed
-	}
-	if isImageGenerationModel(originalModel) || isImageGenerationModel(mappedModel) {
-		return 1
-	}
-	return 0
-}
-
 // countGeminiImageOutputs 统计一段 Gemini 响应 JSON 里的图片 part。
 // 同时识别 inlineData、fileData 及 SDK/中转使用的 snake_case 字段。
 func countGeminiImageOutputs(payload []byte) int {
@@ -95,7 +96,7 @@ func countGeminiImageOutputs(payload []byte) int {
 	count := 0
 	gjson.GetBytes(payload, "candidates").ForEach(func(_, candidate gjson.Result) bool {
 		candidate.Get("content.parts").ForEach(func(_, part gjson.Result) bool {
-			if geminiPartIsImage(part) {
+			if geminiPartImageSource(part) != "" {
 				count++
 			}
 			return true
@@ -105,7 +106,7 @@ func countGeminiImageOutputs(payload []byte) int {
 	return count
 }
 
-func geminiPartIsImage(part gjson.Result) bool {
+func geminiPartImageSource(part gjson.Result) string {
 	for _, key := range []string{"inlineData", "inline_data", "fileData", "file_data"} {
 		image := part.Get(key)
 		mimeType := image.Get("mimeType")
@@ -124,8 +125,8 @@ func geminiPartIsImage(part gjson.Result) bool {
 		}
 		// 只认带有实际数据或 URI 的图片 part；同一个 part 最多计费一次。
 		if data.Type == gjson.String && strings.TrimSpace(data.String()) != "" {
-			return true
+			return strings.TrimSpace(data.String())
 		}
 	}
-	return false
+	return ""
 }

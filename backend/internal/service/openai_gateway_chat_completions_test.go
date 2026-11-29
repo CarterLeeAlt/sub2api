@@ -178,7 +178,12 @@ func TestForwardAsChatCompletions_StructuredInputRetrySafetyBoundaries(t *testin
 			svc := &OpenAIGatewayService{cfg: structuredInputRetryTestConfig(), httpUpstream: upstream}
 			result, err := svc.ForwardAsChatCompletions(ctx, c, structuredInputRetryTestAccount(), body, "", "")
 			require.Error(t, err)
-			require.Nil(t, result)
+			if test.name == "usage" || test.name == "nested response" {
+				require.NotNil(t, result)
+				require.Equal(t, 12, result.Usage.InputTokens)
+			} else {
+				require.Nil(t, result)
+			}
 			require.Len(t, upstream.requests, 1)
 			require.Equal(t, "/v1/responses", upstream.requests[0].URL.Path)
 		})

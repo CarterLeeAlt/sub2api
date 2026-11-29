@@ -66,7 +66,12 @@ func (s *OpenAIGatewayService) forwardAsChatCompletions(
 	promptCacheKey string,
 	defaultMappedModel string,
 	compatPromptCacheTenantIsolated bool,
-) (*OpenAIForwardResult, error) {
+) (forwardResult *OpenAIForwardResult, forwardErr error) {
+	finishUsage, captureErr := s.captureOpenAIUsage(ctx, c, account)
+	if captureErr != nil {
+		return nil, captureErr
+	}
+	defer func() { finishUsage(forwardResult) }()
 	beginUpstreamResponseModelObservation(c)
 	ClearActualOpenAIUpstreamEndpoint(c)
 	if shouldForwardOpenAIResponsesViaRawChatCompletions(account) {
@@ -371,7 +376,19 @@ func (s *OpenAIGatewayService) forwardAsChatCompletions(
 
 	// 8. Handle error response with failover
 	if resp.StatusCode >= 400 {
+		readTracker := &openAIUsageReadTracker{Reader: resp.Body}
+		resp.Body = readTracker
 		respBody, upstreamMsg, completeErrorBody := s.readOpenAIUpstreamErrorWithCompleteness(resp)
+		if metered := meteredOpenAIHTTPFailure(account, resp, respBody, upstreamModel); metered != nil {
+			if completeErrorBody {
+				markOpenAIUsageBufferedBody(c, respBody, readTracker.receivedAt)
+			}
+			metered.UsageCompletedAt = observedOpenAIUsageCompleted(c)
+			metered.UsageCompletionUnknown = metered.UsageCompletedAt.IsZero()
+			metered.ServiceTier = extractOpenAIServiceTierFromBody(body)
+			_, failure := s.handleChatCompletionsErrorResponse(resp, c, account, upstreamModel)
+			return metered, failure
+		}
 		if !agentIdentityTaskRecoveryWasTried(ctx) && s.isAgentIdentityAccount(ctx, account) && isAgentIdentityTaskInvalidHTTPResponse(resp.StatusCode, respBody) {
 			expectedTaskID := account.GetCredential("task_id")
 			if err := s.recoverAgentIdentityTask(ctx, account, expectedTaskID); err != nil {
@@ -673,12 +690,17 @@ func (s *OpenAIGatewayService) handleChatBufferedStreamingResponse(
 	startTime time.Time,
 	imageCounter *openAIImageOutputCounter,
 	imageCfg OpenAIResponsesImageBillingConfig,
-) (*OpenAIForwardResult, error) {
+) (forwardResult *OpenAIForwardResult, forwardErr error) {
 	requestID := resp.Header.Get("x-request-id")
 
 	// 在终端读取过程中喂图片计数器：必须用原始 payload（struct 化的
 	// ResponsesOutput 不承载 image_generation_call 的 result 字段）。
 	finalResponse, usage, acc, priorModels, err := s.readOpenAICompatBufferedTerminal(resp, c, account, "openai chat_completions buffered", requestID, imageCounter)
+	defer func() {
+		if account.IsOpenAI() && forwardErr != nil && forwardResult == nil && openAIUsageHasTokens(&usage) {
+			forwardResult = &OpenAIForwardResult{RequestID: requestID, Model: originalModel, UpstreamModel: upstreamModel, BillingModel: billingModel, Usage: usage, Duration: time.Since(startTime), UpstreamTerminalEvent: "response.failed"}
+		}
+	}()
 	if err != nil {
 		return nil, s.newOpenAICompatBufferedReadFailoverError(c, account, resp, requestID, err)
 	}
@@ -878,7 +900,9 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 		observer = beginUpstreamResponseModelObservation(c)
 	}
 
-	scanner := s.newUpstreamSSEScanner(resp.Body)
+	readTracker := &openAIUsageReadTracker{Reader: resp.Body}
+	scanner := s.newUpstreamSSEScanner(readTracker)
+	var receivedAt time.Time
 
 	streamInterval := time.Duration(0)
 	if s.cfg != nil && s.cfg.Gateway.StreamDataIntervalTimeout > 0 {
@@ -957,6 +981,7 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 
 		isTerminalEvent := isOpenAICompatResponsesTerminalEvent(event.Type)
 		if isTerminalEvent {
+			markOpenAIUsageTerminal(c, payload, event.Type, receivedAt)
 			terminalEventType = strings.TrimSpace(event.Type)
 			if event.Usage != nil {
 				usage = copyOpenAIUsageFromResponsesUsage(event.Usage)
@@ -1206,6 +1231,7 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 	if streamInterval <= 0 && keepaliveInterval <= 0 {
 		var parser openAICompatSSEFrameParser
 		for scanner.Scan() {
+			receivedAt = readTracker.receivedAt
 			line := scanner.Text()
 			frame, ok := parser.AddLine(line)
 			if !ok {
@@ -1238,8 +1264,9 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 
 	// With keepalive: goroutine + channel + select
 	type scanEvent struct {
-		line string
-		err  error
+		line       string
+		err        error
+		receivedAt time.Time
 	}
 	events := make(chan scanEvent, 16)
 	done := make(chan struct{})
@@ -1262,7 +1289,7 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 		defer close(events)
 		for scanner.Scan() {
 			atomic.StoreInt64(&lastReadAt, time.Now().UnixNano())
-			if !sendEvent(scanEvent{line: scanner.Text()}) {
+			if !sendEvent(scanEvent{line: scanner.Text(), receivedAt: readTracker.receivedAt}) {
 				return
 			}
 		}
@@ -1309,6 +1336,7 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 				return resultWithUsage(), newOpenAIUpstreamStreamReadError(ev.err)
 			}
 			lastDataAt = time.Now()
+			receivedAt = ev.receivedAt
 			line := ev.line
 			frame, ok := parser.AddLine(line)
 			if !ok {

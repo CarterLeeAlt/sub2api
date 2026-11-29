@@ -348,14 +348,10 @@ func (s *OpsCleanupService) runCleanupOnce(ctx context.Context) (opsCleanupDelet
 		}
 		*t.counter = n
 	}
-	// Delete coverage with its measurements so a removed interval cannot appear idle.
+	// Withdraw coverage before deleting its measurements in bounded batches.
 	if effective.HourlyMetricsRetentionDays >= 0 {
 		cutoff := now.AddDate(0, 0, -effective.HourlyMetricsRetentionDays).Truncate(opsdelivery.Window)
-		if _, err := s.db.ExecContext(ctx, `
-WITH coverage AS (DELETE FROM ops_delivery_coverage WHERE bucket < $1),
-     buckets AS (DELETE FROM ops_delivery_buckets WHERE bucket < $1)
-DELETE FROM ops_delivery_requests
-WHERE ended_at < $1 OR (ended_at IS NULL AND started_at < $1 - interval '1 day')`, cutoff); err != nil {
+		if err := deleteOldDeliveryRows(ctx, s.db, cutoff); err != nil {
 			return out, err
 		}
 	}

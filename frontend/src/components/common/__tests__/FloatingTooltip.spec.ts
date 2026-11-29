@@ -9,7 +9,7 @@ let anchorRect: DOMRect
 let surfaceRect: DOMRect
 
 beforeEach(() => {
-  vi.useFakeTimers()
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'requestAnimationFrame', 'cancelAnimationFrame'] })
   observers = []
   anchorRect = new DOMRect(970, 300, 16, 16)
   surfaceRect = new DOMRect(0, 0, 220, 180)
@@ -22,9 +22,10 @@ beforeEach(() => {
     return this.classList.contains('floating-tooltip-content') ? surfaceRect : anchorRect
   })
 })
-afterEach(() => {
+afterEach(async () => {
   wrapper?.unmount()
   wrapper = undefined
+  await vi.runAllTimersAsync()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
   vi.useRealTimers()
@@ -99,5 +100,29 @@ describe('FloatingTooltip', () => {
     expect(document.querySelector('[role="tooltip"]')).toBeNull()
     expect(observers.length).toBeGreaterThan(0)
     for (const observer of observers) expect(observer.disconnect).toHaveBeenCalled()
+  })
+
+  it('显式 anchor 更换后移除旧触发监听，并保留受控 open 契约', async () => {
+    const first = document.createElement('button')
+    const second = document.createElement('button')
+    document.body.append(first, second)
+    wrapper = mount(FloatingTooltip, { attachTo: document.body, props: { anchor: first }, slots: { default: 'Shared' } })
+    await wrapper.setProps({ anchor: second })
+    first.dispatchEvent(new MouseEvent('mouseenter'))
+    await nextTick()
+    const tooltip = document.querySelector<HTMLElement>('[role="tooltip"]')!
+    expect(tooltip.style.display).toBe('none')
+    second.dispatchEvent(new MouseEvent('mouseenter'))
+    await nextTick()
+    await nextTick()
+    expect(tooltip.style.display).not.toBe('none')
+    await wrapper.setProps({ open: true, trigger: 'manual' })
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    await nextTick()
+    expect(wrapper.emitted('update:open')?.at(-1)).toEqual([false])
+    expect(tooltip.style.display).not.toBe('none')
+    await wrapper.setProps({ open: false })
+    await vi.runAllTimersAsync()
+    expect(tooltip.style.display).toBe('none')
   })
 })

@@ -11,7 +11,9 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
+	"unsafe"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/domain"
@@ -66,17 +68,9 @@ type Account struct {
 	GroupIDs      []int64
 	Groups        []*Group
 
-	// model_mapping 热路径缓存（非持久化字段）
-	modelMappingCache               map[string]string
-	modelMappingCacheReady          bool
-	modelMappingCacheCredentialsPtr uintptr
-	modelMappingCacheRawPtr         uintptr
-	modelMappingCacheRawLen         int
-	modelMappingCacheRawSig         uint64
-	modelMappingCacheRuntimeVersion uint64
-	// modelMappingCacheShared 为 true 时缓存来自只读共享母本（见 PrepareSharedSnapshot），
-	// 指针、长度与运行时版本匹配即直接复用预解析结果，不计算签名。
-	modelMappingCacheShared bool
+	// Immutable *accountModelMappingCache, published atomically. A plain pointer
+	// keeps quiescent Account snapshots copyable without copying an atomic/lock.
+	modelMappingCache unsafe.Pointer
 
 	// header_overrides 热路径缓存（非持久化字段，同 model_mapping 缓存先例）
 	headerOverrideCache               map[string]string
@@ -85,6 +79,16 @@ type Account struct {
 	headerOverrideCacheRawPtr         uintptr
 	headerOverrideCacheRawLen         int
 	headerOverrideCacheRawSig         uint64
+}
+
+type accountModelMappingCache struct {
+	mapping        map[string]string
+	credentialsPtr uintptr
+	rawPtr         uintptr
+	rawLen         int
+	rawSig         uint64
+	runtimeVersion uint64
+	shared         bool
 }
 
 type OpenAIEndpointCapability string
@@ -573,6 +577,8 @@ func stringMappingFromRaw(raw any) map[string]string {
 	}
 }
 
+// GetModelMapping supports concurrent readers of the same Account. Credentials
+// and the returned mapping must remain read-only while readers are active.
 func (a *Account) GetModelMapping() map[string]string {
 	runtimeVersion := xai.RuntimeModelMappingVersion()
 	credentialsPtr := mapPtr(a.Credentials)
@@ -582,18 +588,19 @@ func (a *Account) GetModelMapping() map[string]string {
 	rawSig := uint64(0)
 	rawSigReady := false
 
-	if a.modelMappingCacheReady &&
-		a.modelMappingCacheCredentialsPtr == credentialsPtr &&
-		a.modelMappingCacheRawPtr == rawPtr &&
-		a.modelMappingCacheRawLen == rawLen &&
-		a.modelMappingCacheRuntimeVersion == runtimeVersion {
-		if a.modelMappingCacheShared {
-			return a.modelMappingCache
+	cache := (*accountModelMappingCache)(atomic.LoadPointer(&a.modelMappingCache))
+	if cache != nil &&
+		cache.credentialsPtr == credentialsPtr &&
+		cache.rawPtr == rawPtr &&
+		cache.rawLen == rawLen &&
+		cache.runtimeVersion == runtimeVersion {
+		if cache.shared {
+			return cache.mapping
 		}
 		rawSig = modelMappingSignature(rawMapping)
 		rawSigReady = true
-		if a.modelMappingCacheRawSig == rawSig {
-			return a.modelMappingCache
+		if cache.rawSig == rawSig {
+			return cache.mapping
 		}
 	}
 
@@ -602,14 +609,11 @@ func (a *Account) GetModelMapping() map[string]string {
 		rawSig = modelMappingSignature(rawMapping)
 	}
 
-	a.modelMappingCache = mapping
-	a.modelMappingCacheReady = true
-	a.modelMappingCacheCredentialsPtr = credentialsPtr
-	a.modelMappingCacheRawPtr = rawPtr
-	a.modelMappingCacheRawLen = rawLen
-	a.modelMappingCacheRawSig = rawSig
-	a.modelMappingCacheRuntimeVersion = runtimeVersion
-	a.modelMappingCacheShared = false
+	cache = &accountModelMappingCache{
+		mapping: mapping, credentialsPtr: credentialsPtr, rawPtr: rawPtr,
+		rawLen: rawLen, rawSig: rawSig, runtimeVersion: runtimeVersion,
+	}
+	atomic.StorePointer(&a.modelMappingCache, unsafe.Pointer(cache))
 	return mapping
 }
 
@@ -624,12 +628,18 @@ func (a *Account) PrepareSharedSnapshot() {
 		return
 	}
 	a.GetModelMapping()
-	a.modelMappingCacheShared = true
+	cache := *(*accountModelMappingCache)(atomic.LoadPointer(&a.modelMappingCache))
+	cache.shared = true
+	atomic.StorePointer(&a.modelMappingCache, unsafe.Pointer(&cache))
 }
 
 // SharedSnapshotCurrent 报告账号是否为 PrepareSharedSnapshot 处理过的母本，且其预解析结果对应当前的运行时模型映射版本。
 func (a *Account) SharedSnapshotCurrent() bool {
-	return a != nil && a.modelMappingCacheShared && a.modelMappingCacheRuntimeVersion == xai.RuntimeModelMappingVersion()
+	if a == nil {
+		return false
+	}
+	cache := (*accountModelMappingCache)(atomic.LoadPointer(&a.modelMappingCache))
+	return cache != nil && cache.shared && cache.runtimeVersion == xai.RuntimeModelMappingVersion()
 }
 
 func (a *Account) resolveModelMapping(rawMapping map[string]any) map[string]string {

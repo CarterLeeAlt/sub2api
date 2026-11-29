@@ -67,12 +67,18 @@ func (r *usageBillingRepository) ApplyBatch(ctx context.Context, cmds []*service
 	}()
 
 	outcomes := make([]service.UsageBillingBatchOutcome, len(cmds))
+	if err := lockOpenAIConsumptionCommands(ctx, tx, cmds...); err != nil {
+		return nil, err
+	}
 	applied, err := claimUsageBillingBatch(ctx, tx, cmds, outcomes)
 	if err != nil {
 		return nil, err
 	}
 	for i := range cmds {
 		if applied[i] {
+			if err := recordOpenAIConsumption(ctx, tx, cmds[i]); err != nil {
+				return nil, err
+			}
 			outcomes[i].Result = &service.UsageBillingApplyResult{Applied: true}
 		}
 	}

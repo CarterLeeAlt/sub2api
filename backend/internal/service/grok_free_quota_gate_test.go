@@ -17,12 +17,13 @@ import (
 type grokFreeQuotaUsageRepoStub struct {
 	UsageLogRepository
 
-	mu      sync.Mutex
-	stats   map[int64]*usagestats.AccountStats
-	err     error
-	calls   int
-	lastIDs []int64
-	start   time.Time
+	mu           sync.Mutex
+	stats        map[int64]*usagestats.AccountStats
+	err          error
+	calls        int
+	lastIDs      []int64
+	start        time.Time
+	beforeReturn func()
 }
 
 type grokFreeQuotaAccountRepoStub struct {
@@ -36,13 +37,10 @@ func (r *grokFreeQuotaAccountRepoStub) ListSchedulableByPlatform(context.Context
 
 func (r *grokFreeQuotaUsageRepoStub) GetAccountWindowStatsBatch(_ context.Context, accountIDs []int64, start time.Time) (map[int64]*usagestats.AccountStats, error) {
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	r.calls++
 	r.lastIDs = append([]int64(nil), accountIDs...)
 	r.start = start
-	if r.err != nil {
-		return nil, r.err
-	}
+	err := r.err
 	result := make(map[int64]*usagestats.AccountStats, len(accountIDs))
 	for _, accountID := range accountIDs {
 		if stats := r.stats[accountID]; stats != nil {
@@ -50,7 +48,53 @@ func (r *grokFreeQuotaUsageRepoStub) GetAccountWindowStatsBatch(_ context.Contex
 			result[accountID] = &copyStats
 		}
 	}
-	return result, nil
+	r.mu.Unlock()
+	if r.beforeReturn != nil {
+		r.beforeReturn()
+	}
+	return result, err
+}
+
+func (r *grokFreeQuotaUsageRepoStub) queryState() (int, []int64, time.Time) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.calls, append([]int64(nil), r.lastIDs...), r.start
+}
+
+func grokFreeQuotaRefreshFinished(cache *sync.Map) bool {
+	root, ok := freeQuotaRefreshInFlight.Load(cache)
+	if !ok {
+		return true
+	}
+	markers, ok := root.(*sync.Map)
+	if !ok {
+		return false
+	}
+	pending := false
+	markers.Range(func(_, _ any) bool {
+		pending = true
+		return false
+	})
+	return !pending
+}
+
+func trackGrokFreeQuotaRefresh(t *testing.T, cache *sync.Map) {
+	t.Helper()
+	t.Cleanup(func() {
+		// Markers are removed by the worker's final defer, after publication and sweep.
+		require.Eventually(t, func() bool { return grokFreeQuotaRefreshFinished(cache) }, 2*time.Second, time.Millisecond)
+		freeQuotaRefreshInFlight.Delete(cache)
+	})
+}
+
+func waitGrokFreeQuotaCacheEntry(t *testing.T, cache *sync.Map, accountID, tokens int64, known bool) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		value, exists := cache.Load(accountID)
+		entry, valid := value.(grokFreeQuotaGateCacheEntry)
+		return exists && valid && entry.known == known && entry.tokens == tokens &&
+			!entry.checkedAt.IsZero() && grokFreeQuotaRefreshFinished(cache)
+	}, 2*time.Second, time.Millisecond, "expected published quota entry and completed refresh for account %d", accountID)
 }
 
 func grokFreeQuotaTestConfig() *config.Config {
@@ -67,9 +111,13 @@ func TestFilterGrokFreeQuotaAccountsOnlyBlocksExplicitFreeOAuth(t *testing.T) {
 	repo := &grokFreeQuotaUsageRepoStub{stats: map[int64]*usagestats.AccountStats{
 		1: {Tokens: 475_000}, // 95% of 500k
 	}}
-	// Clear shared cache for deterministic unit tests.
-	openaiGrokFreeQuotaGateCache = sync.Map{}
 	scheduler := &defaultOpenAIAccountScheduler{service: &OpenAIGatewayService{cfg: grokFreeQuotaTestConfig(), usageLogRepo: repo}}
+	trackGrokFreeQuotaRefresh(t, &scheduler.grokFreeQuotaGateCache)
+	queryStarted := make(chan struct{})
+	releaseQuery := make(chan struct{})
+	release := sync.OnceFunc(func() { close(releaseQuery) })
+	t.Cleanup(release)
+	repo.beforeReturn = func() { close(queryStarted); <-releaseQuery }
 	accounts := []Account{
 		{ID: 1, Platform: PlatformGrok, Type: AccountTypeOAuth, Credentials: map[string]any{"subscription_tier": "FREE"}},
 		{ID: 2, Platform: PlatformGrok, Type: AccountTypeOAuth, Credentials: map[string]any{"subscription_tier": "PRO"}},
@@ -78,26 +126,36 @@ func TestFilterGrokFreeQuotaAccountsOnlyBlocksExplicitFreeOAuth(t *testing.T) {
 	}
 
 	// First pass: cache miss fails open (does not block) and schedules background refresh.
+	beforeRefresh := time.Now().UTC()
 	filtered := scheduler.filterGrokFreeQuotaAccounts(context.Background(), accounts)
 	require.Equal(t, []int64{1, 2, 3, 4}, accountIDs(filtered), "miss fails open on hot path")
 
-	require.Eventually(t, func() bool {
-		repo.mu.Lock()
-		defer repo.mu.Unlock()
-		return repo.calls >= 1
-	}, 2*time.Second, 10*time.Millisecond)
+	select {
+	case <-queryStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("quota refresh did not start")
+	}
+	calls, _, _ := repo.queryState()
+	require.Equal(t, 1, calls)
+	_, published := scheduler.grokFreeQuotaGateCache.Load(int64(1))
+	require.False(t, published, "query count does not imply cache publication")
+	require.Equal(t, []int64{1, 2, 3, 4}, accountIDs(scheduler.filterGrokFreeQuotaAccounts(context.Background(), accounts)))
+	release()
+	waitGrokFreeQuotaCacheEntry(t, &scheduler.grokFreeQuotaGateCache, 1, 475_000, true)
 
 	// Second pass: uses refreshed cache and blocks over-gate free OAuth.
 	filtered = scheduler.filterGrokFreeQuotaAccounts(context.Background(), accounts)
 	require.Equal(t, []int64{2, 3, 4}, accountIDs(filtered), "paid and unknown fail-open; API-key free marker is not gated")
-	require.Equal(t, []int64{1}, repo.lastIDs, "paid, unknown, and API-key accounts must not enter the local free-tier query")
-	require.WithinDuration(t, time.Now().UTC().Add(-24*time.Hour), repo.start, time.Second)
+	calls, lastIDs, start := repo.queryState()
+	require.Equal(t, 1, calls, "in-flight refreshes must coalesce")
+	require.Equal(t, []int64{1}, lastIDs, "paid, unknown, and API-key accounts must not enter the local free-tier query")
+	require.WithinRange(t, start, beforeRefresh.Add(-24*time.Hour), time.Now().UTC().Add(-24*time.Hour))
 }
 
 func TestFilterGrokFreeQuotaAccountsStatsFailureFailsOpen(t *testing.T) {
 	repo := &grokFreeQuotaUsageRepoStub{err: errors.New("usage database unavailable")}
-	openaiGrokFreeQuotaGateCache = sync.Map{}
 	scheduler := &defaultOpenAIAccountScheduler{service: &OpenAIGatewayService{cfg: grokFreeQuotaTestConfig(), usageLogRepo: repo}}
+	trackGrokFreeQuotaRefresh(t, &scheduler.grokFreeQuotaGateCache)
 	accounts := []Account{{
 		ID: 1, Platform: PlatformGrok, Type: AccountTypeOAuth,
 		Credentials: map[string]any{"subscription_tier": "free"},
@@ -105,15 +163,12 @@ func TestFilterGrokFreeQuotaAccountsStatsFailureFailsOpen(t *testing.T) {
 
 	filtered := scheduler.filterGrokFreeQuotaAccounts(context.Background(), accounts)
 	require.Equal(t, []int64{1}, accountIDs(filtered))
-	require.Eventually(t, func() bool {
-		repo.mu.Lock()
-		defer repo.mu.Unlock()
-		return repo.calls >= 1
-	}, 2*time.Second, 10*time.Millisecond)
+	waitGrokFreeQuotaCacheEntry(t, &scheduler.grokFreeQuotaGateCache, 1, 0, false)
 	// Negative cache entry keeps subsequent hot-path calls fail-open without thrash.
 	filtered = scheduler.filterGrokFreeQuotaAccounts(context.Background(), accounts)
 	require.Equal(t, []int64{1}, accountIDs(filtered))
-	require.Equal(t, 1, repo.calls)
+	calls, _, _ := repo.queryState()
+	require.Equal(t, 1, calls)
 }
 
 func TestFilterGrokFreeQuotaAccountsUnknownTierFailOpen(t *testing.T) {
@@ -129,15 +184,16 @@ func TestFilterGrokFreeQuotaAccountsUnknownTierFailOpen(t *testing.T) {
 
 	filtered := scheduler.filterGrokFreeQuotaAccounts(context.Background(), accounts)
 	require.Equal(t, []int64{1, 2, 3}, accountIDs(filtered))
-	require.Zero(t, repo.calls, "unknown/paid tiers must not query free-quota stats")
+	calls, _, _ := repo.queryState()
+	require.Zero(t, calls, "unknown/paid tiers must not query free-quota stats")
 }
 
 func TestFilterGrokFreeQuotaAccountsRecoversAfterRollingUsageFalls(t *testing.T) {
 	repo := &grokFreeQuotaUsageRepoStub{stats: map[int64]*usagestats.AccountStats{
 		1: {Tokens: 490_000},
 	}}
-	openaiGrokFreeQuotaGateCache = sync.Map{}
 	scheduler := &defaultOpenAIAccountScheduler{service: &OpenAIGatewayService{cfg: grokFreeQuotaTestConfig(), usageLogRepo: repo}}
+	trackGrokFreeQuotaRefresh(t, &scheduler.grokFreeQuotaGateCache)
 	accounts := []Account{{
 		ID: 1, Platform: PlatformGrok, Type: AccountTypeOAuth,
 		Credentials: map[string]any{"plan_type": "free"},
@@ -145,10 +201,8 @@ func TestFilterGrokFreeQuotaAccountsRecoversAfterRollingUsageFalls(t *testing.T)
 
 	// Miss fails open, then background fill blocks over-gate account.
 	require.Equal(t, []int64{1}, accountIDs(scheduler.filterGrokFreeQuotaAccounts(context.Background(), accounts)))
-	require.Eventually(t, func() bool {
-		filtered := scheduler.filterGrokFreeQuotaAccounts(context.Background(), accounts)
-		return len(filtered) == 0
-	}, 2*time.Second, 10*time.Millisecond)
+	waitGrokFreeQuotaCacheEntry(t, &scheduler.grokFreeQuotaGateCache, 1, 490_000, true)
+	require.Empty(t, scheduler.filterGrokFreeQuotaAccounts(context.Background(), accounts))
 
 	repo.mu.Lock()
 	repo.stats[1] = &usagestats.AccountStats{Tokens: 100_000}
@@ -157,23 +211,16 @@ func TestFilterGrokFreeQuotaAccountsRecoversAfterRollingUsageFalls(t *testing.T)
 	require.Empty(t, scheduler.filterGrokFreeQuotaAccounts(context.Background(), accounts), "fresh cache keeps the soft-gate hold")
 
 	// Expire entry → miss fails open and schedules refresh with recovered usage.
-	// Clear in-flight markers so a refresh is allowed after we force-expire the entry.
-	if root, ok := freeQuotaRefreshInFlight.Load(&scheduler.grokFreeQuotaGateCache); ok {
-		if m, ok := root.(*sync.Map); ok {
-			m.Delete(int64(1))
-		}
-	}
-	callsBeforeExpire := repo.calls
+	callsBeforeExpire, _, _ := repo.queryState()
 	scheduler.grokFreeQuotaGateCache.Store(int64(1), grokFreeQuotaGateCacheEntry{
 		tokens: 490_000, checkedAt: time.Now().Add(-2 * time.Minute), known: true, // TTL=60s → stale
 	})
 	// Hot path fail-open while refresh is in flight.
 	require.Equal(t, []int64{1}, accountIDs(scheduler.filterGrokFreeQuotaAccounts(context.Background(), accounts)))
-	require.Eventually(t, func() bool {
-		filtered := scheduler.filterGrokFreeQuotaAccounts(context.Background(), accounts)
-		return len(filtered) == 1 && filtered[0].ID == 1 &&
-			repo.calls > callsBeforeExpire
-	}, 2*time.Second, 10*time.Millisecond)
+	waitGrokFreeQuotaCacheEntry(t, &scheduler.grokFreeQuotaGateCache, 1, 100_000, true)
+	require.Equal(t, []int64{1}, accountIDs(scheduler.filterGrokFreeQuotaAccounts(context.Background(), accounts)))
+	calls, _, _ := repo.queryState()
+	require.Equal(t, callsBeforeExpire+1, calls)
 }
 
 func TestResolveGrokFreeQuotaGateSettingsDefaultsToNinetyFivePercent(t *testing.T) {
@@ -198,7 +245,6 @@ func TestIsExplicitGrokFreeOAuthAccount_OnlyExactFree(t *testing.T) {
 func TestOpenAIAccountSchedulerLoadBalanceAppliesGrokFreeQuotaGate(t *testing.T) {
 	cfg := grokFreeQuotaTestConfig()
 	cfg.RunMode = config.RunModeSimple
-	openaiGrokFreeQuotaGateCache = sync.Map{}
 	accounts := []Account{
 		{ID: 1, Platform: PlatformGrok, Type: AccountTypeOAuth, Status: StatusActive, Schedulable: true, Concurrency: 1, Credentials: map[string]any{"subscription_tier": "free"}},
 		{ID: 2, Platform: PlatformGrok, Type: AccountTypeOAuth, Status: StatusActive, Schedulable: true, Concurrency: 1, Credentials: map[string]any{"subscription_tier": "pro"}},
@@ -211,13 +257,12 @@ func TestOpenAIAccountSchedulerLoadBalanceAppliesGrokFreeQuotaGate(t *testing.T)
 		}},
 	}
 	scheduler := &defaultOpenAIAccountScheduler{service: svc, stats: newOpenAIAccountRuntimeStats()}
+	trackGrokFreeQuotaRefresh(t, &scheduler.grokFreeQuotaGateCache)
 
 	// Warm cache via background refresh so load-balance sees the soft-gate.
 	_ = scheduler.filterGrokFreeQuotaAccounts(context.Background(), accounts)
-	require.Eventually(t, func() bool {
-		filtered := scheduler.filterGrokFreeQuotaAccounts(context.Background(), accounts)
-		return len(accountIDs(filtered)) == 1 && accountIDs(filtered)[0] == 2
-	}, 2*time.Second, 10*time.Millisecond)
+	waitGrokFreeQuotaCacheEntry(t, &scheduler.grokFreeQuotaGateCache, 1, 480_000, true)
+	require.Equal(t, []int64{2}, accountIDs(scheduler.filterGrokFreeQuotaAccounts(context.Background(), accounts)))
 
 	selection, _, _, _, err := scheduler.selectByLoadBalance(context.Background(), OpenAIAccountScheduleRequest{Platform: PlatformGrok})
 	require.NoError(t, err)
@@ -238,13 +283,12 @@ func TestGrokFreeQuotaGateIsSchedulerOnlyAdminPathUnfiltered(t *testing.T) {
 	repo := &grokFreeQuotaUsageRepoStub{stats: map[int64]*usagestats.AccountStats{
 		9: {Tokens: 500_000},
 	}}
-	openaiGrokFreeQuotaGateCache = sync.Map{}
 	scheduler := &defaultOpenAIAccountScheduler{service: &OpenAIGatewayService{cfg: grokFreeQuotaTestConfig(), usageLogRepo: repo}}
+	trackGrokFreeQuotaRefresh(t, &scheduler.grokFreeQuotaGateCache)
 	overGate := Account{ID: 9, Platform: PlatformGrok, Type: AccountTypeOAuth, Credentials: map[string]any{"subscription_tier": "FREE"}}
-	require.Eventually(t, func() bool {
-		_ = scheduler.filterGrokFreeQuotaAccounts(context.Background(), []Account{overGate})
-		return len(scheduler.filterGrokFreeQuotaAccounts(context.Background(), []Account{overGate})) == 0
-	}, 2*time.Second, 10*time.Millisecond)
+	_ = scheduler.filterGrokFreeQuotaAccounts(context.Background(), []Account{overGate})
+	waitGrokFreeQuotaCacheEntry(t, &scheduler.grokFreeQuotaGateCache, 9, 500_000, true)
+	require.Empty(t, scheduler.filterGrokFreeQuotaAccounts(context.Background(), []Account{overGate}))
 	// Without going through the scheduler filter, the account object itself is unchanged.
 	require.True(t, isExplicitGrokFreeOAuthAccount(&overGate))
 	require.Equal(t, int64(9), overGate.ID)
@@ -284,6 +328,7 @@ func TestFilterGrokFreeQuotaAccountsEvictsDepartedAccounts(t *testing.T) {
 		1: {Tokens: 1_000},
 	}}
 	var cache sync.Map
+	trackGrokFreeQuotaRefresh(t, &cache)
 	// Account 99 was scheduled long ago and no longer appears in any batch. Its
 	// entry must not survive a run that queries for a different account.
 	cache.Store(int64(99), grokFreeQuotaGateCacheEntry{tokens: 5, checkedAt: time.Now().UTC().Add(-2 * time.Hour), known: true})
@@ -293,11 +338,9 @@ func TestFilterGrokFreeQuotaAccountsEvictsDepartedAccounts(t *testing.T) {
 	}
 	// First call schedules async refresh + may not have finished sweep yet.
 	_ = filterGrokFreeQuotaAccountsCore(context.Background(), grokFreeQuotaTestConfig(), repo, &cache, accounts)
-	require.Eventually(t, func() bool {
-		_, departedStillCached := cache.Load(int64(99))
-		_, freshCached := cache.Load(int64(1))
-		return !departedStillCached && freshCached
-	}, 2*time.Second, 10*time.Millisecond)
+	waitGrokFreeQuotaCacheEntry(t, &cache, 1, 1_000, true)
+	_, departedStillCached := cache.Load(int64(99))
+	require.False(t, departedStillCached)
 	filtered := filterGrokFreeQuotaAccountsCore(context.Background(), grokFreeQuotaTestConfig(), repo, &cache, accounts)
 	require.Equal(t, []int64{1}, accountIDs(filtered))
 }

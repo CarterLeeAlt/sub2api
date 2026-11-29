@@ -475,8 +475,8 @@ func applyCodexImportExpiry(account *Account, policy *CodexImportExpiry, effecti
 }
 
 func buildAccountForCreate(input *CreateAccountInput, accountExtra map[string]any) (*Account, error) {
-	if !isConcreteRequestPlatform(input.Platform) {
-		return nil, infraerrors.BadRequest("INVALID_ACCOUNT_PLATFORM", "account platform is not supported")
+	if err := ValidateAccountPlatformAndType(input.Platform, input.Type); err != nil {
+		return nil, err
 	}
 	// Probe/session state is system-managed. Only explicit account settings can enable it.
 	delete(accountExtra, UpstreamBillingProbeEnabledExtraKey)
@@ -551,8 +551,8 @@ func buildAccountForCreate(input *CreateAccountInput, accountExtra map[string]an
 }
 
 func (s *adminServiceImpl) CreateAccount(ctx context.Context, input *CreateAccountInput) (*Account, error) {
-	if !isConcreteRequestPlatform(input.Platform) {
-		return nil, infraerrors.BadRequest("INVALID_ACCOUNT_PLATFORM", "account platform is not supported")
+	if err := ValidateAccountPlatformAndType(input.Platform, input.Type); err != nil {
+		return nil, err
 	}
 	accountExtra, err := normalizeOpenAILongContextBillingExtra(input.Platform, input.Extra)
 	if err != nil {
@@ -658,8 +658,13 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 	if err != nil {
 		return nil, err
 	}
-	if !isConcreteRequestPlatform(account.Platform) {
-		return nil, infraerrors.BadRequest("INVALID_ACCOUNT_PLATFORM", "account platform is not supported")
+	if err := ValidateAccountPlatform(account.Platform); err != nil {
+		return nil, err
+	}
+	if input.Type != "" {
+		if err := ValidateAccountPlatformAndType(account.Platform, input.Type); err != nil {
+			return nil, err
+		}
 	}
 	var normalizedExtra map[string]any
 	if input.Extra != nil {
@@ -1112,18 +1117,17 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 
 	needMixedChannelCheck := input.GroupIDs != nil && !input.SkipMixedChannelCheck
 
-	// 预取所有目标账号，供凭据守卫/代理守卫/混合渠道检查共用，避免多次 DB 查询。
-	var cachedTargets []*Account
-	if len(input.Credentials) > 0 || input.ModelRestriction != nil || input.ProxyID != nil || needMixedChannelCheck || openAISettings.any() || input.ProbeEnabled != nil || input.RateMultiplier != nil || input.ModelCatalog != nil || appServerEdited {
-		loaded, err := s.accountRepo.GetByIDs(ctx, input.AccountIDs)
-		if err != nil {
-			return nil, err
-		}
-		cachedTargets = loaded
+	// 所有批量写入都检查持久化平台，包括只改状态或调度开关的请求。
+	cachedTargets, err := s.accountRepo.GetByIDs(ctx, input.AccountIDs)
+	if err != nil {
+		return nil, err
 	}
 	targetsByID := make(map[int64]*Account, len(cachedTargets))
 	for _, account := range cachedTargets {
 		if account != nil {
+			if err := ValidateAccountPlatform(account.Platform); err != nil {
+				return nil, err
+			}
 			targetsByID[account.ID] = account
 		}
 	}

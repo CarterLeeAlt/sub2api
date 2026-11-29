@@ -99,6 +99,9 @@ func nativeImageTestGateway(t *testing.T, upstream *httptest.Server, logs servic
 	transport := &nativeImageRouteUpstream{target: target, client: upstream.Client()}
 	deferred := service.NewDeferredService(repo, nil, time.Minute)
 	gateway := service.NewOpenAIGatewayService(repo, logs, nil, nil, nil, nil, nil, cfg, nil, nil, service.NewBillingService(cfg, nil), nil, nil, transport, deferred, nil, nil, nil, nil, nil, nil, nil)
+	if logs != nil {
+		gateway.SetImageTaskUsageRepository(&imageTaskReceiptRepository{logs: logs, applied: make(map[string]bool)})
+	}
 	billing := service.NewBillingCacheService(nil, nil, nil, nil, nil, nil, cfg, nil)
 	t.Cleanup(billing.Stop)
 	return NewOpenAIGatewayHandler(gateway, service.NewConcurrencyService(nil), billing, service.NewAPIKeyService(nil, nil, nil, nil, nil, nil, cfg), nil, nil, nil, nil, cfg)
@@ -140,7 +143,18 @@ func TestAsyncImageLedgerMatchesPollResult(t *testing.T) {
 			logs := &openAIWSUsageHandlerUsageLogRepoStub{created: make(chan *service.UsageLog, 2)}
 			store := &asyncImageMemoryStore{tasks: make(map[string]*service.ImageTaskRecord)}
 			tasks := service.NewImageTaskServiceWithUploader(store, service.NewImageResultUploader(tc.storage, "images/", 0, nil), time.Hour, time.Minute)
-			h := NewAsyncImageHandler(tasks, nativeImageTestGateway(t, upstream, logs))
+			completions := newImageCompletionMemory()
+			tasks.SetCompletionRepository(completions)
+			gateway := nativeImageTestGateway(t, upstream, logs)
+			h := NewAsyncImageHandler(tasks, gateway)
+			settlement := service.NewImageTaskSettlementService(completions, gateway.gatewayService, gateway.apiKeyService)
+			settlement.Start()
+			t.Cleanup(func() {
+				ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+				defer cancel()
+				require.NoError(t, settlement.Stop(ctx))
+			})
+			h.SetSettlementService(settlement)
 			router := gin.New()
 			router.Use(nativeImageTestIdentity)
 			router.POST("/v1/images/generations/async", h.Submit)
@@ -245,7 +259,7 @@ func TestImagesRouteRejectsInvalidMultipartImageUploads(t *testing.T) {
 
 			resp, err := gateway.Client().Post(gateway.URL+"/v1/images/edits", form.FormDataContentType(), &body)
 			require.NoError(t, err)
-			defer resp.Body.Close()
+			defer func() { _ = resp.Body.Close() }()
 			payload, err := io.ReadAll(resp.Body)
 			require.NoError(t, err)
 			require.Equal(t, http.StatusBadRequest, resp.StatusCode, string(payload))

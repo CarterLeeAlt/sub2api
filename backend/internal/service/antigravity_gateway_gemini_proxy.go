@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
@@ -19,6 +20,9 @@ import (
 
 // forwardGeminiProxy forwards the native protocol to an Antigravity API Key relay.
 func (s *AntigravityGatewayService) forwardGeminiProxy(ctx context.Context, c *gin.Context, account *Account, originalModel, action string, stream bool, body []byte) (*ForwardResult, error) {
+	if err := ValidateAccountPlatform(account.Platform); err != nil {
+		return nil, err
+	}
 	start := time.Now()
 	beginUpstreamResponseModelObservation(c)
 	beginGeminiImageOutputObservation(c)
@@ -190,8 +194,49 @@ func (s *AntigravityGatewayService) forwardGeminiProxy(ctx context.Context, c *g
 	responseheaders.WriteFilteredHeaders(c.Writer.Header(), resp.Header, compileResponseHeaderFilter(cfg))
 	usage := &ClaudeUsage{}
 	var firstTokenMs *int
-	clientDisconnect, finished := false, false
-	if stream {
+	clientDisconnect := false
+	var forwardErr error
+	observeJSONBody := func(payload []byte, delivered bool) {
+		if !gjson.ValidBytes(payload) {
+			return
+		}
+		observe := func(raw []byte) {
+			if parsed := extractGeminiUsage(raw); parsed != nil {
+				usage = parsed
+			}
+			upstreamResponseModelObserverFromContext(c).ObserveGemini(raw)
+			if delivered {
+				observeGeminiImageOutputs(c, raw)
+			}
+		}
+		root := gjson.ParseBytes(payload)
+		if root.IsArray() {
+			root.ForEach(func(_, item gjson.Result) bool { observe([]byte(item.Raw)); return true })
+		} else {
+			observe(payload)
+		}
+	}
+	responseReader := io.Reader(resp.Body)
+	parseSSE := stream
+	if stream && strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "application/json") {
+		// Some relays return JSON for a streaming request, including large images.
+		// Sniff without consuming bytes: a mislabeled SSE body still uses the SSE path.
+		buffered := bufio.NewReader(resp.Body)
+		responseReader = buffered
+		for length := 1; length <= buffered.Size(); length++ {
+			prefix, _ := buffered.Peek(length)
+			if len(prefix) < length {
+				break
+			}
+			first := prefix[length-1]
+			if first == ' ' || first == '\t' || first == '\r' || first == '\n' {
+				continue
+			}
+			parseSSE = first != '{' && first != '['
+			break
+		}
+	}
+	if parseSSE {
 		c.Status(resp.StatusCode)
 		c.Header("Content-Type", "text/event-stream; charset=utf-8")
 		c.Header("Cache-Control", "no-cache")
@@ -201,8 +246,9 @@ func (s *AntigravityGatewayService) forwardGeminiProxy(ctx context.Context, c *g
 		if !ok {
 			return nil, errors.New("streaming not supported")
 		}
-		reader := newBoundedSSELineReader(resp.Body, cfg)
+		reader := newBoundedSSELineReader(responseReader, cfg)
 		var best geminiResponseSignal
+		var completion geminiStreamCompletion
 		sawData := false
 		fallback := &geminiSSEFallbackBody{}
 		for {
@@ -212,15 +258,23 @@ func (s *AntigravityGatewayService) forwardGeminiProxy(ctx context.Context, c *g
 				trimmed := strings.TrimRight(line, "\r\n")
 				if strings.HasPrefix(trimmed, "data:") {
 					payload := strings.TrimSpace(strings.TrimPrefix(trimmed, "data:"))
+					if payload == "[DONE]" {
+						completion.done = true
+					}
 					if payload != "" && payload != "[DONE]" {
 						raw := []byte(payload)
 						sawData = true
 						if signal, ok := detectGeminiResponseSignal(raw); ok && signal.Kind > best.Kind {
 							best = signal
 						}
-						if parsedUsage := extractGeminiUsage(raw); parsedUsage != nil {
-							usage = parsedUsage
+						if gjson.ValidBytes(raw) {
+							if parsedUsage := extractGeminiUsage(raw); parsedUsage != nil {
+								usage = parsedUsage
+							}
+						} else {
+							forwardErr = errors.New("invalid Gemini stream event")
 						}
+						completion.observe(raw)
 						upstreamResponseModelObserverFromContext(c).ObserveGemini(raw)
 						deliveredPayload = raw
 						if firstTokenMs == nil {
@@ -234,11 +288,11 @@ func (s *AntigravityGatewayService) forwardGeminiProxy(ctx context.Context, c *g
 				MarkResponseCommitted(c)
 				if _, writeErr := io.WriteString(c.Writer, line); writeErr != nil {
 					clientDisconnect = true
+					forwardErr = writeErr
 					break
 				}
 				if deliveredPayload != nil {
 					observeGeminiImageOutputs(c, deliveredPayload)
-					finished = finished || gjson.GetBytes(deliveredPayload, "candidates.0.finishReason").String() != ""
 				}
 				flusher.Flush()
 			}
@@ -246,36 +300,49 @@ func (s *AntigravityGatewayService) forwardGeminiProxy(ctx context.Context, c *g
 				break
 			}
 			if readErr != nil {
-				if !geminiStreamAbortedWithBillableOutput(c, readErr, usage) {
-					return nil, readErr
-				}
-				clientDisconnect = true
+				forwardErr = readErr
+				clientDisconnect = geminiStreamClientDisconnected(c, readErr)
 				break
 			}
 		}
-		s.finalizeGeminiSSESignal(c, account, true, requestID, best, sawData, fallback)
+		// A supported relay can answer the streaming endpoint with a JSON body.
+		// It has already been delivered; collect its actual images and usage too.
+		if !sawData && !clientDisconnect && !fallback.Truncated() {
+			observeJSONBody(fallback.Bytes(), true)
+		}
+		if forwardErr == nil && sawData && !completion.complete() {
+			forwardErr = io.ErrUnexpectedEOF
+		}
+		if forwardErr != nil && !clientDisconnect && best.Kind < geminiSignalAbnormalStop {
+			best = geminiResponseSignal{
+				Kind: geminiSignalAbnormalStop, Reason: "INCOMPLETE_STREAM", Status: http.StatusBadGateway,
+				Message: "Gemini upstream stream interrupted: " + sanitizeUpstreamErrorMessage(forwardErr.Error()),
+			}
+		}
+		if !clientDisconnect || best.Kind != geminiSignalNone {
+			s.finalizeGeminiSSESignal(c, account, true, requestID, best, sawData, fallback)
+		}
 	} else {
-		responseBody, err := ReadUpstreamResponseBody(resp.Body, cfg, c, openAITooLargeError)
+		responseBody, err := ReadUpstreamResponseBody(responseReader, cfg, c, openAITooLargeError)
 		if err != nil {
 			return nil, err
 		}
-		upstreamResponseModelObserverFromContext(c).ObserveGemini(responseBody)
-		observeGeminiImageOutputs(c, responseBody)
 		if signal, ok := detectGeminiResponseSignalInBody(responseBody); ok {
-			s.markGeminiResponseSignal(c, account, signal, false, requestID)
+			s.markGeminiResponseSignal(c, account, signal, stream, requestID)
 		} else if isGeminiEmptyResponseBody(responseBody) {
-			s.markGeminiEmptyResponse(c, account, false, requestID)
-		}
-		if parsedUsage := extractGeminiUsage(responseBody); parsedUsage != nil {
-			usage = parsedUsage
+			s.markGeminiEmptyResponse(c, account, stream, requestID)
 		}
 		MarkResponseCommitted(c)
-		c.Data(resp.StatusCode, "application/json", responseBody)
+		c.Header("Content-Type", "application/json")
+		c.Status(resp.StatusCode)
+		_, forwardErr = c.Writer.Write(responseBody)
+		clientDisconnect = forwardErr != nil
+		observeJSONBody(responseBody, forwardErr == nil)
 	}
 	imageInputSize := s.extractImageInputSize(body)
-	imageCount := resolveGeminiImageCount(c, originalModel, mappedModel)
-	if clientDisconnect && !finished {
-		imageCount = observedGeminiImageOutputs(c)
+	imageCount := observedGeminiImageOutputs(c)
+	if forwardErr != nil && !usage.hasObservedTokens() && imageCount == 0 {
+		return nil, forwardErr
 	}
 	return &ForwardResult{
 		RequestID: requestID, UpstreamHeaders: resp.Header, Usage: *usage,
@@ -283,7 +350,7 @@ func (s *AntigravityGatewayService) forwardGeminiProxy(ctx context.Context, c *g
 		UpstreamResponseModel:         observedUpstreamResponseModel(c),
 		UpstreamResponseModelConflict: observedUpstreamResponseModelConflict(c),
 		Duration:                      time.Since(start), FirstTokenMs: firstTokenMs, ClientDisconnect: clientDisconnect,
-		ReasoningEffort: extractGeminiReasoningEffortFromBody(body), ImageEndpoint: imageCount > 0,
+		ReasoningEffort: extractGeminiReasoningEffortFromBody(body), ImageEndpoint: imageCount > 0 || isGeminiImageGenerationIntent(body, originalModel, mappedModel),
 		ImageCount: imageCount, ImageSize: normalizeOpenAIImageSizeTier(imageInputSize), ImageInputSize: imageInputSize,
-	}, nil
+	}, forwardErr
 }

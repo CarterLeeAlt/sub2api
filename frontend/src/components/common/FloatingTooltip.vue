@@ -1,19 +1,23 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, useAttrs, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, useAttrs, useId, watch } from 'vue'
 import { getTooltipPosition, type TooltipPlacement } from '@/utils/floatingPanel'
+import { registerEscapeLayer } from '@/utils/escapeLayers'
 
 defineOptions({ inheritAttrs: false })
 // Place the panel next to its trigger content; an explicit anchor supports shared table tooltips.
 const props = withDefaults(defineProps<{
+  id?: string
   anchor?: HTMLElement | null
   offset?: { x: number; y: number }
   open?: boolean
   placement?: TooltipPlacement
   trigger?: 'hover' | 'click' | 'manual'
+  toggleOnClick?: boolean
   arrow?: boolean
 }>(), { open: undefined, placement: 'top', trigger: 'hover', arrow: false })
 const emit = defineEmits<{ 'update:open': [value: boolean] }>()
 const attrs = useAttrs()
+const generatedId = `tooltip-${useId()}`
 const marker = ref<HTMLElement | null>(null)
 const panel = ref<HTMLElement | null>(null)
 const surface = ref<HTMLElement | null>(null)
@@ -28,6 +32,8 @@ let resizeObserver: ResizeObserver | undefined
 let closeTimer: ReturnType<typeof setTimeout> | undefined
 let frame = 0
 let positionGeneration = 0
+let unregisterEscape: (() => void) | undefined
+let restoringFocus = false
 
 function cancelClose() {
   clearTimeout(closeTimer)
@@ -42,6 +48,7 @@ function contains(target: EventTarget | null) {
   return target instanceof Node && (anchorElement?.contains(target) || panel.value?.contains(target))
 }
 function enter() {
+  if (restoringFocus) return
   cancelClose()
   if (props.trigger === 'hover' && props.open === undefined) setOpen(true)
 }
@@ -52,16 +59,25 @@ function leave(event: MouseEvent | FocusEvent) {
   closeTimer = setTimeout(() => setOpen(false), 120)
 }
 function click(event: MouseEvent) {
-  if (props.trigger === 'click' && props.open === undefined) {
-    event.stopPropagation()
+  if ((props.trigger === 'click' || props.toggleOnClick) && props.open === undefined) {
+    if (props.trigger === 'click') event.stopPropagation()
     setOpen(!visible.value)
   }
 }
 function outside(event: MouseEvent) {
   if (props.trigger === 'click' && !contains(event.target)) setOpen(false)
 }
-function keydown(event: KeyboardEvent) {
-  if (event.key === 'Escape') setOpen(false)
+function restoreAnchorFocus() {
+  if (!panel.value?.contains(document.activeElement) || !anchorElement?.isConnected) return
+  const selector = 'button:not(:disabled), a[href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])'
+  const target = anchorElement.matches(selector) ? anchorElement : anchorElement.querySelector<HTMLElement>(selector)
+  restoringFocus = true
+  target?.focus({ preventScroll: true })
+  restoringFocus = false
+}
+function dismiss() {
+  setOpen(false)
+  restoreAnchorFocus()
 }
 function updatePosition() {
   if (!visible.value || !anchorElement || !surface.value) return
@@ -103,7 +119,8 @@ function stopPositioning() {
   window.visualViewport?.removeEventListener('resize', schedulePosition)
   window.visualViewport?.removeEventListener('scroll', schedulePosition)
   document.removeEventListener('click', outside, true)
-  document.removeEventListener('keydown', keydown)
+  unregisterEscape?.()
+  unregisterEscape = undefined
 }
 async function startPositioning() {
   stopPositioning()
@@ -121,7 +138,12 @@ async function startPositioning() {
   window.visualViewport?.addEventListener('resize', schedulePosition)
   window.visualViewport?.addEventListener('scroll', schedulePosition)
   document.addEventListener('click', outside, true)
-  document.addEventListener('keydown', keydown)
+  unregisterEscape = registerEscapeLayer({
+    element: () => panel.value,
+    zIndex: () => 99999,
+    capture: true,
+    dismiss,
+  })
 }
 function detachAnchor() {
   anchorElement?.removeEventListener('mouseenter', enter)
@@ -145,7 +167,7 @@ watch(() => props.placement, schedulePosition)
 watch(() => props.offset, schedulePosition)
 watch(visible, value => { if (value) void startPositioning(); else { stopPositioning(); cancelClose() } })
 onMounted(attachAnchor)
-onBeforeUnmount(() => { detachAnchor(); stopPositioning(); cancelClose() })
+onBeforeUnmount(() => { restoreAnchorFocus(); detachAnchor(); stopPositioning(); cancelClose() })
 
 const arrowStyle = computed(() => {
   const { placement, arrowX, arrowY } = position.value
@@ -163,6 +185,7 @@ const arrowStyle = computed(() => {
     <Transition enter-active-class="transition-opacity duration-150" enter-from-class="opacity-0" leave-active-class="transition-opacity duration-100" leave-to-class="opacity-0">
     <div
       ref="panel"
+      :id="id ?? generatedId"
       v-show="visible"
       role="tooltip"
       class="floating-tooltip fixed z-[99999]"
@@ -175,7 +198,7 @@ const arrowStyle = computed(() => {
     >
       <div ref="surface" v-bind="attrs" class="floating-tooltip-content" :style="[attrs.style as any, limits]">
         <slot />
-        <button v-if="trigger === 'click' && open === undefined" type="button" class="absolute right-1.5 top-1.5 rounded p-1 text-gray-300 hover:bg-white/10 hover:text-white" aria-label="Close" @click.stop="setOpen(false)">
+        <button v-if="trigger === 'click' && open === undefined" type="button" class="absolute right-1.5 top-1.5 rounded p-1 text-gray-300 hover:bg-white/10 hover:text-white" aria-label="关闭提示" @click.stop="dismiss">
           <svg class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" /></svg>
         </button>
       </div>

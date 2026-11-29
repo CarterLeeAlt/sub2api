@@ -99,7 +99,9 @@ func TestOpenAIWSPassthroughTurnResultCarriesImageUsage(t *testing.T) {
 		require.Equal(t, 5, result.Usage.CacheCreation30mInputTokens)
 		require.Equal(t, 15, result.Usage.CacheCreation12hInputTokens)
 		require.Equal(t, 40, result.Usage.ImageInputTokens, "usage image input wins over the hosted tool breakdown")
-		require.Equal(t, 55, result.Usage.ImageOutputTokens, "tool_usage.image_gen fills the missing image output counter")
+		require.Zero(t, result.Usage.ImageOutputTokens)
+		require.NotNil(t, result.Usage.ImageTool)
+		require.Equal(t, 55, result.Usage.ImageTool.ImageOutputTokens, "tool usage retains its independent attribution")
 	case <-time.After(5 * time.Second):
 		t.Fatal("passthrough turn result was not reported")
 	}

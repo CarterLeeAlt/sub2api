@@ -90,7 +90,7 @@ func TestRecordOpenAIWeeklySeatChange(t *testing.T) {
 	writer := repo.(service.OpenAICodexWhamSnapshotRepository)
 	writeReading := func(observed time.Time, used int) (bool, error) {
 		generation := observed.Format("2006-01-02T15:04:05.000000000Z")
-		return writer.UpdateOpenAICodexWhamSnapshotIfNewer(ctx, account.ID, generation, map[string]any{
+		return writer.UpdateOpenAICodexWhamSnapshotIfNewer(ctx, account.ID, account, generation, map[string]any{
 			"codex_wham_usage_updated_at": generation, "codex_wham_7d_window_present": true, "codex_wham_7d_used_percent": used,
 			"codex_wham_7d_reset_at": end.Format(time.RFC3339), "codex_wham_7d_window_seconds": 604800,
 		})
@@ -118,7 +118,7 @@ func TestWeeklyQuotaBoundaryWithConcurrentRefreshes(t *testing.T) {
 	write := func(observed, start time.Time, plan string, used int) error {
 		repo := NewAccountRepository(client, integrationDB, nil).(service.OpenAICodexWhamSnapshotRepository)
 		generation := observed.Format("2006-01-02T15:04:05.000000000Z")
-		_, err := repo.UpdateOpenAICodexWhamSnapshotIfNewer(ctx, account.ID, generation, map[string]any{
+		_, err := repo.UpdateOpenAICodexWhamSnapshotIfNewer(ctx, account.ID, account, generation, map[string]any{
 			"codex_wham_usage_updated_at": generation, "codex_wham_7d_window_present": true, "codex_wham_5h_window_present": false,
 			"codex_wham_7d_used_percent": used, "codex_wham_7d_reset_at": start.Add(week).Format(time.RFC3339),
 			"codex_wham_7d_reported_reset_at": start.Add(week).Unix(), "codex_wham_7d_window_seconds": int(week.Seconds()),

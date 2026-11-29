@@ -17,6 +17,7 @@ services:
         PNPM_CONFIG_REGISTRY: ${PNPM_CONFIG_REGISTRY:-https://registry.npmmirror.com}
     container_name: sub2api-dev
     restart: unless-stopped
+    stop_grace_period: 45s
     security_opt:
       - no-new-privileges:true
     ports:

@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"math"
 	"strconv"
 	"strings"
@@ -36,10 +37,16 @@ type InflightScopeReservationCache interface {
 	ReleaseInflightScope(ctx context.Context, scope, requestID string) error
 }
 
-// InflightBalanceReservationRenewer 可选：续期仍存活的预留（流式长请求期间防止 TTL 过期）。
+// InflightBalanceReservationRenewer 可选：续期仍存活的预留，覆盖请求、计费排队及执行期间。
 type InflightBalanceReservationRenewer interface {
 	// RenewInflightBalance 若 requestID 仍存在则把其过期时间推迟到 now+ttl；返回是否仍存在。
 	RenewInflightBalance(ctx context.Context, userID int64, requestID string, ttl time.Duration) (bool, error)
+}
+
+// InflightScopeReservationRenewer 可选：按同一生命周期续期订阅 / API Key 预留。
+type InflightScopeReservationRenewer interface {
+	// RenewInflightScope 仅续期尚未过期的 requestID，不重新创建已释放或过期的预留。
+	RenewInflightScope(ctx context.Context, scope, requestID string, ttl time.Duration) (bool, error)
 }
 
 const (
@@ -58,11 +65,11 @@ const (
 //   - 创建时持有 1 个「handler」引用，并启动续期协程（每 ttl/3 续期一次）。
 //   - handler 提交计费任务时通过 Acquire 再取一个引用，由计费任务在余额缓存
 //     实际扣减之后归还（任务被丢弃时由提交方立即归还）。
-//   - handler 返回时调用 HandlerDone：停止续期并归还 handler 引用。
+//   - handler 返回时调用 HandlerDone 归还 handler 引用；所有计费引用归还后停止续期。
+//     持久化任务通过 AcquireDurable 持有引用，进程交接时通过 DetachForRecovery 停止续期。
 //
 // 因此预留会一直保持到「handler 结束 且 所有计费任务已完成扣减」，
-// 从而消除「handler 已返回、异步计费尚未落地」窗口内的透支。handler 结束后
-// 不再续期，所以最长持有时间受 TTL 约束（计费任务卡死时预留自动过期）。
+// 从而消除「handler 已返回、异步计费尚未落地」窗口内的透支。
 // 所有方法对 nil 接收者安全。
 type InflightReservation struct {
 	// cache 为 nil 表示未登记余额维度的预留。
@@ -71,7 +78,7 @@ type InflightReservation struct {
 	requestID string
 	amount    float64
 	ttl       time.Duration
-	// scopes 是同一金额在订阅 / API Key 维度登记的预留（与余额维度共用 requestID），不续期。
+	// scopes 是同一金额在订阅 / API Key 维度登记的预留（与余额维度共用 requestID）。
 	scopeCache InflightScopeReservationCache
 	scopes     []string
 
@@ -110,15 +117,62 @@ func (r *InflightReservation) Acquire() func() {
 	return func() { once.Do(r.decRef) }
 }
 
-// HandlerDone handler 结束：停止续期并归还 handler 引用（幂等）。
+// AcquireDurable keeps a durable settlement's reservation alive until it settles
+// or DetachForRecovery hands it to the next process.
+func (r *InflightReservation) AcquireDurable() func() {
+	return r.Acquire()
+}
+
+// HandlerDone returns the handler reference. Queued and running billing tasks
+// keep renewal alive until their references are returned.
 func (r *InflightReservation) HandlerDone() {
 	if r == nil {
 		return
 	}
 	r.stopOnce.Do(func() {
-		r.stopRenewal()
 		r.decRef()
 	})
+}
+
+// InflightReservationSnapshot lets a restarted settlement release the original
+// Redis reservation without keeping credentials or a process-local handle.
+type InflightReservationSnapshot struct {
+	UserID    int64
+	RequestID string
+	Scopes    []string
+}
+
+func (r *InflightReservation) Snapshot() *InflightReservationSnapshot {
+	if r == nil {
+		return nil
+	}
+	return &InflightReservationSnapshot{UserID: r.userID, RequestID: r.requestID, Scopes: append([]string(nil), r.scopes...)}
+}
+
+// DetachForRecovery stops this process's renewal while leaving the Redis record
+// for the durable settlement (or its TTL). Late local references cannot erase it.
+func (r *InflightReservation) DetachForRecovery() {
+	if r == nil {
+		return
+	}
+	r.stopRenewal()
+	r.releaseOnce.Do(func() { r.refs.Store(0) })
+}
+
+func (s *BillingCacheService) ReleaseRecoveredInflight(ctx context.Context, snapshot *InflightReservationSnapshot) error {
+	if s == nil || snapshot == nil {
+		return nil
+	}
+	var failures []error
+	if cache, ok := s.cache.(InflightBalanceReservationCache); ok {
+		failures = append(failures, cache.ReleaseInflightBalance(ctx, snapshot.UserID, snapshot.RequestID))
+	}
+	if cache, ok := s.cache.(InflightScopeReservationCache); ok {
+		for _, scope := range snapshot.Scopes {
+			failures = append(failures, cache.ReleaseInflightScope(ctx, scope, snapshot.RequestID))
+		}
+	}
+	return errors.Join(failures...)
 }
 
 // Release 立即释放预留（幂等），不论引用计数。
@@ -145,8 +199,17 @@ func (r *InflightReservation) Release() {
 }
 
 func (r *InflightReservation) decRef() {
-	if r.refs.Add(-1) <= 0 {
-		r.Release()
+	for {
+		cur := r.refs.Load()
+		if cur <= 0 {
+			return
+		}
+		if r.refs.CompareAndSwap(cur, cur-1) {
+			if cur == 1 {
+				r.Release()
+			}
+			return
+		}
 	}
 }
 
@@ -158,7 +221,17 @@ func (r *InflightReservation) stopRenewal() {
 	<-r.renewDone
 }
 
-func (r *InflightReservation) startRenewal(renewer InflightBalanceReservationRenewer) {
+// Start only after all scopes have been registered; the renewal goroutine reads
+// the immutable list without racing admission's scope construction.
+func (r *InflightReservation) startRenewal() {
+	if r == nil {
+		return
+	}
+	balanceRenewer, _ := r.cache.(InflightBalanceReservationRenewer)
+	scopeRenewer, _ := r.scopeCache.(InflightScopeReservationRenewer)
+	if balanceRenewer == nil && (scopeRenewer == nil || len(r.scopes) == 0) {
+		return
+	}
 	interval := r.ttl / 3
 	if interval < 10*time.Millisecond {
 		interval = 10 * time.Millisecond
@@ -175,12 +248,24 @@ func (r *InflightReservation) startRenewal(renewer InflightBalanceReservationRen
 				return
 			case <-ticker.C:
 				ctx, cancel := context.WithTimeout(context.Background(), inflightReservationRenewTimeout)
-				alive, err := renewer.RenewInflightBalance(ctx, r.userID, r.requestID, r.ttl)
-				cancel()
-				if err != nil {
-					logger.LegacyPrintf("service.billing_cache", "Warning: inflight reservation renew failed for user %d: %v", r.userID, err)
-					continue
+				alive := false
+				if balanceRenewer != nil {
+					renewed, err := balanceRenewer.RenewInflightBalance(ctx, r.userID, r.requestID, r.ttl)
+					alive = renewed || err != nil
+					if err != nil {
+						logger.LegacyPrintf("service.billing_cache", "Warning: inflight reservation renew failed for user %d: %v", r.userID, err)
+					}
 				}
+				if scopeRenewer != nil {
+					for _, scope := range r.scopes {
+						renewed, err := scopeRenewer.RenewInflightScope(ctx, scope, r.requestID, r.ttl)
+						alive = alive || renewed || err != nil
+						if err != nil {
+							logger.LegacyPrintf("service.billing_cache", "Warning: inflight reservation renew failed for %s: %v", scope, err)
+						}
+					}
+				}
+				cancel()
 				if !alive {
 					return
 				}
@@ -341,8 +426,8 @@ func (s *BillingCacheService) reserveInflight(ctx context.Context, user *User, g
 
 	r := &InflightReservation{cache: rc, userID: user.ID, requestID: requestID, amount: estimate, ttl: ttl}
 	r.refs.Store(1)
-	if renewer, ok := s.cache.(InflightBalanceReservationRenewer); renew && ok && renewer != nil {
-		r.startRenewal(renewer)
+	if renew {
+		r.startRenewal()
 	}
 	return r, nil
 }

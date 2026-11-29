@@ -10,8 +10,7 @@ import (
 )
 
 // WS passthrough must account image tokens the way the HTTP Responses path
-// does: image input from input/prompt_tokens_details, and the hosted
-// tool_usage.image_gen breakdown filling counters the usage object omits.
+// does: base-model counters and hosted tool counters retain separate attribution.
 func TestRelay_ImageUsageMatchesHTTPResponsesAccounting(t *testing.T) {
 	t.Parallel()
 
@@ -32,16 +31,19 @@ func TestRelay_ImageUsageMatchesHTTPResponsesAccounting(t *testing.T) {
 	require.Nil(t, relayExit)
 	require.Len(t, turns, 4)
 
-	require.Equal(t, 80, turns[0].Usage.ImageInputTokens, "tool_usage.image_gen fills a missing image input counter")
-	require.Equal(t, 50, turns[0].Usage.ImageOutputTokens, "tool_usage.image_gen fills a missing image output counter")
+	require.Zero(t, turns[0].Usage.ImageInputTokens)
+	require.Zero(t, turns[0].Usage.ImageOutputTokens)
+	require.Equal(t, 80, turns[0].Usage.ImageTool.ImageInputTokens)
+	require.Equal(t, 50, turns[0].Usage.ImageTool.ImageOutputTokens)
 	require.Equal(t, 20, turns[1].Usage.ImageInputTokens, "response usage takes precedence over the hosted tool breakdown")
 	require.Equal(t, 10, turns[1].Usage.ImageOutputTokens, "response usage takes precedence over the hosted tool breakdown")
 	require.Equal(t, 7, turns[2].Usage.ImageInputTokens)
 	require.Zero(t, turns[3].Usage.ImageInputTokens, "a text turn must not reuse earlier image usage")
 	require.Zero(t, turns[3].Usage.ImageOutputTokens, "a text turn must not reuse earlier image usage")
 
-	require.Equal(t, 107, result.Usage.ImageInputTokens)
-	require.Equal(t, 60, result.Usage.ImageOutputTokens)
+	require.Nil(t, turns[3].Usage.ImageTool)
+	require.Equal(t, 27, result.Usage.ImageInputTokens)
+	require.Equal(t, 10, result.Usage.ImageOutputTokens)
 	require.Equal(t, 145, result.Usage.InputTokens)
 	require.Equal(t, 81, result.Usage.OutputTokens)
 }

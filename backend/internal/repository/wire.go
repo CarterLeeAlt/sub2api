@@ -128,6 +128,8 @@ var ProviderSet = wire.NewSet(
 	NewUpdateCache,
 	NewAccessTokenCache,
 	NewImageTaskStore,
+	NewImageTaskCompletionRepository,
+	NewDurableImageUsageRepository,
 	NewLeaderLockCache,
 	ProvideSchedulerCache,
 	NewSchedulerOutboxRepository,

@@ -43,12 +43,14 @@ type OpenAIQuotaSnapshotRefreshRepository interface {
 	UpdateOpenAICodexWhamSnapshotIfNewer(
 		ctx context.Context,
 		accountID int64,
+		expectedIdentity *Account,
 		expectedWhamUpdatedAt string,
 		updates map[string]any,
 	) (bool, error)
 	UpdateOpenAIResetCreditSnapshotIfNewer(
 		ctx context.Context,
 		accountID int64,
+		expectedIdentity *Account,
 		expectedFetchedAt string,
 		snapshot *OpenAIResetCreditSnapshot,
 	) (bool, error)
@@ -100,6 +102,8 @@ type OpenAIQuotaSnapshotRefreshService struct {
 	retryWait      func(ctx context.Context, delay time.Duration) error
 	nextRefresh    map[int64]time.Time // protected by cycleMu
 	failures       map[int64]int
+	cycleUsage     map[string]*OpenAIQuotaUsage
+	cycleErrors    map[string]error
 }
 
 func NewOpenAIQuotaSnapshotRefreshService(
@@ -234,6 +238,9 @@ func (s *OpenAIQuotaSnapshotRefreshService) RunOnce(ctx context.Context) error {
 		return nil
 	}
 	defer release()
+	s.cycleUsage = make(map[string]*OpenAIQuotaUsage)
+	s.cycleErrors = make(map[string]error)
+	defer func() { s.cycleUsage = nil; s.cycleErrors = nil }()
 	seen := make(map[int64]bool)
 
 	for page := 1; ; page++ {
@@ -265,19 +272,42 @@ func (s *OpenAIQuotaSnapshotRefreshService) RunOnce(ctx context.Context) error {
 				continue
 			}
 			seen[account.ID] = true
-			if s.now().Before(s.nextRefresh[account.ID]) {
+			active := false
+			if activity, ok := s.repo.(interface {
+				HasRecentOpenAIConsumption(context.Context, string, time.Time) (bool, error)
+			}); ok {
+				var activityErr error
+				active, activityErr = activity.HasRecentOpenAIConsumption(ctx, OpenAIConsumptionIdentity(&account), s.now().Add(-5*time.Minute))
+				if activityErr != nil {
+					return fmt.Errorf("read OpenAI sampling activity: %w", activityErr)
+				}
+			}
+			// Newly active members do not wait for an already scheduled idle sweep.
+			if s.now().Before(s.nextRefresh[account.ID]) && (!active || s.failures[account.ID] > 0 || s.nextRefresh[account.ID].Sub(s.now()) <= time.Minute) {
 				continue
 			}
 			// Persisted success also bounds request frequency after restarts or
 			// leadership changes between service instances.
-			if snapshot, ok := account.Extra[openaiQuotaResetCreditsKey].(map[string]any); ok {
-				if fetched, err := time.Parse(time.RFC3339Nano, fmt.Sprint(snapshot["fetched_at"])); err == nil && s.now().Sub(fetched) < 10*time.Minute && s.failures[account.ID] == 0 {
-					continue
+			minimum := 10 * time.Minute
+			if active {
+				minimum = time.Minute
+			}
+			if fetched, err := time.Parse(time.RFC3339Nano, codexWhamSnapshotGeneration(account.Extra)); err == nil && s.now().Sub(fetched) < minimum && s.failures[account.ID] == 0 {
+				continue
+			}
+			if !active {
+				if snapshot, ok := account.Extra[openaiQuotaResetCreditsKey].(map[string]any); ok {
+					if fetched, err := time.Parse(time.RFC3339Nano, fmt.Sprint(snapshot["fetched_at"])); err == nil && s.now().Sub(fetched) < minimum && s.failures[account.ID] == 0 {
+						continue
+					}
 				}
 			}
 			// Serial on purpose: one upstream query at a time keeps the request
 			// footprint minimal and avoids concurrent-quota-check failures.
 			if err := s.refreshAccountWithRetry(ctx, &account); err != nil {
+				if member := OpenAIConsumptionIdentity(&account); member != "" {
+					s.cycleErrors[member] = err
+				}
 				slog.Warn("openai_quota_snapshot_refresh_account_failed", "account_id", account.ID, "error", err)
 				s.failures[account.ID] = min(s.failures[account.ID]+1, 4)
 				delay := min(time.Duration(1<<(s.failures[account.ID]-1))*time.Minute, 5*time.Minute)
@@ -288,7 +318,11 @@ func (s *OpenAIQuotaSnapshotRefreshService) RunOnce(ctx context.Context) error {
 				s.nextRefresh[account.ID] = s.now().Add(delay)
 			} else {
 				delete(s.failures, account.ID)
-				s.nextRefresh[account.ID] = s.now().Add(s.nextDelay())
+				delay := s.nextDelay()
+				if active {
+					delay = time.Minute
+				}
+				s.nextRefresh[account.ID] = s.now().Add(delay)
 			}
 			if !s.renewLeaderLock(ctx) {
 				return fmt.Errorf("OpenAI quota snapshot refresh leader lock lost after account %d", account.ID)
@@ -352,6 +386,9 @@ func waitOutOpenAIQuotaSnapshotRetryDelay(ctx context.Context, delay time.Durati
 // timeout. The wait intentionally sits outside the timeout budget: the timeout
 // only bounds an upstream query, not the cooldown.
 func (s *OpenAIQuotaSnapshotRefreshService) refreshAccountWithRetry(ctx context.Context, account *Account) error {
+	if member := OpenAIConsumptionIdentity(account); member != "" && s.cycleErrors[member] != nil && s.cycleUsage[member] == nil {
+		return s.cycleErrors[member]
+	}
 	firstCtx, cancelFirst := context.WithTimeout(ctx, s.accountTimeout)
 	firstErr := s.refreshAccount(firstCtx, account)
 	cancelFirst()
@@ -378,9 +415,31 @@ func (s *OpenAIQuotaSnapshotRefreshService) refreshAccountWithRetry(ctx context.
 }
 
 func (s *OpenAIQuotaSnapshotRefreshService) refreshAccount(ctx context.Context, account *Account) error {
-	usage, err := s.quotaService.QueryUsage(ctx, account.ID)
-	if err != nil {
-		return err
+	member := OpenAIConsumptionIdentity(account)
+	usage := s.cycleUsage[member]
+	if member == "" {
+		usage = nil
+	}
+	if usage != nil {
+		current, err := s.repo.GetByID(ctx, account.ID)
+		if err != nil {
+			return err
+		}
+		if current == nil || OpenAIConsumptionIdentity(current) != member {
+			return fmt.Errorf("OpenAI member changed during grouped quota refresh")
+		}
+		copy := *usage
+		copy.queryIdentity = current
+		usage = &copy
+	} else {
+		var err error
+		usage, err = s.quotaService.QueryUsage(ctx, account.ID)
+		if err != nil {
+			return err
+		}
+		if usage != nil && member != "" && s.cycleUsage != nil && OpenAIConsumptionIdentity(usage.queryIdentity) == member {
+			s.cycleUsage[member] = usage
+		}
 	}
 	if usage == nil {
 		return fmt.Errorf("upstream returned an empty quota snapshot")
@@ -392,11 +451,11 @@ func (s *OpenAIQuotaSnapshotRefreshService) refreshAccount(ctx context.Context, 
 
 	whamUpdates := buildCodexWhamWindowExtraUpdates(usage, usage.windowsObservedAt, false)
 	var firstErr error
-	whamPersisted, err := s.persistWhamSnapshot(ctx, account.ID, whamUpdates)
+	whamPersisted, err := s.persistWhamSnapshot(ctx, account.ID, usage.queryIdentity, whamUpdates)
 	if err != nil {
 		firstErr = err
 	}
-	if err := s.persistResetCreditSnapshot(ctx, account.ID, usage.RateLimitResetCredits, creditObservedAt); err != nil && firstErr == nil {
+	if err := s.persistResetCreditSnapshot(ctx, account.ID, usage.queryIdentity, usage.RateLimitResetCredits, creditObservedAt); err != nil && firstErr == nil {
 		firstErr = err
 	}
 
@@ -420,10 +479,10 @@ func (s *OpenAIQuotaSnapshotRefreshService) refreshAccount(ctx context.Context, 
 		if shadow == nil || !shadow.IsShadow() {
 			continue
 		}
-		if _, err := s.persistWhamSnapshot(ctx, shadow.ID, buildCodexSparkWindowExtraUpdates(usage, usage.windowsObservedAt)); err != nil && firstErr == nil {
+		if _, err := s.persistWhamSnapshot(ctx, shadow.ID, usage.queryIdentity, buildCodexWhamWindowExtraUpdates(usage, usage.windowsObservedAt, true)); err != nil && firstErr == nil {
 			firstErr = err
 		}
-		if err := s.persistResetCreditSnapshot(ctx, shadow.ID, usage.RateLimitResetCredits, creditObservedAt); err != nil && firstErr == nil {
+		if err := s.persistResetCreditSnapshot(ctx, shadow.ID, usage.queryIdentity, usage.RateLimitResetCredits, creditObservedAt); err != nil && firstErr == nil {
 			firstErr = err
 		}
 	}
@@ -468,17 +527,18 @@ func (s *OpenAIQuotaSnapshotRefreshService) reconcileQuotaRecoveryAfterPersist(c
 	}
 }
 
-func (s *OpenAIQuotaSnapshotRefreshService) persistWhamSnapshot(ctx context.Context, accountID int64, updates map[string]any) (bool, error) {
+func (s *OpenAIQuotaSnapshotRefreshService) persistWhamSnapshot(ctx context.Context, accountID int64, identity *Account, updates map[string]any) (bool, error) {
 	generation := codexWhamSnapshotGeneration(updates)
 	if generation == "" {
 		return false, nil
 	}
-	return s.repo.UpdateOpenAICodexWhamSnapshotIfNewer(ctx, accountID, generation, updates)
+	return s.repo.UpdateOpenAICodexWhamSnapshotIfNewer(ctx, accountID, identity, generation, updates)
 }
 
 func (s *OpenAIQuotaSnapshotRefreshService) persistResetCreditSnapshot(
 	ctx context.Context,
 	accountID int64,
+	identity *Account,
 	credits *OpenAIRateLimitResetCredits,
 	observedAt time.Time,
 ) error {
@@ -491,7 +551,7 @@ func (s *OpenAIQuotaSnapshotRefreshService) persistResetCreditSnapshot(
 		Credits:        append([]OpenAIRateLimitResetCreditDetail(nil), credits.Credits...),
 		FetchedAt:      fetchedAt,
 	}
-	_, err := s.repo.UpdateOpenAIResetCreditSnapshotIfNewer(ctx, accountID, fetchedAt, snapshot)
+	_, err := s.repo.UpdateOpenAIResetCreditSnapshotIfNewer(ctx, accountID, identity, fetchedAt, snapshot)
 	return err
 }
 

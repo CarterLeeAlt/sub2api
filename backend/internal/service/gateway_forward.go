@@ -973,6 +973,20 @@ func (s *GatewayService) ResolveChannelMappingAndRestrict(ctx context.Context, g
 	return s.channelService.ResolveChannelMappingAndRestrict(ctx, groupID, model)
 }
 
+type channelMappingSchedulingKey struct{}
+
+type channelMappingSchedulingContext struct {
+	groupID        int64
+	requestedModel string
+	mapping        ChannelMappingResult
+}
+
+// WithChannelMappingForScheduling preserves the request model after a handler
+// rewrites it, so restriction checks use the same billing basis as forwarding.
+func WithChannelMappingForScheduling(ctx context.Context, groupID int64, requestedModel string, mapping ChannelMappingResult) context.Context {
+	return context.WithValue(ctx, channelMappingSchedulingKey{}, channelMappingSchedulingContext{groupID, requestedModel, mapping})
+}
+
 // checkChannelPricingRestriction 根据渠道计费基准检查模型是否受定价列表限制。
 // 供调度阶段预检查（requested / channel_mapped）。
 // upstream 需逐账号检查，此处返回 false。
@@ -980,7 +994,12 @@ func (s *GatewayService) checkChannelPricingRestriction(ctx context.Context, gro
 	if groupID == nil || s.channelService == nil || requestedModel == "" {
 		return false
 	}
-	mapping := s.channelService.ResolveChannelMapping(ctx, *groupID, requestedModel)
+	var mapping ChannelMappingResult
+	if resolved, ok := ctx.Value(channelMappingSchedulingKey{}).(channelMappingSchedulingContext); ok && resolved.groupID == *groupID {
+		requestedModel, mapping = resolved.requestedModel, resolved.mapping
+	} else {
+		mapping = s.channelService.ResolveChannelMapping(ctx, *groupID, requestedModel)
+	}
 	billingModel := billingModelForRestriction(mapping.BillingModelSource, requestedModel, mapping.MappedModel)
 	if billingModel == "" {
 		return false
@@ -1023,6 +1042,11 @@ func (s *GatewayService) isUpstreamModelRestrictedByChannel(ctx context.Context,
 // resolveAccountUpstreamModel 确定账号将请求模型映射为什么上游模型。
 func resolveAccountUpstreamModel(account *Account, requestedModel string) string {
 	if account.Platform == PlatformAntigravity {
+		if account.Type != AccountTypeAPIKey {
+			if variant, ok := resolveGeminiThinkingVariantForLevel(account, requestedModel, ""); ok {
+				return variant
+			}
+		}
 		return mapAntigravityModel(account, requestedModel)
 	}
 	return account.GetMappedModel(requestedModel)

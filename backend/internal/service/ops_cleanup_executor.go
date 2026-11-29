@@ -11,6 +11,7 @@ import (
 const (
 	opsCleanupDefaultSchedule  = "0 2 * * *"
 	opsCleanupBatchSize        = 5000
+	opsCleanupBatchTimeout     = 5 * time.Second
 	opsCleanupCronStopTimeout  = 3 * time.Second
 	opsCleanupRunTimeout       = 30 * time.Minute
 	opsCleanupHeartbeatTimeout = 2 * time.Second
@@ -109,14 +110,22 @@ WITH batch AS (
 DELETE FROM %s
 WHERE id IN (SELECT id FROM batch)
 `, table, where, table)
+	total, err := deleteOpsRowsInBatches(ctx, db, q, cutoff, batchSize)
+	if isMissingRelationError(err) {
+		return total, nil
+	}
+	return total, err
+}
 
+// Each statement commits independently. A blocked batch is cancelled; the next
+// scheduled run selects the remaining rows using the same retention predicate.
+func deleteOpsRowsInBatches(ctx context.Context, db *sql.DB, query string, cutoff time.Time, batchSize int) (int64, error) {
 	var total int64
 	for {
-		res, err := db.ExecContext(ctx, q, cutoff, batchSize)
+		batchCtx, cancel := context.WithTimeout(ctx, opsCleanupBatchTimeout)
+		res, err := db.ExecContext(batchCtx, query, cutoff, batchSize)
+		cancel()
 		if err != nil {
-			if isMissingRelationError(err) {
-				return total, nil
-			}
 			return total, err
 		}
 		affected, err := res.RowsAffected()
@@ -129,6 +138,31 @@ WHERE id IN (SELECT id FROM batch)
 		}
 	}
 	return total, nil
+}
+
+func deleteOldDeliveryRows(ctx context.Context, db *sql.DB, cutoff time.Time) error {
+	// Removing coverage first keeps interrupted cleanup from presenting removed
+	// measurements as observed idle time. All predicates retain their strict cutoff.
+	for _, phase := range []struct{ name, query string }{
+		{"coverage", `WITH batch AS (
+			SELECT bucket FROM ops_delivery_coverage WHERE bucket < $1 ORDER BY bucket LIMIT $2
+		) DELETE FROM ops_delivery_coverage c USING batch b WHERE c.bucket=b.bucket`},
+		{"buckets", `WITH batch AS (
+			SELECT id,bucket FROM ops_delivery_buckets WHERE bucket < $1 ORDER BY bucket,id LIMIT $2
+		) DELETE FROM ops_delivery_buckets d USING batch b WHERE d.id=b.id AND d.bucket=b.bucket`},
+		{"requests", `WITH batch AS (
+			SELECT id FROM ops_delivery_requests
+			WHERE ended_at < $1 OR (ended_at IS NULL AND started_at < $1 - interval '1 day')
+			-- Recheck retention after waiting for a concurrent completion, then
+			-- hold those selected rows until this batch commits.
+			ORDER BY id LIMIT $2 FOR UPDATE
+		) DELETE FROM ops_delivery_requests r USING batch b WHERE r.id=b.id`},
+	} {
+		if _, err := deleteOpsRowsInBatches(ctx, db, phase.query, cutoff, opsCleanupBatchSize); err != nil {
+			return fmt.Errorf("clean ops delivery %s: %w", phase.name, err)
+		}
+	}
+	return nil
 }
 
 // truncateOpsTable 用 TRUNCATE TABLE 清空指定表，先 SELECT COUNT(*) 取得清空前行数用于 heartbeat。

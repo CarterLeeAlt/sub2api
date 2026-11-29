@@ -1227,50 +1227,6 @@ func (s *OpenAIGatewayService) tryWriteOpenAIImagesStreamLimitError(c *gin.Conte
 
 func (s *OpenAIGatewayService) parseOpenAIImagesSSEUsageBytes(data []byte, usage *OpenAIUsage) {
 	s.parseSSEUsageBytes(data, usage)
-	if usage == nil || !gjson.ValidBytes(data) || gjson.GetBytes(data, "type").String() != "response.completed" {
-		return
-	}
-	if toolUsage, ok := openAIImagesToolUsageFromGJSON(gjson.GetBytes(data, "response.tool_usage.image_gen")); ok {
-		// tool_usage.image_gen only carries the four authoritative token
-		// counters; it has no cache detail fields, so adopting it wholesale
-		// would wipe the cache read/creation details parsed off earlier SSE
-		// frames. Adopt toolUsage wholesale first, then merge back the detail
-		// fields it does not express, mirroring how the direct path
-		// (codexDirectImagesUsage) rebuilds cache details and the semantics of
-		// mergeOpenAIUsageNonZero.
-		cacheRead := usage.CacheReadInputTokens
-		imageCacheRead := usage.ImageCacheReadTokens
-		cacheCreation := usage.CacheCreationInputTokens
-		*usage = toolUsage
-		if cacheRead > 0 && usage.CacheReadInputTokens == 0 {
-			usage.CacheReadInputTokens = cacheRead
-		}
-		if imageCacheRead > 0 && usage.ImageCacheReadTokens == 0 {
-			usage.ImageCacheReadTokens = imageCacheRead
-		}
-		if cacheCreation > 0 && usage.CacheCreationInputTokens == 0 {
-			usage.CacheCreationInputTokens = cacheCreation
-		}
-	}
-}
-
-func openAIImagesToolUsageFromGJSON(value gjson.Result) (OpenAIUsage, bool) {
-	if !value.Exists() || !value.IsObject() {
-		return OpenAIUsage{}, false
-	}
-	inputTokens, inputOK := boundedJSONNonNegativeInt(value.Get("input_tokens"))
-	outputTokens, outputOK := boundedJSONNonNegativeInt(value.Get("output_tokens"))
-	imageOutputTokens, imageOutputOK := boundedJSONNonNegativeInt(value.Get("output_tokens_details.image_tokens"))
-	if !inputOK || !outputOK || !imageOutputOK {
-		return OpenAIUsage{}, false
-	}
-	imageInputTokens, _ := boundedJSONNonNegativeInt(value.Get("input_tokens_details.image_tokens"))
-	return OpenAIUsage{
-		InputTokens:       inputTokens,
-		ImageInputTokens:  min(imageInputTokens, inputTokens),
-		OutputTokens:      outputTokens,
-		ImageOutputTokens: imageOutputTokens,
-	}, true
 }
 
 // boundedJSONNonNegativeInt parses integral JSON exponent notation without
@@ -1413,7 +1369,23 @@ func (s *OpenAIGatewayService) handleOpenAIImagesOAuthNonStreamingResponse(
 ) (OpenAIUsage, int, []string, error) {
 	capture := claimImageDelivery(resp.Body)
 	defer capture.Finish()
-	body, err := ReadUpstreamResponseBody(resp.Body, s.cfg, c, openAITooLargeError)
+	readClock := &openAIUsageTimestampReader{Reader: resp.Body, capture: capture}
+	// This endpoint buffers SSE into a JSON response. Observe complete events
+	// while reading so trailing keepalives or EOF cannot move the terminal time.
+	var pendingLine []byte
+	var completionData openAISSEDataAccumulator
+	readClock.onRead = func(chunk []byte, at time.Time) {
+		pendingLine = append(pendingLine, chunk...)
+		for {
+			end := bytes.IndexByte(pendingLine, '\n')
+			if end < 0 {
+				break
+			}
+			completionData.AddLine(string(pendingLine[:end+1]), func(data []byte) { markOpenAIImagesUsageTerminal(c, at, data) })
+			pendingLine = pendingLine[end+1:]
+		}
+	}
+	body, err := ReadUpstreamResponseBody(readClock, s.cfg, c, openAITooLargeError)
 	if err != nil {
 		observeImageReadError(capture, err)
 		if shouldClassifyOpenAIUpstreamStreamReadError(err, c.Request.Context()) {
@@ -1423,8 +1395,12 @@ func (s *OpenAIGatewayService) handleOpenAIImagesOAuthNonStreamingResponse(
 	}
 
 	var usage OpenAIUsage
+	receivedAt := readClock.receivedAt
+	completionData.AddLine(string(pendingLine), func(data []byte) { markOpenAIImagesUsageTerminal(c, receivedAt, data) })
+	completionData.Flush(func(data []byte) { markOpenAIImagesUsageTerminal(c, receivedAt, data) })
 	forEachOpenAISSEDataPayload(string(body), func(data []byte) {
-		observeDeliveryPayload(capture, capture.ReceivedAt(), data, "", "text/event-stream")
+		markOpenAIImagesUsageTerminal(c, receivedAt, data)
+		observeDeliveryPayload(capture, receivedAt, data, "", "text/event-stream")
 		s.parseOpenAIImagesSSEUsageBytes(data, &usage)
 	})
 	results, createdAt, usageRaw, firstMeta, foundFinal, err := collectOpenAIImagesFromResponsesBody(body)
@@ -1489,6 +1465,7 @@ func (s *OpenAIGatewayService) handleOpenAIImagesOAuthStreamingResponse(
 ) (OpenAIUsage, int, []string, *int, error) {
 	capture := claimImageDelivery(resp.Body)
 	defer capture.Finish()
+	readClock := &openAIUsageTimestampReader{Reader: resp.Body, capture: capture}
 	var receivedAt time.Time
 	responseheaders.WriteFilteredHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
 	c.Header("Content-Type", "text/event-stream")
@@ -1554,6 +1531,7 @@ func (s *OpenAIGatewayService) handleOpenAIImagesOAuthStreamingResponse(
 		if processDataDone || processDataErr != nil {
 			return
 		}
+		markOpenAIImagesUsageTerminal(c, receivedAt, dataBytes)
 		observeDeliveryPayload(capture, receivedAt, dataBytes, "", "text/event-stream")
 		if firstTokenMs == nil {
 			ms := int(time.Since(startTime).Milliseconds())
@@ -1680,10 +1658,10 @@ func (s *OpenAIGatewayService) handleOpenAIImagesOAuthStreamingResponse(
 	}
 
 	processLine := func(line []byte, at time.Time) (bool, error) {
-		receivedAt = at
 		if len(line) == 0 {
 			return false, nil
 		}
+		receivedAt = at
 		sseData.AddLine(string(line), processData)
 		if processDataErr != nil {
 			return true, processDataErr
@@ -1724,7 +1702,7 @@ func (s *OpenAIGatewayService) handleOpenAIImagesOAuthStreamingResponse(
 	streamInterval := s.openAIImageStreamDataInterval()
 	keepaliveInterval := s.openAIImageStreamKeepaliveInterval()
 	if streamInterval <= 0 && keepaliveInterval <= 0 {
-		reader := newBoundedSSELineReader(resp.Body, s.cfg)
+		reader := newBoundedSSELineReader(readClock, s.cfg)
 		for {
 			line, err := reader.ReadLine()
 			if errors.Is(err, errSSETransportLimit) {
@@ -1733,7 +1711,7 @@ func (s *OpenAIGatewayService) handleOpenAIImagesOAuthStreamingResponse(
 				_ = resp.Body.Close()
 				return usage, imageCount, imageOutputSizes, firstTokenMs, err
 			}
-			done, processErr := processLine(line, capture.ReceivedAt())
+			done, processErr := processLine(line, readClock.receivedAt)
 			if processErr != nil {
 				return usage, imageCount, imageOutputSizes, firstTokenMs, processErr
 			}
@@ -1790,13 +1768,13 @@ func (s *OpenAIGatewayService) handleOpenAIImagesOAuthStreamingResponse(
 	atomic.StoreInt64(&lastReadAt, time.Now().UnixNano())
 	go func() {
 		defer close(events)
-		reader := newBoundedSSELineReader(resp.Body, s.cfg)
+		reader := newBoundedSSELineReader(readClock, s.cfg)
 		for {
 			line, err := reader.ReadLine()
 			if len(line) > 0 {
 				atomic.StoreInt64(&lastReadAt, time.Now().UnixNano())
 			}
-			if len(line) > 0 && !sendEvent(readEvent{line: line, receivedAt: capture.ReceivedAt()}) {
+			if len(line) > 0 && !sendEvent(readEvent{line: line, receivedAt: readClock.receivedAt}) {
 				return
 			}
 			if err == io.EOF {
@@ -2135,7 +2113,12 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesOAuth(
 			err,
 		)
 	}
+	usageModel, toolModel := upstreamModel, ""
+	if !direct {
+		usageModel, toolModel = openAIImagesResponsesMainModel, upstreamModel
+	}
 	return &OpenAIForwardResult{
+		UsageModel: usageModel, ImageToolModel: toolModel,
 		RequestID:                     resp.Header.Get("x-request-id"),
 		UpstreamHeaders:               resp.Header,
 		Usage:                         usage,

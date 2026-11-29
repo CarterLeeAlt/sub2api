@@ -99,6 +99,26 @@ const cnUsageCellStubs = {
 }
 
 describe('AccountUsageCell', () => {
+  it.each(['complete', 'incomplete', 'empty', 'unavailable'] as const)('shows retained official consumption with %s coverage', async (state) => {
+    const account = makeAccount({ id: 98900 + ['complete', 'incomplete', 'empty', 'unavailable'].indexOf(state), platform: 'openai', type: 'oauth', extra: {} })
+    getUsage.mockResolvedValue({
+      five_hour: null, seven_day: null,
+      openai_consumption: { cost_usd: 0.12345, requests: state === 'empty' ? 0 : 10, incomplete_requests: state === 'incomplete' ? 2 : 0,
+        first_completed_at: '2026-11-30T01:00:00Z', last_completed_at: '2026-11-30T02:00:00Z', error: state === 'unavailable' ? 'consumption_unavailable' : undefined }
+    })
+    const wrapper = mount(AccountUsageCell, { props: { account } })
+    await flushPromises()
+    if (state === 'empty' || state === 'unavailable') {
+      expect(wrapper.text()).toContain(`admin.accounts.usageWindow.officialConsumption${state === 'empty' ? 'Empty' : 'Unavailable'}`)
+      expect(wrapper.text()).not.toContain('$0.1235')
+    } else {
+      expect(wrapper.text()).toContain('$0.1235')
+      expect(wrapper.text()).toContain('admin.accounts.usageWindow.officialConsumptionSince')
+      expect(wrapper.text().includes('admin.accounts.usageWindow.officialConsumptionIncomplete')).toBe(state === 'incomplete')
+    }
+    wrapper.unmount()
+  })
+
   it.each([
     ['anthropic', 'oauth'], ['anthropic', 'setup-token']
   ] as const)('refreshes %s %s snapshots without forcing upstream reads and reuses the new cache', async (platform, type) => {
@@ -872,19 +892,21 @@ describe('AccountUsageCell', () => {
     wrapper.unmount()
   })
 
-  it('仅为 OpenAI OAuth 7d 窗口计算预计总费用', async () => {
+  it('OpenAI 5h 和 7d 分别展示后端配对估算，销售费用不参与换算', async () => {
     getUsage.mockResolvedValue({
       five_hour: {
         utilization: 25,
         resets_at: null,
         remaining_seconds: 0,
-        window_stats: { requests: 1, tokens: 100, cost: 2 }
+        window_stats: { requests: 1, tokens: 100, cost: 2 },
+        official_quota: { total_usd: 17, status: 'ready' }
       },
       seven_day: {
         utilization: 40,
         resets_at: null,
         remaining_seconds: 0,
-        window_stats: { requests: 2, tokens: 200, cost: 12 }
+        window_stats: { requests: 2, tokens: 200, cost: 12 },
+        official_quota: { total_usd: 50, status: 'ready' }
       }
     })
 
@@ -895,8 +917,8 @@ describe('AccountUsageCell', () => {
       global: {
         stubs: {
           UsageProgressBar: {
-            props: ['label', 'estimatedTotalCost'],
-            template: '<div class="usage-bar">{{ label }}|{{ estimatedTotalCost ?? "none" }}</div>'
+            props: ['label', 'estimatedTotalCost', 'officialQuota'],
+            template: '<div class="usage-bar">{{ label }}|{{ officialQuota?.total_usd ?? "none" }}|{{ estimatedTotalCost ?? "none" }}</div>'
           },
           AccountQuotaInfo: true
         }
@@ -905,8 +927,8 @@ describe('AccountUsageCell', () => {
 
     await flushPromises()
 
-    expect(wrapper.text()).toContain('5h|none')
-    expect(wrapper.text()).toContain('7d|30')
+    expect(wrapper.text()).toContain('5h|17|none')
+    expect(wrapper.text()).toContain('7d|50|none')
   })
 
   it.each([

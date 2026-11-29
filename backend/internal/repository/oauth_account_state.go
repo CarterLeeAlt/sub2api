@@ -2,12 +2,32 @@ package repository
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"reflect"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
+
+// lockOpenAIQuotaCredentialOwner keeps a Spark parent's identity stable through
+// its child's quota write. The child UPDATE must also compare parent_account_id.
+func lockOpenAIQuotaCredentialOwner(ctx context.Context, client sqlQueryer, id int64, expected *service.Account, identity, nulls string) (bool, error) {
+	if id == expected.ID {
+		return true, nil
+	}
+	var ownerID int64
+	err := scanSingleRow(ctx, client, `SELECT id FROM accounts
+		WHERE id=$1 AND deleted_at IS NULL AND platform='openai' AND type='oauth'
+		AND parent_account_id IS NULL AND proxy_id IS NOT DISTINCT FROM $4
+		AND ($3::jsonb || COALESCE(credentials, '{}'::jsonb)) @> $2::jsonb FOR SHARE`,
+		[]any{expected.ID, identity, nulls, expected.ProxyID}, &ownerID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, err
+}
 
 // Pad absent identity fields with JSON null before comparing the current row.
 // Keep the predicate on the UPDATE tuple itself: a correlated subquery can

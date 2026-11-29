@@ -9,6 +9,14 @@ import (
 const DefaultUpstreamDrainTimeout = 180 * time.Second
 
 type upstreamDrainKey struct{}
+type upstreamCancellationKey struct{}
+
+// WithUpstreamCancellation marks a managed background job whose cancellation is
+// an execution/shutdown deadline, rather than a downstream client disconnect.
+func WithUpstreamCancellation(ctx context.Context) context.Context {
+	return context.WithValue(ctx, upstreamCancellationKey{}, true)
+}
+
 type upstreamDrainPolicy struct {
 	client  context.Context
 	timeout time.Duration
@@ -21,6 +29,9 @@ type upstreamDrainPolicy struct {
 func DetachUpstreamContext(ctx context.Context, timeout ...time.Duration) context.Context {
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	if managed, _ := ctx.Value(upstreamCancellationKey{}).(bool); managed {
+		return ctx
 	}
 	policy := upstreamDrainPolicy{client: ctx}
 	if previous, ok := ctx.Value(upstreamDrainKey{}).(upstreamDrainPolicy); ok {

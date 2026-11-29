@@ -290,6 +290,14 @@ Your entire deployment (configuration + data) is migrated!
 
 ---
 
+## Platform Upgrade Prerequisites
+
+Migration 261 requires unsupported live account and group configurations to be removed or migrated first. Live means `deleted_at IS NULL`, including temporarily disabled configurations that can be enabled again. Enabled composite routes are checked when both the route and its group are not soft-deleted. A rejected upgrade reports the object IDs and preserves the database. Soft-deleted account/group records, disabled routes, historical bills and audit records are retained.
+
+Settle frozen balances and export/clear retired batch-image and Gemini cache storage before upgrading. Coordinate the schema upgrade with stopping the old application, which still depends on the retired tables and columns.
+
+Antigravity native Gemini relay streams retain observed token usage and delivered images for settlement when the upstream connection fails. Such requests remain failures and are not retried after output; image counts require actual output and are never inferred from a model name. Native candidate `finishReason` and relay `[DONE]` markers are recognized as protocol completion.
+
 ## Binary Installation
 
 For production servers using systemd.

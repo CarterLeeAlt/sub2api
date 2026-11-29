@@ -1,18 +1,169 @@
-import { beforeEach, expect, it, vi } from 'vitest'
-import { flushPromises, shallowMount } from '@vue/test-utils'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { enableAutoUnmount, flushPromises, shallowMount } from '@vue/test-utils'
 import Dashboard from '../DashboardView.vue'
 
 const api = vi.hoisted(() => ({ getDashboardStats: vi.fn(), getDashboardTrend: vi.fn(), getDashboardModels: vi.fn(), getByDateRange: vi.fn() }))
+const quotas = vi.hoisted(() => vi.fn())
 vi.mock('@/api/usage', () => ({ usageAPI: api }))
-vi.mock('@/api/user', () => ({ getMyPlatformQuotas: async () => ({ platform_quotas: [] }) }))
+vi.mock('@/api/user', () => ({ getMyPlatformQuotas: quotas }))
 vi.mock('@/stores/auth', () => ({ useAuthStore: () => ({ refreshUser: async () => {}, user: { balance: 10 }, isSimpleMode: false }) }))
 vi.mock('vue-i18n', async (original) => ({ ...await original<typeof import('vue-i18n')>(), useI18n: () => ({ t: (key: string) => key }) }))
 const mountPage = () => shallowMount(Dashboard, { global: { stubs: { AppLayout: { template: '<main><slot/></main>' } } } })
+enableAutoUnmount(afterEach)
+afterEach(() => vi.restoreAllMocks())
 beforeEach(() => {
+  vi.resetAllMocks()
+  vi.spyOn(console, 'error').mockImplementation(() => {})
+  vi.spyOn(console, 'warn').mockImplementation(() => {})
   api.getDashboardStats.mockResolvedValue({})
   api.getDashboardTrend.mockResolvedValue({ trend: [] })
   api.getDashboardModels.mockResolvedValue({ models: [] })
   api.getByDateRange.mockResolvedValue({ items: [] })
+  quotas.mockResolvedValue({ platform_quotas: [] })
+})
+
+function deferred() {
+  let resolve!: (value: unknown) => void
+  let reject!: (error: Error) => void
+  const promise = new Promise((yes, no) => { resolve = yes; reject = no })
+  return { promise, resolve, reject }
+}
+
+it('keeps stats, quota and both chart panels during refresh and after partial failure', async () => {
+  api.getDashboardStats.mockResolvedValue({ total_requests: 12 })
+  api.getDashboardTrend.mockResolvedValue({ trend: [{ date: 'saved' }] })
+  api.getDashboardModels.mockResolvedValue({ models: [{ model: 'saved' }] })
+  quotas.mockResolvedValue({ platform_quotas: [{ platform: 'openai', daily_limit_usd: 10 }] })
+  const page = mountPage()
+  await flushPromises()
+  const charts = page.findComponent({ name: 'UserDashboardCharts' })
+  const pending = deferred()
+  api.getDashboardStats.mockReturnValueOnce(pending.promise)
+  api.getDashboardModels.mockRejectedValueOnce(new Error('models failed'))
+  quotas.mockRejectedValueOnce(new Error('quotas failed'))
+  charts.vm.$emit('refresh')
+  await flushPromises()
+  expect(page.findComponent({ name: 'UserDashboardStats' }).props('stats')).toEqual({ total_requests: 12 })
+  expect(page.findComponent({ name: 'UserDashboardStats' }).props('platformQuotas')).toEqual([{ platform: 'openai', daily_limit_usd: 10 }])
+  expect(charts.props()).toMatchObject({ hasSnapshot: true, failed: true, matchesQuery: true, trend: [{ date: 'saved' }], models: [{ model: 'saved' }] })
+  expect(page.text()).toContain('dashboard.quotasRefreshFailed')
+  pending.reject(new Error('stats failed'))
+  await flushPromises()
+  expect(page.text()).toContain('dashboard.statsRefreshFailed')
+  expect(page.findComponent({ name: 'UserDashboardStats' }).exists()).toBe(true)
+  charts.vm.$emit('refresh')
+  await flushPromises()
+  expect(page.findAll('[role="alert"]')).toHaveLength(0)
+  expect(charts.props('failed')).toBe(false)
+})
+
+it('distinguishes initial failures from successful empty chart and quota snapshots', async () => {
+  api.getDashboardTrend.mockRejectedValueOnce(new Error('trend failed'))
+  quotas.mockRejectedValueOnce(new Error('quotas failed'))
+  const page = mountPage()
+  await flushPromises()
+  const charts = page.findComponent({ name: 'UserDashboardCharts' })
+  expect(charts.props()).toMatchObject({ hasSnapshot: false, failed: true })
+  expect(page.text()).toContain('dashboard.quotasLoadFailed')
+  expect(page.findComponent({ name: 'UserDashboardStats' }).props('platformQuotas')).toBeNull()
+  charts.vm.$emit('refresh')
+  await flushPromises()
+  expect(charts.props()).toMatchObject({ hasSnapshot: true, failed: false, trend: [], models: [] })
+  expect(page.findComponent({ name: 'UserDashboardStats' }).props('platformQuotas')).toEqual([])
+})
+
+it('identifies a saved range after query changes and publishes both charts atomically', async () => {
+  api.getDashboardTrend.mockResolvedValueOnce({ trend: [{ date: 'saved' }] })
+  const page = mountPage()
+  await flushPromises()
+  const charts = page.findComponent({ name: 'UserDashboardCharts' })
+  const savedLabel = charts.props('snapshotLabel')
+  const pending = deferred()
+  api.getDashboardModels.mockReturnValueOnce(pending.promise)
+  charts.vm.$emit('update:startDate', '2026-01-01')
+  charts.vm.$emit('update:granularity', 'hour')
+  charts.vm.$emit('granularityChange')
+  await flushPromises()
+  expect(charts.props()).toMatchObject({ matchesQuery: false, loading: true, snapshotLabel: savedLabel, trend: [{ date: 'saved' }] })
+  pending.resolve({ models: [] })
+  await flushPromises()
+  expect(charts.props()).toMatchObject({ matchesQuery: true, loading: false, trend: [], models: [] })
+  expect(api.getDashboardTrend).toHaveBeenLastCalledWith(expect.objectContaining({ start_date: '2026-01-01', granularity: 'hour' }))
+})
+
+it.each(['success', 'failure'])('ignores late %s for charts and quotas, including loading flags', async (outcome) => {
+  const staleTrend = deferred(), staleQuota = deferred()
+  api.getDashboardTrend.mockReturnValueOnce(staleTrend.promise)
+  quotas.mockReturnValueOnce(staleQuota.promise)
+  const page = mountPage()
+  await flushPromises()
+  const charts = page.findComponent({ name: 'UserDashboardCharts' })
+  quotas.mockResolvedValueOnce({ platform_quotas: [{ daily_limit_usd: 10 }] })
+  api.getDashboardStats.mockResolvedValueOnce({ total_requests: 10 })
+  charts.vm.$emit('refresh')
+  await flushPromises()
+  if (outcome === 'success') {
+    staleTrend.resolve({ trend: [{ date: 'old' }] })
+    staleQuota.resolve({ platform_quotas: [{ daily_limit_usd: 999 }] })
+  } else {
+    for (const item of [staleTrend, staleQuota]) item.reject(new Error('late failure'))
+  }
+  await flushPromises()
+  expect(charts.props()).toMatchObject({ trend: [], failed: false, loading: false })
+  expect(page.findAll('[role="alert"]')).toHaveLength(0)
+  expect(page.findComponent({ name: 'UserDashboardStats' }).props()).toMatchObject({ stats: { total_requests: 10 }, platformQuotas: [{ daily_limit_usd: 10 }] })
+})
+
+it('keeps the shared user refresh and stats read single-flight while charts refresh independently', async () => {
+  const pending = deferred()
+  api.getDashboardStats.mockReturnValueOnce(pending.promise)
+  const page = mountPage()
+  await flushPromises()
+  page.findComponent({ name: 'UserDashboardCharts' }).vm.$emit('refresh')
+  await flushPromises()
+  expect(api.getDashboardStats).toHaveBeenCalledTimes(1)
+  expect(api.getDashboardTrend).toHaveBeenCalledTimes(2)
+  pending.resolve({ total_requests: 12 })
+  await flushPromises()
+  expect(page.findComponent({ name: 'UserDashboardStats' }).props('stats')).toEqual({ total_requests: 12 })
+})
+
+it('does not let an older finally end an in-flight newer chart refresh', async () => {
+  const older = deferred(), newer = deferred()
+  api.getDashboardTrend.mockReturnValueOnce(older.promise).mockReturnValueOnce(newer.promise)
+  const page = mountPage()
+  await flushPromises()
+  const charts = page.findComponent({ name: 'UserDashboardCharts' })
+  charts.vm.$emit('refresh')
+  older.reject(new Error('old'))
+  await flushPromises()
+  expect(charts.props()).toMatchObject({ loading: true, failed: false, hasSnapshot: false })
+  newer.resolve({ trend: [] })
+  await flushPromises()
+  expect(charts.props()).toMatchObject({ loading: false, hasSnapshot: true })
+})
+
+it.each(['success', 'failure'])('invalidates pending dashboard %s on unmount', async (outcome) => {
+  const pendingStats = deferred(), pendingTrend = deferred(), pendingQuota = deferred()
+  api.getDashboardStats.mockReturnValueOnce(pendingStats.promise)
+  api.getDashboardTrend.mockReturnValueOnce(pendingTrend.promise)
+  quotas.mockReturnValueOnce(pendingQuota.promise)
+  const page = mountPage()
+  await flushPromises()
+  const state = page.vm as unknown as { stats: unknown, chartSnapshot: unknown, platformQuotas: unknown, chartsFailed: boolean, quotasFailed: boolean, statsFailed: boolean }
+  page.unmount()
+  if (outcome === 'success') {
+    pendingStats.resolve({ total_requests: 999 })
+    pendingTrend.resolve({ trend: [{ date: 'old' }] })
+    pendingQuota.resolve({ platform_quotas: [{ daily_limit_usd: 999 }] })
+  } else {
+    for (const item of [pendingStats, pendingTrend, pendingQuota]) item.reject(new Error('late'))
+  }
+  await flushPromises()
+  expect(state.stats).toBeNull()
+  expect(state.chartSnapshot).toBeNull()
+  expect(state.platformQuotas).toBeNull()
+  expect([state.chartsFailed, state.quotasFailed, state.statsFailed]).toEqual([false, false, false])
 })
 
 it('preserves the current chart range after a slower request completes', async () => {

@@ -17,6 +17,39 @@ type openAIImageOutputCounter struct {
 	maxDataCount int
 }
 
+// openAIImageDeliveryCounter stages metadata only after the corresponding data
+// line is accepted by the writer, and publishes it after a successful flush.
+// Upstream usage is tracked independently so draining a disconnected stream
+// cannot turn generated images into billable delivered images.
+type openAIImageDeliveryCounter struct {
+	pending       *openAIImageOutputCounter
+	completeCount int
+	completeSizes []string
+	count         int
+	sizes         []string
+}
+
+func (c *openAIImageDeliveryCounter) ObserveLine(line string) {
+	if line == "" {
+		c.completeCount = c.pending.Count()
+		c.completeSizes = c.pending.Sizes()
+		return
+	}
+	data, ok := extractOpenAISSEDataLine(line)
+	if !ok {
+		return
+	}
+	if c.pending == nil {
+		c.pending = newOpenAIImageOutputCounter()
+	}
+	c.pending.AddSSEData([]byte(data))
+}
+
+func (c *openAIImageDeliveryCounter) ConfirmFlushed() {
+	c.count = c.completeCount
+	c.sizes = c.completeSizes
+}
+
 func newOpenAIImageOutputCounter() *openAIImageOutputCounter {
 	return &openAIImageOutputCounter{
 		seen:      make(map[string]struct{}),

@@ -469,7 +469,7 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 	grokCacheIdentity string,
 	turn int,
 	writeClientMessage func([]byte) error,
-) (*OpenAIForwardResult, error) {
+) (turnResult *OpenAIForwardResult, turnErr error) {
 	if s == nil {
 		return nil, errors.New("service is nil")
 	}
@@ -713,6 +713,7 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 	responseID := ""
 	usage := OpenAIUsage{}
 	imageCounter := newOpenAIImageOutputCounter()
+	observedImages := newOpenAIImageOutputCounter()
 	var firstTokenMs *int
 	reqStream := openAIWSPayloadBoolFromRaw(body, "stream", true)
 	eventCount := 0
@@ -728,8 +729,10 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 	pendingClientMessageBytes := int64(0)
 	capacityFailoverSuppressedLogged := false
 	clientDisconnected := false
+	var clientWriteErr error
 	officialOpenAIResponses := account != nil && account.Platform == PlatformOpenAI
 	bareErrorPending := false
+	var bareErrorReceivedAt, usageCompletedAt time.Time
 	var bareErrorPayload []byte
 	var createdAtStamper responsesCreatedAtStamper
 	bareErrorMessage := ""
@@ -759,15 +762,19 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 			Stream:                        reqStream,
 			OpenAIWSMode:                  true,
 			UpstreamTerminalEvent:         upstreamTerminalEvent,
+			UsageCompletedAt:              usageCompletedAt,
+			UsageCompletionUnknown:        usageCompletedAt.IsZero(),
 			ResponseHeaders:               cloneHeader(resp.Header),
 			Duration:                      time.Since(turnStart),
 			FirstTokenMs:                  firstTokenMs,
+			ClientDisconnect:              clientDisconnected,
+			ImageOutputObserved:           observedImages.Count() > 0,
 		}
 		if replayInput := replayCollector.AllItems(); len(replayInput) > 0 {
 			result.wsReplayInput = replayInput
 			result.wsReplayInputExists = true
 		}
-		if imageCount > 0 {
+		if imageCount > 0 || result.ImageOutputObserved {
 			result.ImageCount = imageCount
 			result.ImageSize = imageSizeTier
 			result.ImageInputSize = imageInputSize
@@ -776,6 +783,11 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 		}
 		return result
 	}
+	defer func() {
+		if turnResult == nil && (openAIUsageHasTokens(&usage) || observedImages.Count() > 0) {
+			turnResult = resultWithUsage()
+		}
+	}()
 
 	maxLineSize := defaultMaxLineSize
 	if s.cfg != nil && s.cfg.Gateway.MaxLineSize > 0 {
@@ -784,7 +796,8 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 	if hasResponsesClientToolMapping(clientToolMapping) {
 		resp.Body = newResponsesClientToolStreamBody(resp.Body, clientToolMapping, maxLineSize, s.cfg)
 	}
-	scanner := bufio.NewScanner(resp.Body)
+	readClock := &openAIUsageTimestampReader{Reader: resp.Body}
+	scanner := bufio.NewScanner(readClock)
 	scanBuf := getSSEScannerBuf64K()
 	scanner.Buffer(scanBuf[:0], maxLineSize)
 	scanner.Split(newBoundedSSESplit(s.cfg, maxLineSize, nil))
@@ -799,6 +812,7 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 			failureAccountSideEffectsApplied = s.handleOpenAIWSFailureAccountSideEffects(ctx, account, mappedModel, resp.Header, bareErrorPayload)
 		}
 		upstreamTerminalEvent = "response.failed"
+		usageCompletedAt = bareErrorReceivedAt
 		if clientDisconnected {
 			return nil
 		}
@@ -814,18 +828,20 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 		pendingClientMessageBytes = 0
 		for _, message := range messages {
 			if err := writeClientMessage(message); err != nil {
+				clientDisconnected = true
 				if isOpenAIWSClientDisconnectError(err) {
-					clientDisconnected = true
 					return nil
 				}
 				return fmt.Errorf("write synthesized websocket response.failed: %w", err)
 			}
+			imageCounter.AddSSEData(message)
 			wroteDownstream = true
 		}
 		markOpenAIWSClientVisibleFailure(c, "response.failed", clientMessage)
 		return nil
 	}
 	for scanner.Scan() {
+		receivedAt := readClock.receivedAt
 		line := scanner.Text()
 		if eventType, ok := extractOpenAISSEEventLine(line); ok {
 			pendingSSEEventType = eventType
@@ -853,6 +869,9 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 			upstreamMessage = normalized
 		}
 		eventType, eventResponseID, _ := parseOpenAIWSEventEnvelope(upstreamMessage)
+		if isOpenAIWSTerminalEvent(eventType) {
+			usageCompletedAt = receivedAt
+		}
 		responseModelObserver.ObserveOpenAI(upstreamMessage, eventType)
 		if responseID == "" && eventResponseID != "" {
 			responseID = eventResponseID
@@ -877,7 +896,7 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 		if eventType == "error" || eventType == "response.failed" {
 			markOpenAICyberPolicyEvent(c, upstreamMessage, http.StatusOK, &usage)
 		}
-		imageCounter.AddSSEData(upstreamMessage)
+		observedImages.AddSSEData(upstreamMessage)
 
 		if needModelReplace && len(mappedModelBytes) > 0 && openAIWSEventMayContainModel(eventType) && strings.Contains(trimmedData, mappedModel) {
 			upstreamMessage = replaceOpenAIWSMessageModel(upstreamMessage, mappedModel, originalModel)
@@ -955,6 +974,7 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 				upstreamEventErr = errors.New(errMessage)
 			} else if eventType == "error" {
 				bareErrorPending = true
+				bareErrorReceivedAt = receivedAt
 				bareErrorPayload = append(bareErrorPayload[:0], upstreamMessage...)
 				bareErrorMessage = errMessage
 				suppressClientMessage = true
@@ -1008,8 +1028,8 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 				messages = append(messages, clientMessage)
 				for _, message := range messages {
 					if err := writeClientMessage(message); err != nil {
+						clientDisconnected = true
 						if isOpenAIWSClientDisconnectError(err) {
-							clientDisconnected = true
 							closeStatus, closeReason := summarizeOpenAIWSReadCloseError(err)
 							logOpenAIWSModeInfo(
 								"ingress_ws_http_bridge_client_disconnected_drain account_id=%d turn=%d close_status=%s close_reason=%s",
@@ -1018,14 +1038,12 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 								closeStatus,
 								truncateOpenAIWSLogValue(closeReason, openAIWSHeaderValueMaxLen),
 							)
-							break
+						} else {
+							clientWriteErr = wrapOpenAIWSIngressTurnError("write_client", fmt.Errorf("write client websocket event: %w", err), wroteDownstream)
 						}
-						return nil, wrapOpenAIWSIngressTurnError(
-							"write_client",
-							fmt.Errorf("write client websocket event: %w", err),
-							wroteDownstream,
-						)
+						break
 					}
+					imageCounter.AddSSEData(message)
 					if !isKeepalive {
 						wroteDownstream = true
 					}
@@ -1065,7 +1083,7 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 				firstTokenMsValue,
 				clientDisconnected,
 			)
-			return resultWithUsage(), nil
+			return resultWithUsage(), clientWriteErr
 		}
 	}
 	if bareErrorPending {

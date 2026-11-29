@@ -28,6 +28,7 @@ type Application struct {
 	Server        *http.Server
 	PromptAudit   *securityaudit.PromptService
 	PluginManager *service.PluginManager
+	AsyncImage    *handler.AsyncImageHandler
 	Cleanup       func()
 }
 
@@ -58,7 +59,7 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 		provideCleanup,
 
 		// Application struct
-		wire.Struct(new(Application), "Server", "PromptAudit", "PluginManager", "Cleanup"),
+		wire.Struct(new(Application), "Server", "PromptAudit", "PluginManager", "AsyncImage", "Cleanup"),
 	)
 	return nil, nil
 }
@@ -130,6 +131,7 @@ func provideCleanup(
 	auditLog *service.AuditLogService,
 	promptAudit *securityaudit.PromptService,
 	pluginManager *service.PluginManager,
+	imageSettlement *service.ImageTaskSettlementService,
 ) func() {
 	return func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -140,7 +142,8 @@ func provideCleanup(
 			fn   func() error
 		}
 
-		// 应用层清理步骤可并行执行，基础设施资源（Redis/Ent）最后按顺序关闭。
+		// Producers may stop concurrently; billing, cache and log consumers drain
+		// in dependency order before infrastructure closes.
 		parallelSteps := []cleanupStep{
 			{"OpenAIModelCatalogRefreshService", func() error {
 				if openAIModelCatalogRefresh != nil {
@@ -437,7 +440,39 @@ func provideCleanup(
 			}
 		}
 
-		runParallel(parallelSteps)
+		consumerOrder := []string{
+			"UsageRecordWorkerPool", "UsageBillingLaneCombiner", "BillingCacheService",
+			"UserPlatformQuotaUsageFlusher", "BalanceNotifyService", "AuthCacheInvalidationWorker",
+			"AuthCacheInvalidationSubscriber", "OpsRuntimeSettingsRefresh", "OpsSystemLogSink",
+		}
+		consumers := make(map[string]cleanupStep, len(consumerOrder))
+		for _, name := range consumerOrder {
+			consumers[name] = cleanupStep{}
+		}
+		producers := make([]cleanupStep, 0, len(parallelSteps))
+		for _, step := range parallelSteps {
+			if _, ok := consumers[step.name]; ok {
+				consumers[step.name] = step
+			} else {
+				producers = append(producers, step)
+			}
+		}
+		runParallel(producers)
+		if imageSettlement != nil {
+			stopCtx, stopCancel := context.WithTimeout(context.Background(), 10*time.Second)
+			if err := imageSettlement.Stop(stopCtx); err != nil {
+				log.Printf("[Cleanup] ImageTaskSettlementService failed: %v", err)
+			}
+			stopCancel()
+		}
+		for _, name := range consumerOrder {
+			if name == "OpsSystemLogSink" {
+				if !handler.StopOpsErrorLogWorkers() {
+					log.Printf("[Cleanup] OpsErrorLogWorkers did not drain")
+				}
+			}
+			runSequential([]cleanupStep{consumers[name]})
+		}
 		runSequential(infraSteps)
 
 		// Check if context timed out

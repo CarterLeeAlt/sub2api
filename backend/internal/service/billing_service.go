@@ -44,6 +44,8 @@ type UserPlatformQuotaKey struct {
 const UserPlatformQuotaCacheSchemaV1 = int64(1)
 
 type UserPlatformQuotaCacheEntry struct {
+	QuotaID         int64
+	WindowVersion   int64
 	DailyUsageUSD   float64
 	WeeklyUsageUSD  float64
 	MonthlyUsageUSD float64
@@ -96,6 +98,8 @@ type BillingCache interface {
 
 // ModelPricing 模型价格配置（per-token价格，与LiteLLM格式一致）
 type ModelPricing struct {
+	exactPlatformRates bool
+	platformPrice      *PlatformModelPrice
 	// UltrafastMultiplier is model-owned and independent of operator Fast pricing.
 	UltrafastMultiplier                float64
 	InputPricePerToken                 float64 // 每token输入价格 (USD)
@@ -103,6 +107,7 @@ type ModelPricing struct {
 	ImageInputPricePerToken            float64 // 图片输入 token 价格 (USD)
 	ImageInputPriceExplicit            bool    // 渠道显式填写 0 时，图片输入免费
 	ImageCacheReadPricePerToken        float64 // 图片缓存输入价格；无独立价格时沿用缓存读取价
+	ImageCacheReadPriceExplicit        bool
 	OutputPricePerToken                float64 // 每token输出价格 (USD)
 	OutputPricePerTokenPriority        float64 // priority service tier 下每token输出价格 (USD)
 	CacheCreationPricePerToken         float64 // 缓存创建每token价格 (USD)
@@ -158,6 +163,9 @@ func serviceTierCostMultiplier(serviceTier string) float64 {
 }
 
 func configuredServiceTierMultiplier(serviceTier string, pricing *ModelPricing) float64 {
+	if pricing != nil && pricing.exactPlatformRates {
+		return 1
+	}
 	if pricing != nil {
 		switch normalizeBillingServiceTier(serviceTier) {
 		case OpenAIFastTierUltrafast:
@@ -1708,6 +1716,9 @@ type CostInput struct {
 // CalculateCostUnified 统一计费入口，支持三种计费模式。
 // 使用 ModelPricingResolver 解析定价，然后根据 BillingMode 分发计算。
 func (s *BillingService) CalculateCostUnified(input CostInput) (*CostBreakdown, error) {
+	if _, ok := upstreamPricingContext(input.Ctx); ok && input.Resolver == nil {
+		input.Resolver = NewModelPricingResolver(nil, s)
+	}
 	if input.Resolver == nil {
 		// 无 Resolver，回退到旧路径
 		applyLongContextBilling := true
@@ -1758,9 +1769,17 @@ func (s *BillingService) CalculateCostUnified(input CostInput) (*CostBreakdown, 
 	return breakdown, err
 }
 
+// contextTokens counts the disjoint input and cache buckets used by every context tier.
+func (tokens UsageTokens) contextTokens() int {
+	return tokens.InputTokens + tokens.CacheCreationTokens + tokens.CacheReadTokens
+}
+
 // calculateTokenCost 按 token 区间计费
 func (s *BillingService) calculateTokenCost(resolved *ResolvedPricing, input CostInput) (*CostBreakdown, error) {
-	totalContext := input.Tokens.InputTokens + input.Tokens.CacheCreationTokens + input.Tokens.CacheReadTokens
+	if resolved.BasePricing != nil && resolved.BasePricing.platformPrice != nil {
+		return s.calculateOpenAIPlatformCost(resolved, input)
+	}
+	totalContext := input.Tokens.contextTokens()
 
 	// 分组开关是统一入口；账号 API 开关保留为额外开启能力，但 false 不否决分组配置。
 	contextTierPricingEnabled := resolved.longContextPricingEnabled
@@ -1928,7 +1947,7 @@ func (s *BillingService) computeTokenBreakdown(
 	bd.CacheCreationCost = s.computeCacheCreationCost(cacheCreationPricing, tokens, cacheCreationPrice, cacheCreationMultiplier)
 
 	bd.CacheReadCost = float64(tokens.CacheReadTokens) * cacheReadPrice
-	if imageCached := min(max(tokens.ImageCacheReadTokens, 0), max(tokens.CacheReadTokens, 0)); imageCached > 0 && pricing.ImageCacheReadPricePerToken > 0 {
+	if imageCached := min(max(tokens.ImageCacheReadTokens, 0), max(tokens.CacheReadTokens, 0)); imageCached > 0 && (pricing.ImageCacheReadPricePerToken > 0 || pricing.ImageCacheReadPriceExplicit) {
 		bd.CacheReadCost = float64(tokens.CacheReadTokens-imageCached)*cacheReadPrice + float64(imageCached)*pricing.ImageCacheReadPricePerToken
 	}
 
@@ -2030,7 +2049,7 @@ func (s *BillingService) calculatePerRequestCost(resolved *ResolvedPricing, inpu
 	}
 
 	if unitPrice == 0 {
-		totalContext := input.Tokens.InputTokens + input.Tokens.CacheCreationTokens + input.Tokens.CacheReadTokens
+		totalContext := input.Tokens.contextTokens()
 		unitPrice = input.Resolver.GetRequestTierPriceByContext(resolved, totalContext)
 	}
 
@@ -2217,7 +2236,7 @@ func (s *BillingService) shouldApplySessionLongContextPricing(tokens UsageTokens
 	if pricing.LongContextInputMultiplier <= 1 && pricing.LongContextOutputMultiplier <= 1 {
 		return false
 	}
-	totalInputTokens := tokens.InputTokens + tokens.CacheCreationTokens + tokens.CacheReadTokens
+	totalInputTokens := tokens.contextTokens()
 	if pricing.LongContextThresholdInclusive {
 		return totalInputTokens >= pricing.LongContextInputThreshold
 	}
@@ -2654,11 +2673,15 @@ func getDefaultGrokImagineVideoPrice(model string, resolution string) (float64, 
 
 // openAIUltrafastMultiplier uses the request instant, including for delayed
 // settlement. March 1, 2027 00:00 Pacific is 08:00 UTC (before DST).
+func openAIUltrafastPromotionEnd() time.Time {
+	return time.Date(2027, time.March, 1, 8, 0, 0, 0, time.UTC)
+}
+
 func openAIUltrafastMultiplier(model string, at time.Time) float64 {
 	if at.IsZero() {
 		at = timezone.Now()
 	}
-	if openai.GPT62ModelID(model) != "" && at.Before(time.Date(2027, time.March, 1, 8, 0, 0, 0, time.UTC)) {
+	if openai.GPT62ModelID(model) != "" && at.Before(openAIUltrafastPromotionEnd()) {
 		return 3
 	}
 	return 6

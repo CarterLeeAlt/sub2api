@@ -29,9 +29,11 @@ const modelProtocolCatalogSample = `{"object":"list","data":[
 	{"id":"no-endpoints"}
 ]}`
 
+// This fixture replaces the Zhipu profile until t's cleanup. Create it inside
+// the owning nonparallel subtest when a matrix also exercises builtin profiles.
 func modelCatalogTestAccount(t *testing.T, id int64) *Account {
 	t.Helper()
-	const platform = "test_model_catalog"
+	const platform = PlatformZhipu
 	previous, exists := providerProfiles[platform]
 	providerProfiles[platform] = &ProviderProfile{
 		Platform: platform, DefaultMode: AccountModePayG,

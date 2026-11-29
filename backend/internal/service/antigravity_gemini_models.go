@@ -5,6 +5,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/gemini"
 )
 
@@ -14,6 +15,9 @@ func (s *GatewayService) GetAntigravityGeminiModels(ctx context.Context, group *
 	var groupID *int64
 	if group != nil {
 		groupID = &group.ID
+	}
+	if forced {
+		ctx = context.WithValue(ctx, ctxkey.ForcePlatform, PlatformAntigravity)
 	}
 	var accounts []Account
 	var err error
@@ -26,6 +30,17 @@ func (s *GatewayService) GetAntigravityGeminiModels(ctx context.Context, group *
 		return nil, err
 	}
 	modelSet := make(map[string]struct{})
+	if groupID != nil && s.channelService != nil {
+		channel, err := s.channelService.GetChannelForGroup(ctx, *groupID)
+		if err != nil {
+			return nil, err
+		}
+		if channel != nil {
+			for model := range channel.ModelMapping[PlatformAntigravity] {
+				modelSet[model] = struct{}{}
+			}
+		}
+	}
 	for i := range accounts {
 		if accounts[i].Platform == PlatformAntigravity {
 			for model := range accounts[i].GetModelMapping() {
@@ -56,6 +71,7 @@ func (s *GatewayService) GetAntigravityGeminiModels(ctx context.Context, group *
 	}
 	result := make([]gemini.Model, 0, len(models))
 	for _, publicModel := range models {
+		modelCtx := ctx
 		upstreamModel := publicModel
 		if composite && s.compositeResolver != nil {
 			decision, err := s.compositeResolver.Resolve(ctx, group.ID, publicModel, CompositeRouteEndpointGemini)
@@ -67,9 +83,16 @@ func (s *GatewayService) GetAntigravityGeminiModels(ctx context.Context, group *
 					continue
 				}
 				upstreamModel = decision.UpstreamModel
+				modelCtx = WithCompositeRouteDecision(modelCtx, decision)
 			}
 		}
-		channelMapping, _ := s.ResolveChannelMappingAndRestrict(ctx, groupID, upstreamModel)
+		// Gemini catalogs resolve channel entries in the same concrete platform
+		// context as the request router, including composite groups.
+		modelCtx = WithResolvedTargetPlatform(modelCtx, PlatformAntigravity)
+		if s.checkChannelPricingRestriction(modelCtx, groupID, upstreamModel) {
+			continue
+		}
+		channelMapping, _ := s.ResolveChannelMappingAndRestrict(modelCtx, groupID, upstreamModel)
 		if channelMapping.Mapped {
 			upstreamModel = channelMapping.MappedModel
 		}
@@ -78,12 +101,11 @@ func (s *GatewayService) GetAntigravityGeminiModels(ctx context.Context, group *
 			if account.Platform != PlatformAntigravity {
 				continue
 			}
-			mapped := mapAntigravityModel(account, upstreamModel)
-			if account.Type != AccountTypeAPIKey {
-				if variant, ok := resolveGeminiThinkingVariantForLevel(account, upstreamModel, ""); ok {
-					mapped = variant
-				}
+			if !s.isModelSupportedByAccountWithContext(modelCtx, account, upstreamModel) ||
+				s.isStickyAccountUpstreamRestricted(modelCtx, groupID, account, upstreamModel) {
+				continue
 			}
+			mapped := resolveAccountUpstreamModel(account, upstreamModel)
 			if mapped == "" || strings.HasPrefix(strings.ToLower(strings.TrimSpace(mapped)), "claude-") ||
 				(account.Type != AccountTypeAPIKey && !isAntigravityGeminiModel(mapped)) {
 				continue

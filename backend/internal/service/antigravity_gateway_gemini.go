@@ -42,10 +42,14 @@ func WithForwardGeminiSession(groupID int64, sessionHash string) ForwardGeminiOp
 }
 
 func (s *AntigravityGatewayService) ForwardGemini(ctx context.Context, c *gin.Context, account *Account, originalModel string, action string, stream bool, body []byte, isStickySession bool, options ...ForwardGeminiOption) (*ForwardResult, error) {
+	if err := ValidateAccountPlatform(account.Platform); err != nil {
+		return nil, err
+	}
 	if account.Type == AccountTypeAPIKey {
 		return s.forwardGeminiProxy(ctx, c, account, originalModel, action, stream, body)
 	}
 	beginUpstreamResponseModelObservation(c)
+	beginGeminiImageOutputObservation(c)
 	startTime := time.Now()
 	forwardOpts := forwardGeminiOptions{}
 	for _, apply := range options {
@@ -430,13 +434,17 @@ handleSuccess:
 	var usage *ClaudeUsage
 	var firstTokenMs *int
 	var clientDisconnect bool
+	var forwardErr error
 
 	if stream {
 		// 客户端要求流式，直接透传
 		streamRes, err := s.handleGeminiStreamingResponse(c, resp, startTime)
 		if err != nil {
 			logger.LegacyPrintf("service.antigravity_gateway", "%s status=stream_error error=%v", prefix, err)
-			return nil, err
+			if streamRes == nil {
+				return nil, err
+			}
+			forwardErr = err
 		}
 		usage = streamRes.usage
 		firstTokenMs = streamRes.firstTokenMs
@@ -446,21 +454,35 @@ handleSuccess:
 		streamRes, err := s.handleGeminiStreamToNonStreaming(c, resp, startTime)
 		if err != nil {
 			logger.LegacyPrintf("service.antigravity_gateway", "%s status=stream_collect_error error=%v", prefix, err)
-			return nil, err
+			if streamRes == nil {
+				return nil, err
+			}
+			forwardErr = err
 		}
 		usage = streamRes.usage
 		firstTokenMs = streamRes.firstTokenMs
+		clientDisconnect = streamRes.clientDisconnect
 	}
 
 	if usage == nil {
 		usage = &ClaudeUsage{}
 	}
 
-	// 判断是否为图片生成模型
-	imageCount := 0
-	if isImageGenerationModel(mappedModel) {
-		// Gemini 图片生成 API 每次请求只生成一张图片（API 限制）
-		imageCount = 1
+	imageCount := observedGeminiImageOutputs(c)
+	if clientDisconnect && forwardErr == nil {
+		forwardErr = io.ErrClosedPipe
+	}
+	if forwardErr != nil {
+		clientDisconnect = clientDisconnect || geminiStreamClientDisconnected(c, forwardErr)
+		if !clientDisconnect {
+			s.markGeminiResponseSignal(c, account, geminiResponseSignal{
+				Kind: geminiSignalAbnormalStop, Reason: "INCOMPLETE_STREAM", Status: http.StatusBadGateway,
+				Message: "Gemini upstream stream interrupted: " + sanitizeUpstreamErrorMessage(forwardErr.Error()),
+			}, stream, requestID)
+		}
+		if !usage.hasObservedTokens() && imageCount == 0 {
+			return nil, forwardErr
+		}
 	}
 
 	return &ForwardResult{
@@ -476,11 +498,11 @@ handleSuccess:
 		Duration:                      time.Since(startTime),
 		FirstTokenMs:                  firstTokenMs,
 		ClientDisconnect:              clientDisconnect,
-		ImageEndpoint:                 imageCount > 0,
+		ImageEndpoint:                 imageCount > 0 || isGeminiImageGenerationIntent(body, originalModel, forwardedModel),
 		ImageCount:                    imageCount,
 		ImageSize:                     imageSize,
 		ImageInputSize:                imageInputSize,
-	}, nil
+	}, forwardErr
 }
 
 // cleanGeminiRequest 清理 Gemini 请求体中的 Schema

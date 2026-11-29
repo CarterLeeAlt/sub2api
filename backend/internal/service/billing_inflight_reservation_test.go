@@ -247,6 +247,7 @@ func (m *memInflightCache) RenewInflightBalance(_ context.Context, _ int64, id s
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.renews.Add(1)
+	m.gc()
 	if _, ok := m.res[id]; !ok {
 		return false, nil
 	}
@@ -321,11 +322,17 @@ func TestInflightReservation_RenewedWhileHandlerActive(t *testing.T) {
 
 	done := res.Acquire()
 	res.HandlerDone()
-	renewsAtStop := cache.renews.Load()
+	renewsAtReturn := cache.renews.Load()
 	time.Sleep(1200 * time.Millisecond)
-	require.Equal(t, renewsAtStop, cache.renews.Load(), "no renewal after handler end")
-	require.Equal(t, 0, cache.count(), "post-handler hold is bounded by TTL")
+	require.Greater(t, cache.renews.Load(), renewsAtReturn, "billing keeps renewal alive after handler end")
+	require.Equal(t, 1, cache.count(), "queued billing holds its reservation beyond TTL")
 	done()
+	require.Zero(t, cache.count())
+	select {
+	case <-res.renewDone:
+	default:
+		t.Fatal("renewal must stop when billing completes")
+	}
 }
 
 func TestSyncBalanceCacheAfterDeduction_SynchronousWhenInflightEnabled(t *testing.T) {

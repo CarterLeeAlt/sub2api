@@ -400,6 +400,10 @@ func TestBatchSnapshotUsage_OverwriteMultiKey(t *testing.T) {
 			MonthlyWindowStart: monthlyStart,
 		},
 	}
+	for i := range firstBatch {
+		require.NoError(t, ensureImageQuotaWindows(ctx, client, firstBatch[i].UserID, firstBatch[i].Platform, now, nil))
+		require.NoError(t, scanSingleRow(ctx, client, "SELECT window_version FROM user_platform_quotas WHERE user_id=$1 AND platform=$2 AND deleted_at IS NULL", []any{firstBatch[i].UserID, firstBatch[i].Platform}, &firstBatch[i].WindowVersion))
+	}
 	require.NoError(t, repo.BatchSnapshotUsage(ctx, firstBatch, now), "first batch upsert")
 
 	// 验证首批 daily 值
@@ -438,6 +442,9 @@ func TestBatchSnapshotUsage_OverwriteMultiKey(t *testing.T) {
 			WeeklyWindowStart:  weeklyStart,
 			MonthlyWindowStart: monthlyStart,
 		},
+	}
+	for i := range secondBatch {
+		secondBatch[i].WindowVersion = firstBatch[i].WindowVersion
 	}
 	require.NoError(t, repo.BatchSnapshotUsage(ctx, secondBatch, now2), "second batch upsert")
 

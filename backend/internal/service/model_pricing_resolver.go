@@ -79,7 +79,7 @@ func (r *ModelPricingResolver) Resolve(ctx context.Context, input PricingInput) 
 			stripped.Intervals = nil
 			groupPricing = &stripped
 		}
-		resolved := r.resolveConfiguredPricing(groupPricing, input.Model, PricingSourceGroup)
+		resolved := r.resolveConfiguredPricing(ctx, groupPricing, input.Model, PricingSourceGroup)
 		resolved.longContextPricingEnabled = longContextPricingEnabled
 		return resolved
 	}
@@ -106,7 +106,7 @@ func (r *ModelPricingResolver) Resolve(ctx context.Context, input PricingInput) 
 	}
 
 	// 1. 获取基础定价
-	basePricing, source := r.resolveBasePricing(input.Model)
+	basePricing, source := r.resolveBasePricingForContext(ctx, input.Model)
 
 	resolved := &ResolvedPricing{
 		Mode:                   BillingModeToken,
@@ -128,7 +128,7 @@ func (r *ModelPricingResolver) Resolve(ctx context.Context, input PricingInput) 
 	return resolved
 }
 
-func (r *ModelPricingResolver) resolveConfiguredPricing(config *ChannelModelPricing, model, source string) *ResolvedPricing {
+func (r *ModelPricingResolver) resolveConfiguredPricing(ctx context.Context, config *ChannelModelPricing, model, source string) *ResolvedPricing {
 	mode := config.BillingMode
 	if mode == "" {
 		mode = BillingModeToken
@@ -138,10 +138,21 @@ func (r *ModelPricingResolver) resolveConfiguredPricing(config *ChannelModelPric
 		r.applyRequestTierOverrides(config, resolved)
 		return resolved
 	}
-	resolved.BasePricing, _ = r.resolveBasePricing(model)
+	resolved.BasePricing, _ = r.resolveBasePricingForContext(ctx, model)
 	resolved.SupportsCacheBreakdown = resolved.BasePricing != nil && resolved.BasePricing.SupportsCacheBreakdown
 	r.applyTokenOverrides(config, resolved)
 	return resolved
+}
+
+func (r *ModelPricingResolver) resolveBasePricingForContext(ctx context.Context, model string) (*ModelPricing, string) {
+	if selection, ok := upstreamPricingContext(ctx); ok {
+		price := selection.snapshot.Model(model)
+		if price.Source == "unpriced" && isBuiltinOtherPlatformModel(model) {
+			return r.resolveBasePricing(model)
+		}
+		return &ModelPricing{platformPrice: &price}, price.Source
+	}
+	return r.resolveBasePricing(model)
 }
 
 func matchGroupModelPricing(group *Group, model string) *ChannelModelPricing {

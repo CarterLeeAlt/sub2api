@@ -33,9 +33,10 @@
 
 ### 开发工具
 
-```bash
-# golangci-lint（CI 用 v2.13，本地建议装同一版以免版本差异带来的噪音）
-go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.13
+golangci-lint 使用与 CI 一致的 **v2.15.0**，从官方发布包解压到仓库 `.toolchains/`；本地运行工作区副本。Windows x64 的版本检查入口如下：
+
+```powershell
+./.toolchains/golangci-lint-2.15.0/golangci-lint-2.15.0-windows-amd64/golangci-lint.exe version
 
 # 前端工具链（需要 PowerShell 7、curl、tar；在仓库根目录运行）
 pwsh -NoProfile -File tools/frontend.ps1 setup
@@ -47,9 +48,12 @@ pwsh -NoProfile -File tools/frontend.ps1 setup
 
 | Workflow | 触发条件 | 检查内容 |
 |----------|----------|----------|
-| **backend-ci.yml** | push, pull_request | 单元测试 + 集成测试 + golangci-lint v2.13 |
-| **security-scan.yml** | push, pull_request, 每周一 | govulncheck + gosec + pnpm audit |
-| **release.yml** | tag `v*` | 构建发布（PR 不触发） |
+| **backend-ci.yml** | 手动 `workflow_dispatch` | 部署脚本、后端单元及集成测试、前端类型及关键测试、golangci-lint v2.15.0（含 gosec）、发布工具检查 |
+| **security-scan.yml** | 手动 `workflow_dispatch` | govulncheck、pnpm audit 及已登记例外核对 |
+| **custom-docker.yml** | 手动 `workflow_dispatch` | 自定义 OpenAI 回归及镜像构建推送 |
+| **release.yml** | 手动 `workflow_dispatch`，指定 `tag` | 按选定源码构建发布；`dry_run` 只验证产物，`simple_release` 仅发布 x86_64 GHCR 镜像 |
+
+CI、安全扫描、镜像构建和 Release 均须明确授权后手动触发；推送代码、创建 PR 或 tag 都不会自动启动。获准启动前，按项目 `AGENTS.md` 核对全部失败运行并修复，云端全部通过后再留存证据及清理已解决的失败记录。
 
 ### CI 要求
 

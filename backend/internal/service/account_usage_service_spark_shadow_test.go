@@ -39,7 +39,7 @@ func (r *sparkShadowUsageTestRepo) UpdateExtra(_ context.Context, _ int64, updat
 	return nil
 }
 
-func (r *sparkShadowUsageTestRepo) UpdateOpenAICodexWhamSnapshotIfNewer(ctx context.Context, id int64, _ string, updates map[string]any) (bool, error) {
+func (r *sparkShadowUsageTestRepo) UpdateOpenAICodexWhamSnapshotIfNewer(ctx context.Context, id int64, _ *Account, _ string, updates map[string]any) (bool, error) {
 	if err := r.UpdateExtra(ctx, id, updates); err != nil {
 		return false, err
 	}

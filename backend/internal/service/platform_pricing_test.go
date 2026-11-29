@@ -211,14 +211,16 @@ func TestPlatformPricingNoCacheCorruptCacheAndCancellation(t *testing.T) {
 	require.False(t, c.updating)
 }
 
-// Opt-in verification against an independently downloaded official document.
+// Use the complete archived response by default; an independent download can
+// additionally be verified by setting OPENAI_PRICING_DOCUMENT.
 func TestOfficialPricingDownloadedDocument(t *testing.T) {
 	path := os.Getenv("OPENAI_PRICING_DOCUMENT")
-	if path == "" {
-		t.Skip("set OPENAI_PRICING_DOCUMENT for a live-source verification")
+	body := readOfficialPricingDocumentFixture(t)
+	if path != "" {
+		var err error
+		body, err = os.ReadFile(path)
+		require.NoError(t, err)
 	}
-	body, err := os.ReadFile(path)
-	require.NoError(t, err)
 	models, notes, err := parseOpenAIOfficialPricing(body)
 	require.NoError(t, err)
 	require.Equal(t, 10.0, *models["gpt-6-astra"].Rates[0].Input)

@@ -58,10 +58,8 @@ func TestOAuthImagesDoNotRequireResponsesMainModel(t *testing.T) {
 	require.Equal(t, "/backend-api/codex/images/generations", upstream.lastReq.URL.Path)
 }
 
-// The response.completed frame's tool_usage.image_gen block carries only the
-// four primary token counters. Adopting it wholesale must not wipe cache read
-// and cache creation details parsed off earlier SSE frames — the direct path
-// (codexDirectImagesUsage) rebuilds those details, so both paths must agree.
+// Hosted tool usage has independent input/cache counters. Earlier base-model
+// cache details survive, without being attributed to the image tool.
 func TestParseOpenAIImagesSSEUsageBytesPreservesCacheDetailsWithToolUsage(t *testing.T) {
 	svc := &OpenAIGatewayService{}
 	usage := OpenAIUsage{
@@ -73,11 +71,14 @@ func TestParseOpenAIImagesSSEUsageBytesPreservesCacheDetailsWithToolUsage(t *tes
 
 	svc.parseOpenAIImagesSSEUsageBytes(data, &usage)
 
-	// tool_usage counters win.
-	require.Equal(t, 50, usage.InputTokens)
-	require.Equal(t, 30, usage.ImageInputTokens)
-	require.Equal(t, 4096, usage.OutputTokens)
-	require.Equal(t, 4096, usage.ImageOutputTokens)
+	require.Zero(t, usage.InputTokens)
+	require.Zero(t, usage.OutputTokens)
+	require.NotNil(t, usage.ImageTool)
+	require.Equal(t, 50, usage.ImageTool.InputTokens)
+	require.Equal(t, 30, usage.ImageTool.ImageInputTokens)
+	require.Equal(t, 4096, usage.ImageTool.OutputTokens)
+	require.Equal(t, 4096, usage.ImageTool.ImageOutputTokens)
+	require.False(t, usage.ImageTool.CacheKnown)
 	// Cache details parsed earlier survive the completed frame.
 	require.Equal(t, 300, usage.CacheReadInputTokens)
 	require.Equal(t, 120, usage.ImageCacheReadTokens)

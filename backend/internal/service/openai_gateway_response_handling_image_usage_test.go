@@ -7,7 +7,7 @@ import (
 	"github.com/tidwall/gjson"
 )
 
-func TestExtractOpenAIUsageFromJSONBytes_MergesHostedImageGenToolUsage(t *testing.T) {
+func TestExtractOpenAIUsageFromJSONBytes_SeparatesHostedImageGenToolUsage(t *testing.T) {
 	// SSE response.completed event with response.usage + response.tool_usage.image_gen
 	body := []byte(`{
 		"type": "response.completed",
@@ -33,11 +33,14 @@ func TestExtractOpenAIUsageFromJSONBytes_MergesHostedImageGenToolUsage(t *testin
 	assert.True(t, ok)
 	assert.Equal(t, 43792, usage.InputTokens, "input_tokens from response.usage")
 	assert.Equal(t, 1005, usage.OutputTokens, "output_tokens from response.usage")
-	assert.Equal(t, 186, usage.ImageOutputTokens, "image output tokens merged from tool_usage.image_gen")
-	assert.Equal(t, 7620, usage.ImageInputTokens, "image input tokens merged from tool_usage.image_gen")
+	assert.Zero(t, usage.ImageOutputTokens)
+	assert.Zero(t, usage.ImageInputTokens)
+	assert.Equal(t, 186, usage.ImageTool.ImageOutputTokens)
+	assert.Equal(t, 7620, usage.ImageTool.ImageInputTokens)
+	assert.False(t, usage.ImageTool.CacheKnown, "missing tool cache count is unknown")
 }
 
-func TestExtractOpenAIUsageFromJSONBytes_NonStreamingMergesImageGen(t *testing.T) {
+func TestExtractOpenAIUsageFromJSONBytes_NonStreamingSeparatesImageGen(t *testing.T) {
 	// Non-streaming response with top-level usage + tool_usage
 	body := []byte(`{
 		"id": "resp_abc123",
@@ -61,8 +64,10 @@ func TestExtractOpenAIUsageFromJSONBytes_NonStreamingMergesImageGen(t *testing.T
 	assert.True(t, ok)
 	assert.Equal(t, 5000, usage.InputTokens)
 	assert.Equal(t, 200, usage.OutputTokens)
-	assert.Equal(t, 150, usage.ImageOutputTokens, "image output tokens from tool_usage.image_gen")
-	assert.Equal(t, 2800, usage.ImageInputTokens, "image input tokens from tool_usage.image_gen")
+	assert.Zero(t, usage.ImageOutputTokens)
+	assert.Zero(t, usage.ImageInputTokens)
+	assert.Equal(t, 150, usage.ImageTool.ImageOutputTokens)
+	assert.Equal(t, 2800, usage.ImageTool.ImageInputTokens)
 }
 
 func TestExtractOpenAIUsageFromJSONBytes_NoToolUsageUnchanged(t *testing.T) {
@@ -152,6 +157,8 @@ func TestParseSSEUsageBytes_ResponseCompletedWithImageGen(t *testing.T) {
 
 	assert.Equal(t, 10000, usage.InputTokens)
 	assert.Equal(t, 500, usage.OutputTokens)
-	assert.Equal(t, 186, usage.ImageOutputTokens, "image output tokens from SSE tool_usage")
-	assert.Equal(t, 3800, usage.ImageInputTokens, "image input tokens from SSE tool_usage")
+	assert.Zero(t, usage.ImageOutputTokens)
+	assert.Zero(t, usage.ImageInputTokens)
+	assert.Equal(t, 186, usage.ImageTool.ImageOutputTokens)
+	assert.Equal(t, 3800, usage.ImageTool.ImageInputTokens)
 }

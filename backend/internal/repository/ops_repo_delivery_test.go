@@ -12,6 +12,39 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestOpsDeliveryCoverageWithdrawalLeavesUnobservedWindow(t *testing.T) {
+	dsn := os.Getenv("OPS_DELIVERY_TEST_DSN")
+	if dsn == "" {
+		t.Skip("requires an isolated PostgreSQL database with the Ops delivery migration")
+	}
+	db, err := sql.Open("postgres", dsn)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	repo := &opsRepository{db: db}
+	start := time.Now().UTC().Truncate(opsdelivery.Window)
+	ended := start.Add(time.Second)
+	group := time.Now().UnixNano()
+	id := uuid.NewString()
+	row := opsdelivery.Row{ID: id, RequestID: id, Started: start, Ended: &ended, Platform: "openai", GroupID: group, Model: "coverage-withdrawal", Outcome: "completed", Counts: opsdelivery.Counts{Chars: 100, UnknownChars: 100}}
+	require.NoError(t, repo.SaveDelivery(t.Context(), []opsdelivery.Row{row}, []opsdelivery.Bucket{{ID: id, Bucket: start, Counts: row.Counts}}, []time.Time{start}))
+	f := &service.OpsDashboardFilter{StartTime: start, EndTime: start.Add(opsdelivery.Window), GroupID: &group}
+	before, err := repo.DeliveryWindow(t.Context(), f, false)
+	require.NoError(t, err)
+	require.EqualValues(t, 5, before.Seconds)
+	require.EqualValues(t, 100, before.Output)
+	_, err = db.ExecContext(t.Context(), `DELETE FROM ops_delivery_coverage WHERE bucket=$1`, start)
+	require.NoError(t, err)
+	after, err := repo.DeliveryWindow(t.Context(), f, false)
+	require.NoError(t, err)
+	require.Zero(t, after.Seconds)
+	require.False(t, after.CurrentAvailable)
+	require.Nil(t, after.From)
+	require.Nil(t, after.To)
+	var remaining int
+	require.NoError(t, db.QueryRow(`SELECT count(*) FROM ops_delivery_buckets WHERE id=$1`, id).Scan(&remaining))
+	require.Equal(t, 1, remaining, "withdrawn coverage hides measurements while body cleanup is interrupted")
+}
+
 func TestOpsDeliveryPostgres(t *testing.T) {
 	dsn := os.Getenv("OPS_DELIVERY_TEST_DSN")
 	if dsn == "" {

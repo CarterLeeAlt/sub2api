@@ -108,6 +108,11 @@ func (s *OpenAIQuotaService) ResetCredit(ctx context.Context, id int64, key stri
 		return nil, err
 	}
 	out.Replayed = out.Replayed || result.Replayed
+	// Only this execution has a credential snapshot. Durable replays carry the
+	// receipt alone and must not authorize recovery of later runtime state.
+	if fresh, ok := result.Data.(*OpenAIQuotaResetResult); ok {
+		out.requestIdentity = fresh.requestIdentity
+	}
 	return &out, nil
 }
 

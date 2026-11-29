@@ -143,6 +143,13 @@ func OpenAIErrorWriter(c *gin.Context, status int, message string) {
 func RequireGroupAssignment(settingService *service.SettingService, writeError GatewayErrorWriter) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		apiKey, ok := GetAPIKeyFromContext(c)
+		if ok && apiKey.Group != nil {
+			if err := service.ValidateGroupPlatform(apiKey.Group.Platform); err != nil {
+				writeError(c, http.StatusBadRequest, err.Error())
+				c.Abort()
+				return
+			}
+		}
 		if !ok || apiKey.GroupID != nil {
 			c.Next()
 			return

@@ -96,7 +96,7 @@ func (h *OpenAIOAuthHandler) scopedOpenAIQuota(c *gin.Context, refresh bool) {
 	}
 	result := openAIQuotaRefreshResponse{OpenAIQuotaUsage: *safe}
 	result.CreditsCachePersisted = h.quotaService.CacheCreditsSnapshot(c.Request.Context(), id, safe) == nil
-	result.CachePersisted = h.quotaService.CacheResetCreditsSnapshot(c.Request.Context(), id, safe.RateLimitResetCredits) == nil
+	result.CachePersisted = h.quotaService.CacheResetCreditsSnapshot(c.Request.Context(), id, u) == nil
 	response.Success(c, result)
 }
 

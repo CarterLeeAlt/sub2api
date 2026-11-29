@@ -98,6 +98,7 @@ func TestProvideCleanup_WithMinimalDependencies_NoPanic(t *testing.T) {
 		nil, // auditLog
 		nil, // promptAudit
 		nil, // pluginManager
+		nil, // imageSettlement
 	)
 
 	require.NotPanics(t, func() {

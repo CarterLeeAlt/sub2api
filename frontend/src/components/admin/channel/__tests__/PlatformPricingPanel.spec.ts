@@ -24,7 +24,7 @@ function render() {
   return wrapper
 }
 beforeEach(() => { vi.clearAllMocks(); vi.mocked(getPlatformPricing).mockResolvedValue(fixture()) })
-afterEach(() => { wrappers.splice(0).forEach(w => w.unmount()); vi.useRealTimers() })
+afterEach(() => { wrappers.splice(0).forEach(w => w.unmount()); vi.useRealTimers(); vi.restoreAllMocks() })
 
 describe('platform pricing', () => {
   it('shows actual provenance, nullable prices, model details and search', async () => {
@@ -49,15 +49,15 @@ describe('platform pricing', () => {
     const wrapper = render()
     await flushPromises()
     vi.mocked(refreshPlatformPricing).mockResolvedValue({ ...fixture(), status: 'error', last_error: 'HTTP 503' })
-    await wrapper.findAll('button').find(b => b.text() === '立即检查更新')!.trigger('click')
+    await wrapper.findAll('button').find(b => b.text() === '检查官方价格更新')!.trigger('click')
     await flushPromises()
-    expect(wrapper.get('[role=alert]').text()).toContain('继续使用最近成功保存的官方价格')
+    expect(wrapper.get('[role=alert]').text()).toContain('继续使用最近成功保存的官方价目表')
     expect(wrapper.text()).toContain('OpenAI 官方')
     vi.mocked(refreshPlatformPricing).mockResolvedValue(fixture())
-    await wrapper.findAll('button').find(b => b.text() === '立即检查更新')!.trigger('click')
+    await wrapper.findAll('button').find(b => b.text() === '检查官方价格更新')!.trigger('click')
     await flushPromises()
     expect(wrapper.find('[role=alert]').exists()).toBe(false)
-    expect(wrapper.text()).toContain('官方价格已同步')
+    expect(wrapper.text()).toContain('官方价目表已更新')
   })
 
   it('offers retry on request failure and distinguishes lack of an official cache', async () => {
@@ -68,14 +68,14 @@ describe('platform pricing', () => {
     vi.mocked(getPlatformPricing).mockResolvedValue({ ...fixture(), version: '', status: 'error', last_error: 'HTTP 403', updated_at: null })
     await wrapper.findAll('button').find(b => b.text() === '重新加载')!.trigger('click')
     await flushPromises()
-    expect(wrapper.text()).toContain('官方价格暂不可用')
+    expect(wrapper.text()).toContain('官方价目表暂不可用')
   })
 
   it('disables duplicate updates and aborts requests when leaving the page', async () => {
     const wrapper = render()
     await flushPromises()
     vi.mocked(refreshPlatformPricing).mockImplementation(() => new Promise(() => {}))
-    const button = wrapper.findAll('button').find(b => b.text() === '立即检查更新')!
+    const button = wrapper.findAll('button').find(b => b.text() === '检查官方价格更新')!
     await button.trigger('click')
     expect(button.attributes('disabled')).toBeDefined()
     await button.trigger('click')
@@ -90,11 +90,86 @@ describe('platform pricing', () => {
     vi.mocked(getPlatformPricing).mockResolvedValueOnce({ ...fixture(), status: 'updating' }).mockResolvedValue(fixture())
     const wrapper = render()
     await flushPromises()
-    expect(wrapper.text()).toContain('正在检查官方价格')
+    expect(wrapper.text()).toContain('正在检查官方价目表')
     await vi.advanceTimersByTimeAsync(2000)
     await flushPromises()
-    expect(wrapper.text()).toContain('官方价格已同步')
+    expect(wrapper.text()).toContain('官方价目表已更新')
     await vi.advanceTimersByTimeAsync(2000)
     expect(getPlatformPricing).toHaveBeenCalledTimes(2)
+  })
+
+  it('reads the server cache when visible, retaining search and expansion without requesting an official update', async () => {
+    const wrapper = render()
+    await flushPromises()
+    await wrapper.get('input[type=search]').setValue('gpt-6-astra')
+    await wrapper.findAll('button').find(button => button.text() === 'gpt-6-astra')!.trigger('click')
+    const next = fixture()
+    next.models[0].rates[0].input = 11
+    vi.mocked(getPlatformPricing).mockResolvedValue(next)
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flushPromises()
+    expect(getPlatformPricing).toHaveBeenCalledTimes(1)
+    visibility.mockReturnValue('visible')
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flushPromises()
+    expect(getPlatformPricing).toHaveBeenCalledTimes(2)
+    expect(refreshPlatformPricing).not.toHaveBeenCalled()
+    expect(wrapper.get<HTMLInputElement>('input[type=search]').element.value).toBe('gpt-6-astra')
+    expect(wrapper.findAll('button').find(button => button.text() === 'gpt-6-astra')!.attributes('aria-expanded')).toBe('true')
+    expect(wrapper.text()).toContain('11')
+  })
+
+  it('retains the last catalog when visibility refresh fails and removes the listener on unmount', async () => {
+    const wrapper = render()
+    await flushPromises()
+    vi.mocked(getPlatformPricing).mockRejectedValue(new Error('offline'))
+    vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flushPromises()
+    expect(wrapper.text()).toContain('gpt-6-astra')
+    expect(wrapper.get('[role=alert]').text()).toContain('offline')
+    wrapper.unmount()
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flushPromises()
+    expect(getPlatformPricing).toHaveBeenCalledTimes(2)
+    expect(refreshPlatformPricing).not.toHaveBeenCalled()
+  })
+
+  it('does not publish or restart polling after an aborted read resolves', async () => {
+    vi.useFakeTimers()
+    let resolve!: (value: PlatformPricingCatalog) => void
+    vi.mocked(getPlatformPricing).mockReturnValue(new Promise(done => { resolve = done }))
+    const wrapper = render()
+    wrapper.unmount()
+    resolve({ ...fixture(), status: 'updating' })
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(10000)
+    expect(getPlatformPricing).toHaveBeenCalledTimes(1)
+  })
+
+  it('ignores visibility notifications while a read or manual refresh is in progress', async () => {
+    let resolveRead!: (value: PlatformPricingCatalog) => void
+    vi.mocked(getPlatformPricing).mockReturnValueOnce(new Promise(done => { resolveRead = done }))
+    const wrapper = render()
+    vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flushPromises()
+    expect(getPlatformPricing).toHaveBeenCalledTimes(1)
+    resolveRead(fixture())
+    await flushPromises()
+    let resolveRefresh!: (value: PlatformPricingCatalog) => void
+    vi.mocked(refreshPlatformPricing).mockReturnValueOnce(new Promise(done => { resolveRefresh = done }))
+    await wrapper.findAll('button').find(button => button.text() === '检查官方价格更新')!.trigger('click')
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flushPromises()
+    expect(getPlatformPricing).toHaveBeenCalledTimes(1)
+    expect(refreshPlatformPricing).toHaveBeenCalledTimes(1)
+    resolveRefresh(fixture())
+    await flushPromises()
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flushPromises()
+    expect(getPlatformPricing).toHaveBeenCalledTimes(2)
+    expect(refreshPlatformPricing).toHaveBeenCalledTimes(1)
   })
 })

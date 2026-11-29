@@ -1,14 +1,16 @@
 <template>
   <div v-if="eligible" class="flex h-6 min-w-[7rem] items-center gap-1">
     <HelpTooltip class="-ml-1" width-class="w-max max-w-[calc(100vw-2rem)]" data-testid="upstream-billing-details">
-      <template #trigger>
-        <span
+      <template #trigger="{ triggerAttrs }">
+        <button
+          v-bind="triggerAttrs"
+          type="button"
           class="cursor-help border-b border-dotted border-gray-300 text-sm font-medium dark:border-dark-600"
           :class="hasEffectiveRate ? 'font-mono text-gray-800 dark:text-gray-200' : statusClass || 'text-gray-400 dark:text-gray-500'"
           data-testid="upstream-billing-rate"
         >
           {{ primaryValue }}
-        </span>
+        </button>
       </template>
       <div class="space-y-1">
         <template v-if="hasEffectiveRate && data">

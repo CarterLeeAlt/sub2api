@@ -38,6 +38,9 @@ func anthropicMessagesCredentialAllowed(account *Account) bool {
 // checkAnthropicMessagesCredential 在发出任何上游请求前拦截不匹配的凭据。返回的
 // failover 错误只让 handler 换下一个账号：没有上游响应，也就不触发任何账号处罚。
 func checkAnthropicMessagesCredential(account *Account) error {
+	if err := ValidateAccountPlatform(account.Platform); err != nil {
+		return err
+	}
 	if anthropicMessagesCredentialAllowed(account) {
 		return nil
 	}

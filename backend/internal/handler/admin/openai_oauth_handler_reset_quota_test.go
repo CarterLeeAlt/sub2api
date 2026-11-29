@@ -45,7 +45,7 @@ func (s *openAIQuotaWorkflowStub) QueryUsage(ctx context.Context, _ int64) (*ser
 	return s.queryResult, s.queryErr
 }
 
-func (s *openAIQuotaWorkflowStub) CacheResetCreditsSnapshot(ctx context.Context, _ int64, _ *service.OpenAIRateLimitResetCredits) error {
+func (s *openAIQuotaWorkflowStub) CacheResetCreditsSnapshot(ctx context.Context, _ int64, _ *service.OpenAIQuotaUsage) error {
 	s.cacheCalls++
 	s.cacheCtxErr = ctx.Err()
 	return s.cacheErr
@@ -64,19 +64,19 @@ func (s *openAIQuotaWorkflowStub) CachePostResetSnapshot(ctx context.Context, _ 
 }
 
 type openAIAccountStateRecovererStub struct {
-	err         error
-	calls       int
-	accountID   int64
-	lastOptions service.AccountRecoveryOptions
-	lastCtxErr  error
+	err        error
+	calls      int
+	accountID  int64
+	lastReset  *service.OpenAIQuotaResetResult
+	lastCtxErr error
 }
 
-func (s *openAIAccountStateRecovererStub) RecoverAccountState(ctx context.Context, accountID int64, options service.AccountRecoveryOptions) (*service.SuccessfulTestRecoveryResult, error) {
+func (s *openAIAccountStateRecovererStub) RecoverOpenAIQuotaReset(ctx context.Context, accountID int64, reset *service.OpenAIQuotaResetResult) (bool, error) {
 	s.calls++
 	s.accountID = accountID
-	s.lastOptions = options
+	s.lastReset = reset
 	s.lastCtxErr = ctx.Err()
-	return &service.SuccessfulTestRecoveryResult{}, s.err
+	return s.err == nil, s.err
 }
 
 type openAIResetAdminServiceStub struct {
@@ -225,7 +225,7 @@ func TestOpenAIResetQuota_RecoversAccountStateBeforeRefreshingCache(t *testing.T
 	require.Equal(t, int64(42), envelope.Data.Account.ID)
 	require.False(t, envelope.Data.Account.Schedulable, "manual scheduling switch must not be flipped")
 	require.Equal(t, int64(42), recoverer.accountID)
-	require.True(t, recoverer.lastOptions.InvalidateToken)
+	require.Same(t, quota.resetResult, recoverer.lastReset)
 	require.Equal(t, 1, quota.resetCalls)
 	require.Equal(t, 1, quota.queryCalls)
 	require.Equal(t, 1, quota.cacheCalls)

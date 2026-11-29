@@ -26,6 +26,7 @@ type Body struct {
 	streamed, done, failed bool
 	awaitImageOutput       bool
 	imageGeneration        bool
+	measurementMissing     bool
 }
 
 const maxEventBytes = 2 << 20
@@ -221,7 +222,7 @@ func (c *Counts) addText(text, tokens gjson.Result) {
 				valid = false
 				return false
 			}
-			bs.ForEach(func(_, value gjson.Result) bool { reconstructed.WriteByte(byte(value.Int())); return true })
+			bs.ForEach(func(_, value gjson.Result) bool { _ = reconstructed.WriteByte(byte(value.Int())); return true })
 			entries++
 			return true
 		})
@@ -337,6 +338,7 @@ func (b *Body) Flush(at time.Time) {
 func (b *Body) HasPendingContent() bool { return b.pending.Chars > 0 || b.pendingContent.kind != "" }
 
 func (b *Body) missing(reason string) {
+	b.measurementMissing = true
 	if b.Upstream != nil {
 		b.Upstream.Missing(reason)
 	} else {

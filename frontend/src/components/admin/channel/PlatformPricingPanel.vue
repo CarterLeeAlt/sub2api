@@ -8,6 +8,7 @@
             <span class="rounded-full bg-primary-50 px-2.5 py-1 text-xs text-primary-700 dark:bg-primary-900/30 dark:text-primary-300">{{ t('admin.channels.platformPricing.officialFirst') }}</span>
           </div>
           <p class="max-w-2xl text-sm text-gray-500 dark:text-gray-400">{{ t('admin.channels.platformPricing.description') }}</p>
+          <p class="max-w-2xl text-xs leading-relaxed text-gray-500 dark:text-gray-400">{{ t('admin.channels.platformPricing.billingDetails') }}</p>
         </div>
         <button type="button" class="btn btn-secondary" :disabled="busy || catalog?.status === 'updating'" @click="load(true)">
           <Icon name="refresh" size="sm" :class="{ 'animate-spin': busy || catalog?.status === 'updating' }" class="mr-2" />
@@ -104,6 +105,7 @@ import { useI18n } from 'vue-i18n'
 import Icon from '@/components/icons/Icon.vue'
 import { getPlatformPricing, refreshPlatformPricing, type PlatformModelPrice, type PlatformPriceRate, type PlatformPricingCatalog } from '@/api/admin/platformPricing'
 import { extractApiErrorMessage } from '@/utils/apiError'
+import { usePageVisible } from '@/composables/usePageVisible'
 
 const { t } = useI18n()
 const catalog = ref<PlatformPricingCatalog | null>(null)
@@ -127,7 +129,9 @@ async function load(refresh = false) {
   busy.value = true
   error.value = ''
   try {
-    catalog.value = await (refresh ? refreshPlatformPricing(signal) : getPlatformPricing(signal))
+    const nextCatalog = await (refresh ? refreshPlatformPricing(signal) : getPlatformPricing(signal))
+    if (signal.aborted) return
+    catalog.value = nextCatalog
     if (catalog.value.status === 'updating') pollTimer = setTimeout(() => load(), 2000)
   } catch (cause) {
     if (!signal.aborted) error.value = extractApiErrorMessage(cause, t('admin.channels.platformPricing.loadError'))
@@ -155,5 +159,6 @@ function sourceClass(source: PlatformModelPrice['source']) {
 }
 function plainNote(note: string) { return note.replace(/\[([^\]]+)\]\([^)]+\)/g, '$1').replace(/\\\*/g, '*') }
 onMounted(() => load())
+usePageVisible(() => { void load(false) })
 onUnmounted(() => { controller?.abort(); clearTimeout(pollTimer) })
 </script>

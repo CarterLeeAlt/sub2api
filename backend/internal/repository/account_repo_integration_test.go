@@ -1623,7 +1623,7 @@ func (s *AccountRepoSuite) TestUpdateOpenAICodexWhamSnapshotIfNewer_AcceptsNewer
 	s.Require().NoError(err)
 
 	newerGeneration := "2026-08-17T03:00:01.123456789Z"
-	updated, err := s.repo.UpdateOpenAICodexWhamSnapshotIfNewer(s.ctx, account.ID, newerGeneration, map[string]any{
+	updated, err := s.repo.UpdateOpenAICodexWhamSnapshotIfNewer(s.ctx, account.ID, account, newerGeneration, map[string]any{
 		"codex_wham_usage_updated_at":  newerGeneration,
 		"codex_wham_presence_schema":   "wham-usage-v1",
 		"codex_wham_5h_window_present": true,
@@ -1637,7 +1637,7 @@ func (s *AccountRepoSuite) TestUpdateOpenAICodexWhamSnapshotIfNewer_AcceptsNewer
 	s.Require().Equal(newerGeneration, got.Extra["codex_wham_usage_updated_at"])
 
 	olderGeneration := "2026-08-17T03:00:00.999999999Z"
-	updated, err = s.repo.UpdateOpenAICodexWhamSnapshotIfNewer(s.ctx, account.ID, olderGeneration, map[string]any{
+	updated, err = s.repo.UpdateOpenAICodexWhamSnapshotIfNewer(s.ctx, account.ID, account, olderGeneration, map[string]any{
 		"codex_wham_usage_updated_at": olderGeneration,
 		"codex_5h_used_percent":       98.0,
 	})
@@ -1655,7 +1655,7 @@ func (s *AccountRepoSuite) TestWeeklyQuotaChangeRetainsBothReadingsWhenNoLocalBi
 	at := time.Date(2026, 11, 28, 1, 28, 3, 0, time.UTC)
 	write := func(observed time.Time, used int) bool {
 		generation := observed.Format("2006-01-02T15:04:05.000000000Z")
-		applied, err := s.repo.UpdateOpenAICodexWhamSnapshotIfNewer(s.ctx, account.ID, generation, map[string]any{
+		applied, err := s.repo.UpdateOpenAICodexWhamSnapshotIfNewer(s.ctx, account.ID, account, generation, map[string]any{
 			"codex_wham_usage_updated_at": generation, "codex_wham_7d_window_present": true, "codex_wham_7d_used_percent": used,
 			"codex_wham_7d_reset_at": at.Add(24 * time.Hour).Format(time.RFC3339), "codex_wham_7d_window_seconds": 604800,
 		})
@@ -1691,6 +1691,7 @@ func (s *AccountRepoSuite) TestUpdateOpenAIResetCreditSnapshotIfNewer_UpgradesLe
 	updated, err := s.repo.UpdateOpenAIResetCreditSnapshotIfNewer(
 		s.ctx,
 		account.ID,
+		account,
 		newerGeneration,
 		&service.OpenAIResetCreditSnapshot{AvailableCount: 2, FetchedAt: newerGeneration},
 	)
@@ -1708,6 +1709,7 @@ func (s *AccountRepoSuite) TestUpdateOpenAIResetCreditSnapshotIfNewer_UpgradesLe
 	updated, err = s.repo.UpdateOpenAIResetCreditSnapshotIfNewer(
 		s.ctx,
 		account.ID,
+		account,
 		olderGeneration,
 		&service.OpenAIResetCreditSnapshot{AvailableCount: 9, FetchedAt: olderGeneration},
 	)
@@ -1717,6 +1719,7 @@ func (s *AccountRepoSuite) TestUpdateOpenAIResetCreditSnapshotIfNewer_UpgradesLe
 	updated, err = s.repo.UpdateOpenAIResetCreditSnapshotIfNewer(
 		s.ctx,
 		account.ID,
+		account,
 		newerGeneration,
 		&service.OpenAIResetCreditSnapshot{AvailableCount: 8, FetchedAt: newerGeneration},
 	)

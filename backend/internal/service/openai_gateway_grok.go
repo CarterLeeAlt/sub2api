@@ -212,6 +212,8 @@ func (s *OpenAIGatewayService) forwardGrokResponses(
 	responseID := ""
 	searchCount := 0
 	imageCount := 0
+	imageOutputObserved := false
+	var terminalErr error
 	var imageOutputSizes []string
 	if reqStream {
 		maxLineSize := defaultMaxLineSize
@@ -224,23 +226,31 @@ func (s *OpenAIGatewayService) forwardGrokResponses(
 		}
 		streamResult, err := s.handleStreamingResponse(ctx, resp, c, account, startTime, originalModel, upstreamModel)
 		if err != nil {
-			return nil, err
+			if streamResult == nil || !recordInterruptedResponsesUsage(err, streamResult.usage, streamResult.imageCount, streamResult.searchCount) {
+				return nil, err
+			}
+			terminalErr = err
 		}
 		usage = streamResult.usage
 		firstTokenMs = streamResult.firstTokenMs
 		responseID = strings.TrimSpace(streamResult.responseID)
 		searchCount = streamResult.searchCount
 		imageCount = streamResult.imageCount
+		imageOutputObserved = streamResult.imageOutputObserved
 		imageOutputSizes = streamResult.imageOutputSizes
 	} else {
 		nonStreamResult, err := s.handleNonStreamingResponse(ctx, resp, c, account, originalModel, upstreamModel)
 		if err != nil {
-			return nil, err
+			if nonStreamResult == nil || !recordInterruptedResponsesUsage(err, nonStreamResult.usage, nonStreamResult.imageCount, nonStreamResult.searchCount) {
+				return nil, err
+			}
+			terminalErr = err
 		}
 		usage = nonStreamResult.usage
 		responseID = strings.TrimSpace(nonStreamResult.responseID)
 		searchCount = nonStreamResult.searchCount
 		imageCount = nonStreamResult.imageCount
+		imageOutputObserved = nonStreamResult.imageOutputObserved
 		imageOutputSizes = nonStreamResult.imageOutputSizes
 	}
 
@@ -249,6 +259,7 @@ func (s *OpenAIGatewayService) forwardGrokResponses(
 	}
 	reasoningEffort := extractOpenAIReasoningEffortFromBody(patchedBody, originalModel)
 	result := &OpenAIForwardResult{
+		ImageOutputObserved:           imageOutputObserved,
 		RequestID:                     firstNonEmpty(resp.Header.Get("x-request-id"), resp.Header.Get("xai-request-id")),
 		UpstreamHeaders:               resp.Header,
 		ResponseID:                    responseID,
@@ -273,7 +284,7 @@ func (s *OpenAIGatewayService) forwardGrokResponses(
 		result.ImageCount = imageCount
 		result.ImageOutputSizes = imageOutputSizes
 	}
-	return result, nil
+	return result, terminalErr
 }
 
 func isGrokInvalidEncryptedContentResponse(statusCode int, body []byte) bool {

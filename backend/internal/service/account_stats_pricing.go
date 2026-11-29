@@ -41,23 +41,34 @@ func resolveAccountStatsCost(
 	if len(reasoningEfforts) > 0 {
 		reasoningEffort = reasoningEfforts[0]
 	}
-	if channelService == nil || upstreamModel == "" {
+	if upstreamModel == "" {
 		return nil
 	}
-	channel, err := channelService.GetChannelForGroup(ctx, groupID)
-	if err != nil || channel == nil {
-		return nil
+	var channel *Channel
+	platform := ""
+	if channelService != nil {
+		var err error
+		channel, err = channelService.GetChannelForGroup(ctx, groupID)
+		if err != nil {
+			return nil
+		}
+		platform = channelService.GetGroupPlatform(ctx, groupID)
 	}
-
-	platform := channelService.GetGroupPlatform(ctx, groupID)
+	if channel == nil {
+		if _, openAI := upstreamPricingContext(ctx); !openAI {
+			return nil
+		}
+	}
 
 	// 优先级 1：自定义规则（始终尝试）
-	if cost := tryCustomRules(channel, accountID, groupID, platform, upstreamModel, tokens, requestCount, reasoningEffort); cost != nil {
-		return cost
+	if channel != nil {
+		if cost := tryCustomRules(channel, accountID, groupID, platform, upstreamModel, tokens, requestCount, reasoningEffort); cost != nil {
+			return cost
+		}
 	}
 
 	// 优先级 2：渠道开启"应用模型定价到账号统计"时，直接使用客户计费（倍率前）
-	if channel.ApplyPricingToAccountStats {
+	if channel != nil && channel.ApplyPricingToAccountStats {
 		cost := totalCost
 		if cost <= 0 {
 			return nil
@@ -67,6 +78,13 @@ func resolveAccountStatsCost(
 
 	// 优先级 3：模型定价文件（LiteLLM）默认价格
 	if billingService != nil {
+		if _, ok := upstreamPricingContext(ctx); ok {
+			cost, err := billingService.CalculateCostUnified(CostInput{Ctx: ctx, Model: upstreamModel, Tokens: tokens, RateMultiplier: 1, ServiceTier: serviceTier, PricingAt: pricingAt, LongContextBillingEnabled: &longContextPricingEnabled})
+			if err != nil {
+				return nil
+			}
+			return &cost.TotalCost
+		}
 		cost := tryModelFilePricing(billingService, upstreamModel, tokens, serviceTier, pricingAt, longContextPricingEnabled, reasoningEffort)
 		return cost
 	}
@@ -218,59 +236,14 @@ func calculatePerRequestStatsCost(pricing *ChannelModelPricing, requestCount int
 	return &cost
 }
 
-// calculateTokenStatsCost Token 计费。
-// If the pricing has intervals, find the matching interval by total token count
-// and use its prices instead of the flat pricing fields.
+// calculateTokenStatsCost uses the shared interval and token-cost pipeline.
+// An empty base keeps custom account rules independent of model catalog prices.
 func calculateTokenStatsCost(pricing *ChannelModelPricing, tokens UsageTokens) *float64 {
-	p := pricing
-	if len(pricing.Intervals) > 0 {
-		totalTokens := tokens.InputTokens + tokens.OutputTokens + tokens.CacheCreationTokens + tokens.CacheReadTokens
-		if iv := FindMatchingInterval(pricing.Intervals, totalTokens); iv != nil {
-			p = &ChannelModelPricing{
-				InputPrice:         iv.InputPrice,
-				OutputPrice:        iv.OutputPrice,
-				ImageOutputPrice:   pricing.ImageOutputPrice,
-				ImageInputPrice:    pricing.ImageInputPrice,
-				CacheWritePrice:    iv.CacheWritePrice,
-				CacheWrite1hPrice:  iv.CacheWrite1hPrice,
-				CacheWrite12hPrice: iv.CacheWrite12hPrice,
-				CacheReadPrice:     iv.CacheReadPrice,
-				PerRequestPrice:    iv.PerRequestPrice,
-			}
-		}
-	}
-	deref := func(ptr *float64) float64 {
-		if ptr == nil {
-			return 0
-		}
-		return *ptr
-	}
-	cacheCreationCost := float64(tokens.CacheCreationTokens) * deref(p.CacheWritePrice)
-	if p.CacheWrite1hPrice != nil {
-		cache5m, cache1h := allocateCacheCreationBillingTokens(tokens)
-		if cache5m > 0 || cache1h > 0 {
-			cacheCreationCost = float64(cache5m)*deref(p.CacheWritePrice) +
-				float64(cache1h)*deref(p.CacheWrite1hPrice)
-		}
-	}
-	if cost, ok := openAICacheCreationTTLCost(tokens, deref(p.CacheWritePrice), p.CacheWrite12hPrice); ok {
-		cacheCreationCost = cost
-	}
-	imageInput := min(max(tokens.ImageInputTokens, 0), tokens.InputTokens)
-	imageOutput := max(tokens.ImageOutputTokens, 0)
-	textOutput := max(tokens.OutputTokens-imageOutput, 0)
-	imageInputPrice, imageOutputPrice := p.ImageInputPrice, p.ImageOutputPrice
-	if imageInputPrice == nil {
-		imageInputPrice = p.InputPrice
-	}
-	if imageOutputPrice == nil {
-		imageOutputPrice = p.OutputPrice
-	}
-	cost := float64(tokens.InputTokens-imageInput)*deref(p.InputPrice) + float64(imageInput)*deref(imageInputPrice) +
-		float64(textOutput)*deref(p.OutputPrice) +
-		cacheCreationCost +
-		float64(tokens.CacheReadTokens)*deref(p.CacheReadPrice) +
-		float64(imageOutput)*deref(imageOutputPrice)
+	resolver := &ModelPricingResolver{}
+	resolved := &ResolvedPricing{}
+	resolver.applyTokenOverrides(pricing, resolved)
+	modelPricing := resolver.GetIntervalPricing(resolved, tokens.contextTokens())
+	cost := (&BillingService{}).computeTokenBreakdown(modelPricing, tokens, 1, "", false).TotalCost
 	if cost <= 0 {
 		return nil
 	}

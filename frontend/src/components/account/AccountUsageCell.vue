@@ -127,6 +127,15 @@
 
     <!-- OpenAI OAuth accounts: single source from /usage API -->
     <template v-else-if="account.platform === 'openai' && account.type === 'oauth'">
+      <div v-if="usageInfo?.openai_consumption" class="mb-1 max-w-[250px] text-[10px] text-gray-600 dark:text-gray-400">
+        <p v-if="usageInfo.openai_consumption.error" class="text-amber-700 dark:text-amber-400">{{ t('admin.accounts.usageWindow.officialConsumptionUnavailable') }}</p>
+        <p v-else-if="!usageInfo.openai_consumption.requests">{{ t('admin.accounts.usageWindow.officialConsumptionEmpty') }}</p>
+        <template v-else>
+          <p>{{ t('admin.accounts.usageWindow.officialConsumption') }} ${{ usageInfo.openai_consumption.cost_usd.toFixed(4) }}</p>
+          <p v-if="usageInfo.openai_consumption.first_completed_at">{{ t('admin.accounts.usageWindow.officialConsumptionSince', { date: formatDateTime(usageInfo.openai_consumption.first_completed_at) }) }}</p>
+          <p v-if="usageInfo.openai_consumption.incomplete_requests" class="text-amber-700 dark:text-amber-400">{{ t('admin.accounts.usageWindow.officialConsumptionIncomplete', { count: usageInfo.openai_consumption.incomplete_requests }) }}</p>
+        </template>
+      </div>
       <p v-if="account.extra?.openai_upstream_health" class="max-w-[250px] text-[11px] text-amber-700 dark:text-amber-400" :title="usageInfo?.error || error || ''">{{ t('admin.accounts.openaiHealth.historical') }}</p>
       <div
         v-else-if="error || usageInfo?.error || usageInfo?.error_code"
@@ -145,6 +154,7 @@
           :utilization-unknown="usageInfo.five_hour.utilization_unknown"
           :resets-at="usageInfo.five_hour.resets_at"
           :window-stats="usageInfo.five_hour.window_stats"
+          :official-quota="usageInfo.five_hour.official_quota"
           :show-now-when-idle="true"
           :display-remaining="true"
           color="indigo"
@@ -156,7 +166,7 @@
           :utilization-unknown="usageInfo.seven_day.utilization_unknown"
           :resets-at="usageInfo.seven_day.resets_at"
           :window-stats="usageInfo.seven_day.window_stats"
-          :estimated-total-cost="openAISevenDayEstimatedTotalCost"
+          :official-quota="usageInfo.seven_day.official_quota"
           :show-now-when-idle="true"
           :display-remaining="true"
           color="emerald"
@@ -755,10 +765,6 @@ function estimateWindowTotalCost(window?: AccountUsageInfo['seven_day']) {
   const estimate = (currentCost * 100) / utilization
   return Number.isFinite(estimate) && estimate > 0 ? estimate : null
 }
-
-const openAISevenDayEstimatedTotalCost = computed(() =>
-  estimateWindowTotalCost(usageInfo.value?.seven_day)
-)
 
 const usageRefreshKey = computed(() => buildAccountUsageRefreshKey(props.account))
 

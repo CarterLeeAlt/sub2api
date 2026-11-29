@@ -5,6 +5,7 @@
 
 import { apiClient } from '../client'
 import type { BillingMode, ChannelStatus, BillingModelSource } from '@/constants/channel'
+import type { PlatformModelPrice } from './platformPricing'
 
 export type { BillingMode } from '@/constants/channel'
 
@@ -176,20 +177,27 @@ export async function remove(id: number): Promise<void> {
 
 export interface ModelDefaultPricing {
   found: boolean
-  input_price?: number    // per-token price
-  output_price?: number
-  cache_write_price?: number
+  input_price?: number | null    // USD per token; null is unavailable, 0 is free
+  output_price?: number | null
+  cache_write_price?: number | null
   cache_write_1h_price?: number | null
   cache_write_12h_price?: number | null
-  cache_read_price?: number
-  image_input_price?: number
-  image_output_price?: number
+  cache_read_price?: number | null
+  image_input_price?: number | null
+  image_output_price?: number | null
   reasoning_effort_multipliers?: Record<string, number> | null
+  source?: PlatformModelPrice['source']
+  version?: string
+  source_url?: string
+  fallback_reason?: string
+  service_tier?: 'standard'
+  context?: 'short'
+  cache_read_endpoints?: string[] | null
 }
 
-export async function getModelDefaultPricing(model: string): Promise<ModelDefaultPricing> {
+export async function getModelDefaultPricing(model: string, platform?: string): Promise<ModelDefaultPricing> {
   const { data } = await apiClient.get<ModelDefaultPricing>('/admin/channels/model-pricing', {
-    params: { model }
+    params: { model, platform }
   })
   return data
 }

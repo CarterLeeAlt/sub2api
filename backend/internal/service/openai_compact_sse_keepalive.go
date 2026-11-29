@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	pkghttputil "github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/opsdelivery"
 	"github.com/gin-gonic/gin"
 )
@@ -273,11 +274,15 @@ func (w *openAICompactKeepaliveWriter) WriteHeaderNow() {
 }
 
 func (w *openAICompactKeepaliveWriter) Flush() {
+	_ = w.FlushError()
+}
+
+func (w *openAICompactKeepaliveWriter) FlushError() error {
 	w.suspend()
 	if w.ResponseWriter == nil {
-		return
+		return errors.New("response writer released")
 	}
-	w.ResponseWriter.Flush()
+	return pkghttputil.FlushResponse(w.ResponseWriter)
 }
 
 func (w *openAICompactKeepaliveWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {

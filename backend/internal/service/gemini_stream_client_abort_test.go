@@ -70,7 +70,7 @@ func TestGeminiForwardNative_ClientDisconnectAfterFinalChunkBillsCollectedUsage(
 	svc, c, _ := newGeminiAbortingStreamService(t, "/v1beta/models/gemini-3-flash-preview:streamGenerateContent", reqBody, geminiAbortTextChunk+geminiAbortFinalChunk, true)
 
 	result, err := svc.forwardGeminiProxy(context.Background(), c, geminiSignalTestAccount(), "gemini-3-flash-preview", "streamGenerateContent", true, reqBody)
-	require.NoError(t, err)
+	require.ErrorIs(t, err, context.Canceled)
 	require.NotNil(t, result)
 	require.True(t, result.ClientDisconnect)
 	require.Equal(t, 10, result.Usage.InputTokens)
@@ -93,7 +93,11 @@ func TestGeminiForwardNative_UpstreamReadErrorWithLiveClientStaysError(t *testin
 
 	result, err := svc.forwardGeminiProxy(context.Background(), c, geminiSignalTestAccount(), "gemini-3-flash-preview", "streamGenerateContent", true, reqBody)
 	require.ErrorIs(t, err, io.ErrUnexpectedEOF)
-	require.Nil(t, result)
+	require.NotNil(t, result)
+	require.Equal(t, 10, result.Usage.InputTokens)
+	require.Equal(t, 5, result.Usage.OutputTokens)
+	require.False(t, result.ClientDisconnect)
+	require.Len(t, GetOpsStreamErrors(c), 1)
 }
 
 func TestGeminiForwardNative_ClientDisconnectBillsOnlyDeliveredImages(t *testing.T) {
@@ -102,7 +106,7 @@ func TestGeminiForwardNative_ClientDisconnectBillsOnlyDeliveredImages(t *testing
 	t.Run("image delivered before disconnect", func(t *testing.T) {
 		svc, c, _ := newGeminiAbortingStreamService(t, "/v1beta/models/gemini-3-pro-image:streamGenerateContent", reqBody, geminiAbortImageChunk, true)
 		result, err := svc.forwardGeminiProxy(context.Background(), c, geminiSignalTestAccount(), "gemini-3-pro-image", "streamGenerateContent", true, reqBody)
-		require.NoError(t, err)
+		require.ErrorIs(t, err, context.Canceled)
 		require.True(t, result.ClientDisconnect)
 		require.Equal(t, 1, result.ImageCount)
 	})
@@ -110,21 +114,21 @@ func TestGeminiForwardNative_ClientDisconnectBillsOnlyDeliveredImages(t *testing
 	t.Run("disconnect before the image arrives", func(t *testing.T) {
 		svc, c, _ := newGeminiAbortingStreamService(t, "/v1beta/models/gemini-3-pro-image:streamGenerateContent", reqBody, geminiAbortUsageChunk, true)
 		result, err := svc.forwardGeminiProxy(context.Background(), c, geminiSignalTestAccount(), "gemini-3-pro-image", "streamGenerateContent", true, reqBody)
-		require.NoError(t, err)
+		require.ErrorIs(t, err, context.Canceled)
 		require.True(t, result.ClientDisconnect)
 		require.Zero(t, result.ImageCount)
 		require.Equal(t, 2, result.Usage.OutputTokens)
 	})
 }
 
-func TestGeminiForwardNative_ClientDisconnectAfterFinishKeepsImageFallback(t *testing.T) {
-	// 结束分片已到达但图片不以 inlineData 回吐时，断开与正常完成同口径按模型名兜底。
+func TestGeminiForwardNative_ClientDisconnectAfterFinishKeepsFileDataImage(t *testing.T) {
+	// fileData 是实际图片输出，断开后仍按已经交付的图片计费。
 	finishWithoutInline := `data: {"candidates":[{"content":{"parts":[{"fileData":{"mimeType":"image/png","fileUri":"gs://bucket/cat.png"}}],"role":"model"},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":1290,"totalTokenCount":1300}}` + "\n\n"
 	reqBody := []byte(`{"contents":[{"role":"user","parts":[{"text":"draw a cat"}]}]}`)
 	svc, c, _ := newGeminiAbortingStreamService(t, "/v1beta/models/gemini-3-pro-image:streamGenerateContent", reqBody, finishWithoutInline, true)
 
 	result, err := svc.forwardGeminiProxy(context.Background(), c, geminiSignalTestAccount(), "gemini-3-pro-image", "streamGenerateContent", true, reqBody)
-	require.NoError(t, err)
+	require.ErrorIs(t, err, context.Canceled)
 	require.True(t, result.ClientDisconnect)
 	require.Equal(t, 1, result.ImageCount)
 }
@@ -136,7 +140,7 @@ func TestGeminiForwardNative_ClientDisconnectIgnoresTruncatedTrailingLine(t *tes
 	svc, c, _ := newGeminiAbortingStreamService(t, "/v1beta/models/gemini-3-flash-preview:streamGenerateContent", reqBody, complete+truncated, true)
 
 	result, err := svc.forwardGeminiProxy(context.Background(), c, geminiSignalTestAccount(), "gemini-3-flash-preview", "streamGenerateContent", true, reqBody)
-	require.NoError(t, err)
+	require.ErrorIs(t, err, context.Canceled)
 	require.True(t, result.ClientDisconnect)
 	require.Equal(t, 1000, result.Usage.InputTokens)
 	require.Equal(t, 300, result.Usage.OutputTokens)
@@ -165,7 +169,7 @@ func TestGeminiForwardNative_WriteFailureOnImageModelBillsNoImage(t *testing.T) 
 	}
 
 	result, err := svc.forwardGeminiProxy(context.Background(), c, geminiSignalTestAccount(), "gemini-3-pro-image", "streamGenerateContent", true, reqBody)
-	require.NoError(t, err)
+	require.ErrorIs(t, err, io.ErrClosedPipe)
 	require.True(t, result.ClientDisconnect)
 	require.Zero(t, result.ImageCount)
 }

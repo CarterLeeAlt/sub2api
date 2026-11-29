@@ -451,12 +451,12 @@
               <div v-else class="space-y-2">
                 <PricingEntryCard
                   v-for="(entry, idx) in section.model_pricing"
-                  :key="idx"
+                  :key="pricingEntryKey(entry)"
                   :entry="entry"
                   :platform="section.platform"
                   enable-time-pricing
                   enable-tier-multipliers
-                  @update="updatePricingEntry(sIdx, idx, $event)"
+                  @update="updatePricingEntry(entry, $event)"
                   @remove="removePricingEntry(sIdx, idx)"
                 />
               </div>
@@ -487,7 +487,7 @@
 
               <div
                 v-for="(rule, ruleIndex) in section.account_stats_pricing_rules"
-                :key="ruleIndex"
+                :key="pricingRuleKey(rule)"
                 class="space-y-3 rounded-lg border border-gray-200 p-4 dark:border-dark-600"
               >
                 <div class="flex items-center justify-between">
@@ -583,10 +583,10 @@
                   <div v-else class="space-y-2">
                     <PricingEntryCard
                       v-for="(entry, pIdx) in rule.pricing"
-                      :key="pIdx"
+                      :key="pricingEntryKey(entry)"
                       :entry="entry"
                       :platform="section.platform"
-                      @update="rule.pricing.splice(pIdx, 1, $event)"
+                      @update="updatePricingEntry(entry, $event)"
                       @remove="removeRulePricingEntry(sIdx, ruleIndex, pIdx)"
                     />
                   </div>
@@ -662,9 +662,12 @@ import Toggle from '@/components/common/Toggle.vue'
 import PricingEntryCard from '@/components/admin/channel/PricingEntryCard.vue'
 import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
 import { useKeyedDebouncedSearch } from '@/composables/useKeyedDebouncedSearch'
+import { createStableObjectKeyResolver } from '@/utils/stableObjectKey'
 
 const { t } = useI18n()
 const appStore = useAppStore()
+const pricingEntryKey = createStableObjectKeyResolver<PricingFormEntry>('channel-pricing')
+const pricingRuleKey = createStableObjectKeyResolver<FormPricingRule>('account-stats-pricing')
 
 // Web Search global enabled state (loaded once on mount)
 // Platforms that support the account-level Web Search emulation toggle
@@ -945,8 +948,8 @@ async function syncLatestModels(sectionIdx: number) {
   }
 }
 
-function updatePricingEntry(sectionIdx: number, idx: number, updated: PricingFormEntry) {
-  form.platforms[sectionIdx].model_pricing.splice(idx, 1, updated)
+function updatePricingEntry(entry: PricingFormEntry, updated: PricingFormEntry) {
+  Object.assign(entry, updated)
 }
 
 function removePricingEntry(sectionIdx: number, idx: number) {

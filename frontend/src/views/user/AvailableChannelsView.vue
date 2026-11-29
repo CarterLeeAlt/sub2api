@@ -21,7 +21,7 @@
 
           <div class="flex w-full flex-shrink-0 flex-wrap items-center justify-end gap-3 lg:w-auto">
             <button
-              @click="loadChannels"
+              @click="refreshAll"
               :disabled="loading"
               class="btn btn-secondary"
               :title="t('common.refresh', 'Refresh')"
@@ -30,18 +30,20 @@
             </button>
           </div>
         </div>
+        <p v-if="channelsFailed" role="alert" class="mt-3 text-sm text-amber-700 dark:text-amber-400">{{ t(channels === null ? 'availableChannels.loadFailed' : 'availableChannels.refreshFailed') }}</p>
+        <p v-if="ratesFailed" role="alert" class="mt-3 text-sm text-amber-700 dark:text-amber-400">{{ t(userGroupRates === null ? 'availableChannels.ratesLoadFailed' : 'availableChannels.ratesRefreshFailed') }}</p>
       </template>
 
       <template #table>
         <AvailableChannelsTable
           :columns="columnLabels"
           :rows="filteredChannels"
-          :loading="loading"
+          :loading="loadingChannels && channels === null"
           :user-group-rates="userGroupRates"
           pricing-key-prefix="availableChannels.pricing"
           :no-pricing-label="t('availableChannels.noPricing')"
           :no-models-label="t('availableChannels.noModels')"
-          :empty-label="t('availableChannels.empty')"
+          :empty-label="t(channelsFailed && channels === null ? 'availableChannels.loadFailed' : 'availableChannels.empty')"
         />
       </template>
     </TablePageLayout>
@@ -59,15 +61,16 @@ import Icon from '@/components/icons/Icon.vue'
 import AvailableChannelsTable from '@/components/channels/AvailableChannelsTable.vue'
 import userChannelsAPI, { type UserAvailableChannel } from '@/api/channels'
 import userGroupsAPI from '@/api/groups'
-import { useAppStore } from '@/stores/app'
-import { extractApiErrorMessage } from '@/utils/apiError'
 
 const { t } = useI18n()
-const appStore = useAppStore()
 
-const channels = ref<UserAvailableChannel[]>([])
-const userGroupRates = ref<Record<number, number>>({})
-const loading = ref(false)
+const channels = ref<UserAvailableChannel[] | null>(null)
+const userGroupRates = ref<Record<number, number> | null>(null)
+const loadingChannels = ref(false)
+const loadingRates = ref(false)
+const loading = computed(() => loadingChannels.value || loadingRates.value)
+const channelsFailed = ref(false)
+const ratesFailed = ref(false)
 const searchQuery = ref('')
 
 const columnLabels = computed(() => ({
@@ -86,8 +89,8 @@ const columnLabels = computed(() => ({
  */
 const filteredChannels = computed(() => {
   const q = searchQuery.value.trim().toLowerCase()
-  if (!q) return channels.value
-  return channels.value
+  if (!q) return channels.value ?? []
+  return (channels.value ?? [])
     .map((ch) => {
       const nameHit = ch.name.toLowerCase().includes(q)
       const descHit = (ch.description || '').toLowerCase().includes(q)
@@ -107,28 +110,40 @@ const filteredChannels = computed(() => {
 const beginChannelsRequest = useLatestRequest()
 async function loadChannels() {
   const current = beginChannelsRequest()
-  loading.value = true
+  loadingChannels.value = true
   try {
-    // 渠道列表和用户专属倍率并发拉取。专属倍率失败不阻塞渠道展示——
-    // 失败时只是无法渲染专属倍率角标，降级为仅显示默认倍率。
-    const [list, rates] = await Promise.all([
-      userChannelsAPI.getAvailable(),
-      userGroupsAPI.getUserGroupRates().catch((err: unknown) => {
-        console.error('Failed to load user group rates:', err)
-        return {} as Record<number, number>
-      }),
-    ])
+    const list = await userChannelsAPI.getAvailable()
     if (!current()) return
     channels.value = list
-    userGroupRates.value = rates
+    channelsFailed.value = false
   } catch (err: unknown) {
     if (!current()) return
-    appStore.showError(extractApiErrorMessage(err, t('common.error')))
+    channelsFailed.value = true
+    console.error('Failed to load available channels:', err)
   } finally {
-    if (current()) loading.value = false
+    if (current()) loadingChannels.value = false
   }
 }
 
-onMounted(loadChannels)
-usePageVisible(loadChannels)
+const beginRatesRequest = useLatestRequest()
+async function loadRates() {
+  const current = beginRatesRequest()
+  loadingRates.value = true
+  try {
+    const rates = await userGroupsAPI.getUserGroupRates()
+    if (!current()) return
+    userGroupRates.value = rates
+    ratesFailed.value = false
+  } catch (err: unknown) {
+    if (!current()) return
+    ratesFailed.value = true
+    console.error('Failed to load user group rates:', err)
+  } finally {
+    if (current()) loadingRates.value = false
+  }
+}
+
+const refreshAll = () => { void loadChannels(); void loadRates() }
+onMounted(refreshAll)
+usePageVisible(refreshAll)
 </script>

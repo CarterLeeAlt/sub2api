@@ -96,12 +96,12 @@ func TestClearOpenAICodexQuotaRateLimitRequiresExactGenerations(t *testing.T) {
 				regexp.QuoteMeta("AND (temp_unschedulable_until IS NULL OR temp_unschedulable_until <= NOW())")+`.*`+
 				regexp.QuoteMeta("INSERT INTO scheduler_outbox")).
 				WithArgs(service.OpenAICodexRateLimitStateExtraKey, int64(42), service.PlatformOpenAI, service.AccountTypeOAuth,
-					limitedAt, resetAt, stateJSON, generation, service.SchedulerOutboxEventAccountChanged).
+					limitedAt, resetAt, stateJSON, generation, service.SchedulerOutboxEventAccountChanged, sqlmock.AnyArg(), sqlmock.AnyArg(), nil).
 				WillReturnResult(sqlmock.NewResult(0, tt.affected))
 
 			repo := newAccountRepositoryWithSQL(nil, db, nil)
 			cleared, err := repo.ClearOpenAICodexQuotaRateLimitIfSnapshotUnchanged(
-				context.Background(), 42, limitedAt, resetAt, stateJSON, generation,
+				context.Background(), 42, &service.Account{ID: 42, Platform: service.PlatformOpenAI, Type: service.AccountTypeOAuth}, limitedAt, resetAt, stateJSON, generation,
 			)
 			require.NoError(t, err)
 			require.Equal(t, tt.wantCleared, cleared)
@@ -118,7 +118,7 @@ func TestOpenAICodexQuotaRateLimitRepositoryRejectsInvalidState(t *testing.T) {
 
 	require.Error(t, repo.SetOpenAICodexQuotaRateLimited(context.Background(), 43, time.Now(), `{`))
 	cleared, err := repo.ClearOpenAICodexQuotaRateLimitIfSnapshotUnchanged(
-		context.Background(), 43, time.Now(), time.Now(), `{`, "generation",
+		context.Background(), 43, &service.Account{ID: 43, Platform: service.PlatformOpenAI, Type: service.AccountTypeOAuth}, time.Now(), time.Now(), `{`, "generation",
 	)
 	require.NoError(t, err)
 	require.False(t, cleared)

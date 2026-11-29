@@ -54,7 +54,7 @@
       <!-- Remove button (always visible, stop propagation) -->
       <button
         type="button"
-        @click.stop="emit('remove')"
+        @click.stop="removeEntry"
         class="flex-shrink-0 rounded p-1 text-gray-400 hover:text-red-500"
       >
         <Icon name="trash" size="sm" />
@@ -87,12 +87,7 @@
             </label>
             <Select
               :modelValue="entry.billing_mode"
-              @update:modelValue="emit('update', {
-                ...entry,
-                billing_mode: $event as BillingMode,
-                intervals: [],
-                time_pricing: { ...entry.time_pricing, periods: [] },
-              })"
+              @update:modelValue="updateBillingMode($event as BillingMode)"
               :options="billingModeOptions"
               class="mt-1"
             />
@@ -106,6 +101,14 @@
             {{ t('admin.channels.form.defaultPrices') }}
             <span class="ml-1 font-normal text-gray-400">$/MTok</span>
           </label>
+          <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">{{ t(props.platform === 'openai' ? 'admin.channels.form.defaultPricingSourceOpenAI' : 'admin.channels.form.defaultPricingSource') }}</p>
+          <div v-if="defaultPricingLookup" data-testid="default-pricing-lookup" class="mt-2 space-y-1 rounded-md bg-white p-2 text-xs leading-relaxed text-gray-500 dark:bg-dark-700 dark:text-gray-400">
+            <p>{{ t('admin.channels.form.defaultPricingLookup') }} · {{ t(`admin.channels.platformPricing.${defaultPricingLookup.source}`) }} · Standard / {{ t('admin.channels.form.shortContext') }}</p>
+            <p v-if="defaultPricingLookup.version" class="break-all">{{ t('admin.channels.platformPricing.version') }}：{{ defaultPricingLookup.version }}</p>
+            <p v-if="!defaultPricingLookup.found">{{ t('admin.channels.form.defaultPricingUnavailable') }}</p>
+            <p v-if="defaultPricingLookup.cache_read_endpoints?.length" class="break-words">{{ t('admin.channels.form.defaultPricingCacheEndpoints', { endpoints: defaultPricingLookup.cache_read_endpoints.join('、') }) }}</p>
+            <p>{{ t('admin.channels.form.defaultPricingLookupHint') }}</p>
+          </div>
           <div class="pricing-default-grid mt-1 grid gap-2">
             <div>
               <label class="text-xs text-gray-400">{{ t('admin.channels.form.inputPrice') }}</label>
@@ -277,7 +280,7 @@
               v-if="Object.keys(entry.reasoning_effort_multipliers || {}).length"
               type="button"
               class="text-xs text-gray-500 hover:text-red-500"
-              @click="emit('update', { ...entry, reasoning_effort_multipliers: null })"
+              @click="clearReasoningEffortMultipliers"
             >
               {{ t('admin.channels.form.clearReasoningEffortMultipliers') }}
             </button>
@@ -310,7 +313,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed } from 'vue'
+import { ref, computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Select from '@/components/common/Select.vue'
 import Icon from '@/components/icons/Icon.vue'
@@ -320,8 +323,9 @@ import TimePricingSection from './TimePricingSection.vue'
 import type { PricingFormEntry, IntervalFormEntry } from './types'
 import { perTokenToMTok, getPlatformTagClass, isValidPositiveMultiplier, validateReasoningEffortMultipliers } from './types'
 import { REASONING_EFFORT_LEVELS, type ReasoningEffortLevel } from '@/constants/channel'
-import type { BillingMode } from '@/api/admin/channels'
+import type { BillingMode, ModelDefaultPricing } from '@/api/admin/channels'
 import channelsAPI from '@/api/admin/channels'
+import { useLatestRequest } from '@/composables/useLatestRequest'
 
 const { t } = useI18n()
 
@@ -344,6 +348,48 @@ const emit = defineEmits<{
 
 // Collapse state: entries with existing models default to collapsed
 const collapsed = ref(props.entry.models.length > 0)
+const nextDefaultPricingRequest = useLatestRequest()
+const defaultPricingLookup = ref<ModelDefaultPricing | null>(null)
+function beginDefaultPricingRequest() {
+  defaultPricingLookup.value = null
+  return nextDefaultPricingRequest()
+}
+const fieldEdits: Partial<Record<keyof PricingFormEntry, number>> = {}
+const defaultPriceFields = [
+  'input_price', 'output_price', 'cache_write_price', 'cache_write_1h_price',
+  'cache_write_12h_price', 'cache_read_price', 'image_input_price', 'image_output_price',
+] as const
+
+// Selection changes invalidate pending prices even if the user switches back.
+watch(
+  () => [props.entry, props.platform, props.entry.billing_mode, ...props.entry.models],
+  () => { beginDefaultPricingRequest() },
+  { flush: 'sync' },
+)
+
+function markFieldEdited(field: keyof PricingFormEntry) {
+  fieldEdits[field] = (fieldEdits[field] ?? 0) + 1
+}
+
+function updateBillingMode(mode: BillingMode) {
+  beginDefaultPricingRequest()
+  emit('update', {
+    ...props.entry,
+    billing_mode: mode,
+    intervals: [],
+    time_pricing: { ...props.entry.time_pricing, periods: [] },
+  })
+}
+
+function removeEntry() {
+  beginDefaultPricingRequest()
+  emit('remove')
+}
+
+function clearReasoningEffortMultipliers() {
+  markFieldEdited('reasoning_effort_multipliers')
+  emit('update', { ...props.entry, reasoning_effort_multipliers: null })
+}
 
 const billingModeOptions = computed(() => [
   { value: 'token', label: t('admin.channels.billingMode.token') },
@@ -362,6 +408,7 @@ const reasoningEffortMultiplierError = computed(() =>
 )
 
 function updateReasoningEffortMultiplier(effort: ReasoningEffortLevel, value: string) {
+  markFieldEdited('reasoning_effort_multipliers')
   const multipliers = { ...props.entry.reasoning_effort_multipliers }
   if (value === '') delete multipliers[effort]
   else multipliers[effort] = value
@@ -372,6 +419,7 @@ function updateReasoningEffortMultiplier(effort: ReasoningEffortLevel, value: st
 }
 
 function emitField(field: keyof PricingFormEntry, value: string) {
+  markFieldEdited(field)
   emit('update', { ...props.entry, [field]: value === '' ? null : value })
 }
 
@@ -423,37 +471,44 @@ function removeInterval(idx: number) {
 async function onModelsUpdate(newModels: string[]) {
   const oldModels = props.entry.models
   emit('update', { ...props.entry, models: newModels })
+  const current = beginDefaultPricingRequest()
 
   // 仅在「空条目首次加入单个模型」时自动填充默认价：
-  // 条目已有模型时（即使价格留空、按各模型的官方默认价回退）追加模型不应改写整条价格，
+  // 条目已有模型时（即使价格留空、按当前计费默认价回退）追加模型不应改写整条价格，
   // 一次加入多个模型也不应把第一个模型的价格套用到整条，否则条目内所有模型都会被静默改价。
   const addedModels = newModels.filter(m => !oldModels.includes(m))
-  if (oldModels.length !== 0 || addedModels.length !== 1) return
+  if (oldModels.length !== 0 || newModels.length !== 1 || addedModels.length !== 1 || props.entry.billing_mode !== 'token') return
 
   // 检查是否所有价格字段都为空
   const e = props.entry
-  const hasPrice = e.input_price != null || e.output_price != null ||
-                   e.cache_write_price != null || e.cache_write_1h_price != null || e.cache_write_12h_price != null || e.cache_read_price != null
+  const hasPrice = defaultPriceFields.some(field => e[field] != null && e[field] !== '')
   if (hasPrice) return
+  const editsAtRequest = { ...fieldEdits }
+  const platform = props.platform
+  const model = addedModels[0]
 
   // 查询第一个新增模型的默认价格
   try {
-    const result = await channelsAPI.getModelDefaultPricing(addedModels[0])
-    if (result.found) {
-      emit('update', {
-        ...props.entry,
-        models: newModels,
-        input_price: perTokenToMTok(result.input_price ?? null),
-        output_price: perTokenToMTok(result.output_price ?? null),
-        cache_write_price: perTokenToMTok(result.cache_write_price ?? null),
-        cache_write_1h_price: perTokenToMTok(result.cache_write_1h_price ?? null),
-        cache_write_12h_price: perTokenToMTok(result.cache_write_12h_price ?? null),
-        cache_read_price: perTokenToMTok(result.cache_read_price ?? null),
-        image_input_price: perTokenToMTok(result.image_input_price ?? null),
-        image_output_price: perTokenToMTok(result.image_output_price ?? null),
-        reasoning_effort_multipliers: props.entry.reasoning_effort_multipliers ?? result.reasoning_effort_multipliers ?? null,
-      })
+    const result = await channelsAPI.getModelDefaultPricing(model, platform)
+    if (!current() || props.entry !== e || props.platform !== platform ||
+        e.billing_mode !== 'token' || e.models.length !== 1 || e.models[0] !== model) return
+    if (platform === 'openai' && result.source) defaultPricingLookup.value = result
+    if (!result.found) return
+
+    const updated = { ...e }
+    let changed = false
+    for (const field of defaultPriceFields) {
+      if (result[field] != null && (e[field] == null || e[field] === '') && fieldEdits[field] === editsAtRequest[field]) {
+        updated[field] = perTokenToMTok(result[field])
+        changed = true
+      }
     }
+    if (e.reasoning_effort_multipliers == null && result.reasoning_effort_multipliers != null &&
+        fieldEdits.reasoning_effort_multipliers === editsAtRequest.reasoning_effort_multipliers) {
+      updated.reasoning_effort_multipliers = { ...result.reasoning_effort_multipliers }
+      changed = true
+    }
+    if (changed) emit('update', updated)
   } catch {
     // 查询失败不影响用户操作
   }

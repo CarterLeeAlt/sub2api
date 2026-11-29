@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
+	pkghttputil "github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/opsdelivery"
@@ -368,6 +369,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 	var firstTokenMs *int
 	responseID := ""
 	imageCount := 0
+	imageOutputObserved := false
 	var imageOutputSizes []string
 	for {
 		actualModel := strings.TrimSpace(gjson.GetBytes(body, "model").String())
@@ -394,9 +396,15 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 		if resp.StatusCode >= 400 {
 			// Peek only to identify an invalid task. Restore the body so the existing
 			// passthrough error handling sees the same response after recovery fails.
-			probeBody := s.readUpstreamErrorBody(resp)
+			probeBody := s.readUpstreamErrorBody(resp, c)
 			_ = resp.Body.Close()
 			resp.Body = io.NopCloser(bytes.NewReader(probeBody))
+			if metered := meteredOpenAIHTTPFailure(account, resp, probeBody, upstreamSentModel(reqModel, upstreamPassthroughModel)); metered != nil {
+				metered.UsageCompletedAt = observedOpenAIUsageCompleted(c)
+				metered.UsageCompletionUnknown = metered.UsageCompletedAt.IsZero()
+				metered.ServiceTier = extractOpenAIServiceTierFromBody(body)
+				return metered, s.handleErrorResponsePassthrough(ctx, resp, c, account, body, probeBody)
+			}
 			if retryBody, reason, changed, retryErr := normalizeOpenAIResponsesRejectedFieldRetryBody(resp.StatusCode, body, probeBody); retryErr != nil {
 				return nil, fmt.Errorf("normalize passthrough rejected Responses field retry body: %w", retryErr)
 			} else if changed && rejectedFieldRetryState.Allow(retryBody) {
@@ -473,7 +481,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 					}
 					return nil, s.handleErrorResponsePassthrough(ctx, compactResp, c, account, body, compactBody)
 				}
-				if result == nil || !recordInterruptedResponsesUsage(c, handleErr, result.usage, result.imageCount, 0) {
+				if result == nil || !recordInterruptedResponsesUsage(handleErr, result.usage, result.imageCount, 0) {
 					_ = resp.Body.Close()
 					return nil, handleErr
 				}
@@ -483,6 +491,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 			firstTokenMs = result.firstTokenMs
 			responseID = strings.TrimSpace(result.responseID)
 			imageCount = result.imageCount
+			imageOutputObserved = result.imageOutputObserved
 			imageOutputSizes = result.imageOutputSizes
 		} else {
 			result, handleErr := s.handleNonStreamingResponsePassthrough(ctx, resp, c, account, reqModel, upstreamPassthroughModel)
@@ -503,12 +512,16 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 					}
 					return nil, s.handleErrorResponsePassthrough(ctx, compactResp, c, account, body, compactBody)
 				}
-				_ = resp.Body.Close()
-				return nil, handleErr
+				if result == nil || !recordInterruptedResponsesUsage(handleErr, result.usage, result.imageCount, 0) {
+					_ = resp.Body.Close()
+					return nil, handleErr
+				}
+				terminalErr = handleErr
 			}
 			usage = result.usage
 			responseID = strings.TrimSpace(result.responseID)
 			imageCount = result.imageCount
+			imageOutputObserved = result.imageOutputObserved
 			imageOutputSizes = result.imageOutputSizes
 		}
 		break
@@ -531,6 +544,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 	}
 
 	forwardResult := &OpenAIForwardResult{
+		ImageOutputObserved:           imageOutputObserved,
 		RequestID:                     resp.Header.Get("x-request-id"),
 		UpstreamHeaders:               resp.Header,
 		ResponseID:                    responseID,
@@ -547,7 +561,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 		Duration:                      time.Since(startTime),
 		FirstTokenMs:                  firstTokenMs,
 	}
-	if imageCount > 0 {
+	if imageOutputObserved || imageCount > 0 {
 		forwardResult.ImageCount = imageCount
 		forwardResult.ImageSize = imageSizeTier
 		forwardResult.ImageInputSize = imageInputSize
@@ -847,7 +861,7 @@ func writeOpenAIPassthroughErrorEnvelope(c *gin.Context, downstreamStatus int, u
 			"message": message,
 		},
 	})
-	if writeOpenAICompactSSEBridge(c, downstreamStatus, body) {
+	if handled, _ := writeOpenAICompactSSEBridge(c, downstreamStatus, body); handled {
 		return
 	}
 	// passthrough SSE keepalive（startOpenAISSEKeepalive，与 compact 心跳共用同一
@@ -1019,7 +1033,7 @@ func writeOpenAIPassthroughStructuredErrorEnvelope(
 	}
 
 	payload, _ := json.Marshal(gin.H{"error": errorPayload})
-	if writeOpenAICompactSSEBridge(c, downstreamStatus, payload) {
+	if handled, _ := writeOpenAICompactSSEBridge(c, downstreamStatus, payload); handled {
 		return
 	}
 	writeOpenAIPassthroughErrorHeaders(c.Writer.Header(), upstreamHeaders)
@@ -1243,14 +1257,16 @@ func collectOpenAIPassthroughTimeoutHeaders(h http.Header) []string {
 }
 
 type openaiStreamingResultPassthrough struct {
-	usage            *OpenAIUsage
-	firstTokenMs     *int
-	responseID       string
-	imageCount       int
-	imageOutputSizes []string
+	imageOutputObserved bool
+	usage               *OpenAIUsage
+	firstTokenMs        *int
+	responseID          string
+	imageCount          int
+	imageOutputSizes    []string
 }
 
 type openaiNonStreamingResultPassthrough struct {
+	imageOutputObserved bool
 	*OpenAIUsage
 	usage            *OpenAIUsage
 	responseID       string
@@ -2190,14 +2206,14 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 	w := c.Writer
 	downstreamCapture := opsdelivery.ClaimDownstream(w)
 	defer downstreamCapture.Close()
-	flusher, ok := w.(http.Flusher)
-	if !ok {
+	if _, ok := w.(http.Flusher); !ok {
 		return nil, errors.New("streaming not supported")
 	}
 
 	usage := &OpenAIUsage{}
 	var usageReport openAIUsageReport
 	imageCounter := newOpenAIImageOutputCounter()
+	var deliveredImages openAIImageDeliveryCounter
 	var firstTokenMs *int
 	responseID := ""
 	ttftMode := s.openAITTFTMode(ctx)
@@ -2270,14 +2286,25 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 			return
 		}
 		downstreamCapture.Commit()
-		flusher.Flush()
+		if err := pkghttputil.FlushResponse(w); err != nil {
+			clientDisconnected = true
+			return
+		}
+		deliveredImages.ConfirmFlushed()
 		flushPending = false
 	}
 	defer flushPendingOutput()
+	writeLine := func(line string) error {
+		n, err := io.WriteString(w, line+"\n")
+		if err == nil && n != len(line)+1 {
+			return io.ErrShortWrite
+		}
+		return err
+	}
 	writePendingLines := func() bool {
 		pendingEvent := ""
 		for _, pending := range pendingLines {
-			if _, err := fmt.Fprintln(w, pending); err != nil {
+			if err := writeLine(pending); err != nil {
 				clientDisconnected = true
 				logger.LegacyPrintf("service.openai_gateway", "[OpenAI passthrough] Client disconnected during streaming, continue draining upstream for usage: account=%d", account.ID)
 				return false
@@ -2286,6 +2313,7 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 				pendingEvent = event
 			}
 			observeDownstreamLine(downstreamCapture, pending, pendingEvent)
+			deliveredImages.ObserveLine(pending)
 			if pending == "" {
 				pendingEvent = ""
 			}
@@ -2314,7 +2342,8 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 		flushPendingOutput()
 	}
 
-	scanner := bufio.NewScanner(resp.Body)
+	readTracker := &openAIUsageReadTracker{Reader: resp.Body}
+	scanner := bufio.NewScanner(readTracker)
 	maxLineSize := defaultMaxLineSize
 	if s.cfg != nil && s.cfg.Gateway.MaxLineSize > 0 {
 		maxLineSize = s.cfg.Gateway.MaxLineSize
@@ -2328,16 +2357,19 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 
 	needModelReplace := strings.TrimSpace(originalModel) != "" && strings.TrimSpace(mappedModel) != "" && strings.TrimSpace(originalModel) != strings.TrimSpace(mappedModel)
 	resultWithUsage := func() *openaiStreamingResultPassthrough {
+		flushPendingOutput()
 		return &openaiStreamingResultPassthrough{
-			usage:            usage,
-			firstTokenMs:     firstTokenMs,
-			responseID:       responseID,
-			imageCount:       imageCounter.Count(),
-			imageOutputSizes: imageCounter.Sizes(),
+			imageOutputObserved: imageCounter.Count() > 0,
+			usage:               usage,
+			firstTokenMs:        firstTokenMs,
+			responseID:          responseID,
+			imageCount:          deliveredImages.count,
+			imageOutputSizes:    deliveredImages.sizes,
 		}
 	}
 
 	for documentScanner.Scan() {
+		receivedAt := readTracker.receivedAt
 		line := documentScanner.Text()
 		if eventType, ok := extractOpenAISSEEventLine(line); ok {
 			pendingSSEEventType = eventType
@@ -2349,6 +2381,7 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 		if data, ok := extractOpenAISSEDataLine(line); ok {
 			dataBytes := []byte(data)
 			trimmedData := strings.TrimSpace(data)
+			markOpenAIUsageTerminal(c, data, effectiveOpenAISSEEventType(dataBytes, pendingSSEEventType), receivedAt)
 			rawEventType := effectiveOpenAISSEEventType(dataBytes, pendingSSEEventType)
 			observer.ObserveOpenAI(dataBytes, rawEventType)
 			if needModelReplace {
@@ -2542,11 +2575,12 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 					continue
 				}
 			}
-			if _, err := fmt.Fprintln(w, line); err != nil {
+			if err := writeLine(line); err != nil {
 				clientDisconnected = true
 				logger.LegacyPrintf("service.openai_gateway", "[OpenAI passthrough] Client disconnected during streaming, continue draining upstream for usage: account=%d", account.ID)
 			} else {
 				observeDownstreamLine(downstreamCapture, line, pendingSSEEventType)
+				deliveredImages.ObserveLine(line)
 				clientOutputStarted = true
 				flushPending = true
 				if line == "" {
@@ -2577,7 +2611,11 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 	ensureResponseFailedTerminal()
 	writeInterrupted := func() {
 		if !clientDisconnected {
-			_, _ = fmt.Fprint(w, "\n", buildOpenAIResponseFailedSSE(responseID, originalModel, createdAtTracker.Value(), nil, "Upstream response stream was interrupted"))
+			if _, err := fmt.Fprint(w, "\n", buildOpenAIResponseFailedSSE(responseID, originalModel, createdAtTracker.Value(), nil, "Upstream response stream was interrupted")); err != nil {
+				clientDisconnected = true
+				return
+			}
+			deliveredImages.ObserveLine("")
 			flushPending = true
 			flushPendingOutput()
 			MarkResponseCommitted(c)
@@ -2655,10 +2693,12 @@ func (s *OpenAIGatewayService) handleNonStreamingResponsePassthrough(
 	originalModel string,
 	mappedModel string,
 ) (*openaiNonStreamingResultPassthrough, error) {
-	body, err := ReadUpstreamResponseBody(resp.Body, s.cfg, c, openAITooLargeError)
+	readTracker := &openAIUsageReadTracker{Reader: resp.Body, onRead: observeOpenAIUsageBufferedRead(c)}
+	body, err := ReadUpstreamResponseBody(readTracker, s.cfg, c, openAITooLargeError)
 	if err != nil {
 		return nil, err
 	}
+	markOpenAIUsageBufferedBody(c, body, readTracker.receivedAt)
 	observer := upstreamResponseModelObserverFromContext(c)
 	if observer == nil {
 		observer = beginUpstreamResponseModelObservation(c)
@@ -2705,16 +2745,21 @@ func (s *OpenAIGatewayService) handleNonStreamingResponsePassthrough(
 	if err != nil {
 		return nil, fmt.Errorf("restore OpenAI Responses client tools: %w", err)
 	}
-	if !writeOpenAICompactSSEBridge(c, resp.StatusCode, body) {
-		c.Data(resp.StatusCode, contentType, body)
+	images := newOpenAIImageOutputCounter()
+	images.AddJSONResponse(body)
+	delivered := writeOpenAIResponsesBody(c, resp.StatusCode, contentType, body)
+	imageCount, imageSizes := 0, []string(nil)
+	if delivered {
+		imageCount, imageSizes = images.Count(), images.Sizes()
 	}
-	logOpenAISuccessMissingUsage(ctx, c, account, resp, usage, "json", false, zap.String("usage_report", usageReport.String()))
+	logOpenAISuccessMissingUsage(ctx, c, account, resp, usage, "json", !delivered, zap.String("usage_report", usageReport.String()))
 	return &openaiNonStreamingResultPassthrough{
-		OpenAIUsage:      usage,
-		usage:            usage,
-		responseID:       extractOpenAIResponseIDFromJSONBytes(body),
-		imageCount:       countOpenAIResponseImageOutputsFromJSONBytes(body),
-		imageOutputSizes: collectOpenAIResponseImageOutputSizesFromJSONBytes(body),
+		imageOutputObserved: images.Count() > 0,
+		OpenAIUsage:         usage,
+		usage:               usage,
+		responseID:          extractOpenAIResponseIDFromJSONBytes(body),
+		imageCount:          imageCount,
+		imageOutputSizes:    imageSizes,
 	}, nil
 }
 
@@ -2725,22 +2770,30 @@ func (s *OpenAIGatewayService) handleNonStreamingResponsePassthrough(
 func (s *OpenAIGatewayService) handlePassthroughSSEToJSON(resp *http.Response, c *gin.Context, account *Account, body []byte, originalModel string, mappedModel string) (*openaiNonStreamingResultPassthrough, error) {
 	bodyText := string(body)
 	terminalType, terminalPayload, terminalOK := extractOpenAISSETerminalEvent(bodyText)
+	usage, usageReport := s.parseSSEUsageFromBody(bodyText)
 	if terminalOK && (terminalType == "response.failed" || terminalType == "error") {
 		msg := extractOpenAISSEErrorMessage(terminalPayload)
 		if msg == "" {
 			msg = "Upstream compact response failed"
 		}
-		if compactErr := newOpenAICompactFallbackSignal(c, terminalPayload, msg); compactErr != nil {
-			return nil, compactErr
+		if !openAIUsageHasTokens(usage) {
+			if compactErr := newOpenAICompactFallbackSignal(c, terminalPayload, msg); compactErr != nil {
+				return nil, compactErr
+			}
+			if failoverErr := s.nonStreamingTerminalFailureFailover(c, resp, account, true, terminalType, terminalPayload, msg, mappedModel); failoverErr != nil {
+				return nil, failoverErr
+			}
 		}
-		if failoverErr := s.nonStreamingTerminalFailureFailover(c, resp, account, true, terminalType, terminalPayload, msg, mappedModel); failoverErr != nil {
-			return nil, failoverErr
+		terminalErr := s.writeOpenAINonStreamingProtocolError(resp, c, msg)
+		if openAIUsageHasTokens(usage) {
+			return &openaiNonStreamingResultPassthrough{OpenAIUsage: usage, usage: usage,
+				responseID:          extractOpenAIResponseIDFromJSONBytes(terminalPayload),
+				imageOutputObserved: countOpenAIImageOutputsFromSSEBody(bodyText) > 0}, terminalErr
 		}
-		return nil, s.writeOpenAINonStreamingProtocolError(resp, c, msg)
+		return nil, terminalErr
 	}
 	finalResponse, ok := extractOpenAINonStreamingFinalResponse(bodyText, terminalType, terminalPayload)
 
-	usage, usageReport := s.parseSSEUsageFromBody(bodyText)
 	if ok {
 		// When the terminal event has an empty output array, reconstruct
 		// output from accumulated delta events so the client gets full content.
@@ -2786,19 +2839,27 @@ func (s *OpenAIGatewayService) handlePassthroughSSEToJSON(resp *http.Response, c
 			contentType = "text/event-stream"
 		}
 	}
-	if !writeOpenAICompactSSEBridge(c, resp.StatusCode, body) {
-		if ok {
-			c.Writer.Header().Set("Content-Type", contentType)
-		}
-		c.Data(resp.StatusCode, contentType, body)
+	if ok {
+		c.Writer.Header().Set("Content-Type", contentType)
+	}
+	images := newOpenAIImageOutputCounter()
+	if ok {
+		images.AddJSONResponse(body)
+	} else {
+		images.AddSSEBody(string(body))
+	}
+	imageCount, imageSizes := 0, []string(nil)
+	if writeOpenAIResponsesBody(c, resp.StatusCode, contentType, body) {
+		imageCount, imageSizes = images.Count(), images.Sizes()
 	}
 
 	return &openaiNonStreamingResultPassthrough{
-		OpenAIUsage:      usage,
-		usage:            usage,
-		responseID:       extractOpenAIResponseIDFromJSONBytes(body),
-		imageCount:       countOpenAIImageOutputsFromSSEBody(bodyText),
-		imageOutputSizes: collectOpenAIImageOutputSizesFromSSEBody(bodyText),
+		imageOutputObserved: countOpenAIImageOutputsFromSSEBody(bodyText) > 0,
+		OpenAIUsage:         usage,
+		usage:               usage,
+		responseID:          extractOpenAIResponseIDFromJSONBytes(body),
+		imageCount:          imageCount,
+		imageOutputSizes:    imageSizes,
 	}, nil
 }
 

@@ -144,13 +144,13 @@ type AccountSchedulingThresholdPauseRepository interface {
 }
 
 // AccountSchedulingThresholdSnapshotPauseRepository adds the quota generation
-// to a threshold-pause reconciliation CAS. Recovery decisions based on a WHAM
-// snapshot must use this interface so an older usage response cannot clear a
-// pause after a newer snapshot has already been persisted.
+// and credential identity to a threshold-pause reconciliation CAS. Recovery
+// decisions cannot cross a newer observation or a concurrent reauthorization.
 type AccountSchedulingThresholdSnapshotPauseRepository interface {
 	ReconcileAccountSchedulingThresholdPauseIfSnapshotUnchanged(
 		ctx context.Context,
 		accountID int64,
+		expectedIdentity *Account,
 		expectedReason string,
 		expectedWhamUpdatedAt string,
 		until *time.Time,
@@ -173,6 +173,7 @@ type OpenAICodexWhamSnapshotRepository interface {
 	UpdateOpenAICodexWhamSnapshotIfNewer(
 		ctx context.Context,
 		accountID int64,
+		expectedIdentity *Account,
 		expectedWhamUpdatedAt string,
 		updates map[string]any,
 	) (bool, error)
@@ -186,9 +187,16 @@ type OpenAIResetCreditSnapshotRepository interface {
 	UpdateOpenAIResetCreditSnapshotIfNewer(
 		ctx context.Context,
 		accountID int64,
+		expectedIdentity *Account,
 		expectedFetchedAt string,
 		snapshot *OpenAIResetCreditSnapshot,
 	) (bool, error)
+}
+
+// OpenAIQuotaResetRecoveryRepository compares both the identity and runtime
+// state observed by the reset request before clearing local account limits.
+type OpenAIQuotaResetRecoveryRepository interface {
+	RecoverOpenAIQuotaResetIfUnchanged(ctx context.Context, expected *Account) (bool, error)
 }
 
 // OpenAICodexQuotaRateLimitWriter atomically stores an account-level quota 429
@@ -203,6 +211,7 @@ type OpenAICodexQuotaRateLimitRecoveryRepository interface {
 	ClearOpenAICodexQuotaRateLimitIfSnapshotUnchanged(
 		ctx context.Context,
 		accountID int64,
+		expectedIdentity *Account,
 		observedLimitedAt time.Time,
 		observedResetAt time.Time,
 		expectedStateJSON string,
@@ -325,8 +334,8 @@ func NewAccountService(accountRepo AccountRepository, groupRepo GroupRepository)
 
 // Create 创建账号
 func (s *AccountService) Create(ctx context.Context, req CreateAccountRequest) (*Account, error) {
-	if !isConcreteRequestPlatform(req.Platform) {
-		return nil, infraerrors.BadRequest("INVALID_ACCOUNT_PLATFORM", "account platform is not supported")
+	if err := ValidateAccountPlatform(req.Platform); err != nil {
+		return nil, err
 	}
 	// 验证分组是否存在（如果指定了分组）
 	if len(req.GroupIDs) > 0 {
@@ -423,6 +432,9 @@ func (s *AccountService) Update(ctx context.Context, id int64, req UpdateAccount
 	account, err := s.accountRepo.GetByID(ctx, id)
 	if err != nil {
 		return nil, fmt.Errorf("get account: %w", err)
+	}
+	if err := ValidateAccountPlatform(account.Platform); err != nil {
+		return nil, err
 	}
 
 	// 更新字段
@@ -569,6 +581,9 @@ func (s *AccountService) UpdateStatus(ctx context.Context, id int64, status stri
 	account, err := s.accountRepo.GetByID(ctx, id)
 	if err != nil {
 		return fmt.Errorf("get account: %w", err)
+	}
+	if err := ValidateAccountPlatform(account.Platform); err != nil {
+		return err
 	}
 
 	account.Status = status

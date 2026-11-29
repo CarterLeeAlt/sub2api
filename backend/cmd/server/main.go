@@ -187,8 +187,16 @@ func runMainServer() {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	if err := app.Server.Shutdown(ctx); err != nil {
+	httpStopped := make(chan error, 1)
+	go func() { httpStopped <- app.Server.Shutdown(ctx) }()
+	if err := app.AsyncImage.Stop(ctx); err != nil {
+		log.Printf("Async image shutdown: %v", err)
+	}
+	if err := <-httpStopped; err != nil {
 		log.Printf("Server forced to shutdown: %v", err)
+		if closeErr := app.Server.Close(); closeErr != nil {
+			log.Printf("Server close: %v", closeErr)
+		}
 	}
 
 	log.Println("Server exited")

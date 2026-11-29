@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"maps"
 	"net/http"
 	"strings"
 	"time"
@@ -121,16 +120,14 @@ func captureOpenAIQuotaIdentity(ctx context.Context, repo AccountRepository, id 
 	if currentID != chatGPTAccountID || account.IsChatGPTAccountFedRAMP() != fedRAMP || (account.Proxy != nil && currentProxy != proxyURL) || (account.ProxyID == nil && proxyURL != "") {
 		return nil, infraerrors.Conflict("OPENAI_CREDENTIALS_CHANGED", "Account connection changed; retry the query")
 	}
-	if account.IsOpenAIAgentIdentity() {
-		return account, nil
-	}
-	copy := *account
-	copy.Credentials = maps.Clone(account.Credentials)
+	copy := snapshotOAuthRefreshAccount(account)
 	if copy.Credentials == nil {
 		copy.Credentials = map[string]any{}
 	}
-	copy.Credentials["access_token"] = accessToken
-	return &copy, nil
+	if !copy.IsOpenAIAgentIdentity() {
+		copy.Credentials["access_token"] = accessToken
+	}
+	return copy, nil
 }
 
 func openAIHealthErrorKind(err error) string {

@@ -107,7 +107,9 @@ type openAICreditsSnapshot struct {
 // Fields not relevant to the quota card are intentionally omitted to keep the
 // surface narrow; full upstream payload preservation is unnecessary.
 type OpenAIQuotaUsage struct {
+	queryIdentity         *Account
 	windowsObservedAt     time.Time
+	windowsQueryStartedAt time.Time
 	creditRedeemedAt      string
 	creditWindowsReset    int
 	weeklyIdentity        string
@@ -165,11 +167,12 @@ type OpenAIQuotaResetCredit struct {
 // The inner Credit also carries `redeemed_at` (RFC3339 string); we deliberately do
 // NOT add a top-level redeemed_at to avoid ambiguity with the nested field.
 type OpenAIQuotaResetResult struct {
-	memberIdentity string
-	Replayed       bool                    `json:"replayed,omitempty"`
-	Code           string                  `json:"code"`
-	Credit         *OpenAIQuotaResetCredit `json:"credit,omitempty"`
-	WindowsReset   int                     `json:"windows_reset"`
+	memberIdentity  string
+	requestIdentity *Account
+	Replayed        bool                    `json:"replayed,omitempty"`
+	Code            string                  `json:"code"`
+	Credit          *OpenAIQuotaResetCredit `json:"credit,omitempty"`
+	WindowsReset    int                     `json:"windows_reset"`
 }
 
 // OpenAIQuotaService queries and consumes ChatGPT/Codex rate-limit reset credits
@@ -245,15 +248,16 @@ func (s *OpenAIQuotaService) queryUsage(ctx context.Context, accountID int64, in
 		return nil, infraerrors.Newf(http.StatusBadGateway, "OPENAI_QUOTA_CLIENT_ERROR", "failed to build upstream client: %v", err)
 	}
 
-	agentIdentity := s.isAgentIdentityAccount(ctx, accountID)
+	agentIdentity := identity.IsOpenAIAgentIdentity()
 
 	var wirePayload openAIQuotaUsageWire
 	for recovered := false; ; {
 		wirePayload = openAIQuotaUsageWire{}
-		quotaHeaders, expectedTaskID, headerErr := s.buildCodexQuotaHeaders(ctx, accountID, accessToken, chatGPTAccountID, fedRAMP)
+		quotaHeaders, expectedTaskID, headerErr := s.buildCodexQuotaIdentityHeaders(ctx, identity, accessToken, chatGPTAccountID, fedRAMP)
 		if headerErr != nil {
 			return nil, infraerrors.Newf(http.StatusBadGateway, "OPENAI_QUOTA_AUTH_FAILED", "failed to build upstream authentication: %v", headerErr)
 		}
+		queryStarted := time.Now().UTC()
 		resp, err := s.getQuotaResponse(ctx, client, quotaHeaders, chatGPTUsageURL, identity, "quota")
 		if err != nil {
 			return nil, err
@@ -261,7 +265,7 @@ func (s *OpenAIQuotaService) queryUsage(ctx context.Context, accountID int64, in
 		if !resp.IsSuccessState() {
 			if agentIdentity && !recovered && isAgentIdentityTaskInvalidHTTPResponse(resp.StatusCode, []byte(resp.String())) {
 				recovered = true
-				if err := s.recoverAgentIdentityTask(ctx, accountID, expectedTaskID); err != nil {
+				if err := ensureAgentIdentityTaskForAccount(ctx, s.accountRepo, s.agentIdentityWS, &s.agentIdentityTaskMu, identity, expectedTaskID); err != nil {
 					return nil, infraerrors.Newf(http.StatusBadGateway, "OPENAI_QUOTA_AUTH_FAILED", "agent identity task recovery failed: %v", err)
 				}
 				continue
@@ -275,12 +279,17 @@ func (s *OpenAIQuotaService) queryUsage(ctx context.Context, accountID int64, in
 			return nil, infraerrors.New(http.StatusBadGateway, "OPENAI_QUOTA_UPSTREAM_INVALID_RESPONSE", "upstream returned invalid quota JSON").WithCause(err)
 		}
 		wirePayload.Usage.windowsObservedAt = time.Now().UTC()
+		wirePayload.Usage.windowsQueryStartedAt = queryStarted
 		break
 	}
 	payload := wirePayload.Usage
+	payload.queryIdentity = identity
 	payload.workspaceMatched = quotaIdentityMatches(chatGPTAccountID, payload.AccountID)
 	payload.memberMatched = quotaIdentityMatches(identity.GetChatGPTUserID(), payload.UserID)
 	payload.weeklyIdentity = weeklyQuotaIdentity(identity, chatGPTAccountID)
+	if (payload.workspaceMatched != nil && !*payload.workspaceMatched) || (payload.memberMatched != nil && !*payload.memberMatched) {
+		return nil, infraerrors.New(http.StatusBadGateway, "OPENAI_QUOTA_IDENTITY_MISMATCH", "Upstream quota response does not match the query identity")
+	}
 	if !payload.RateLimitPresent {
 		return nil, infraerrors.New(http.StatusBadGateway, "OPENAI_QUOTA_UPSTREAM_INVALID_RESPONSE", "upstream response omitted required rate_limit field")
 	}
@@ -348,8 +357,11 @@ func (s *OpenAIQuotaService) getQuotaResponse(ctx context.Context, client *req.C
 // (for a spark shadow that is the shadow row, even though the credits belong to
 // its parent) because it is a per-row display cache: each row caches exactly
 // what its own card renders, and shadows cannot consume credits anyway.
-func (s *OpenAIQuotaService) CacheResetCreditsSnapshot(ctx context.Context, accountID int64, credits *OpenAIRateLimitResetCredits) error {
-	return s.cacheResetCreditsSnapshotAt(ctx, accountID, credits, time.Now())
+func (s *OpenAIQuotaService) CacheResetCreditsSnapshot(ctx context.Context, accountID int64, usage *OpenAIQuotaUsage) error {
+	if usage == nil {
+		return infraerrors.New(http.StatusBadGateway, "OPENAI_QUOTA_EMPTY_USAGE", "openai quota query returned an empty result")
+	}
+	return s.cacheResetCreditsSnapshotAt(ctx, accountID, usage.queryIdentity, usage.RateLimitResetCredits, time.Now())
 }
 
 // CacheCreditsSnapshot stores the queried row's display snapshot independently
@@ -377,7 +389,6 @@ func (s *OpenAIQuotaService) CachePostResetSnapshot(ctx context.Context, account
 	if err := scopedAccountIDAccess(ctx, s.accountRepo, accountID, "openai.quota.reset", true); err != nil {
 		return err
 	}
-	var credits *OpenAIRateLimitResetCredits
 	if usage != nil {
 		if usage.RateLimitPresent && !usage.windowsObservedAt.IsZero() {
 			writer, ok := s.accountRepo.(OpenAICodexWhamSnapshotRepository)
@@ -385,16 +396,21 @@ func (s *OpenAIQuotaService) CachePostResetSnapshot(ctx context.Context, account
 				return fmt.Errorf("account repository does not support monotonic WHAM snapshots")
 			}
 			updates := buildCodexWhamWindowExtraUpdates(usage, usage.windowsObservedAt, false)
-			if _, err := writer.UpdateOpenAICodexWhamSnapshotIfNewer(ctx, accountID, codexWhamSnapshotGeneration(updates), updates); err != nil {
+			applied, err := writer.UpdateOpenAICodexWhamSnapshotIfNewer(ctx, accountID, usage.queryIdentity, codexWhamSnapshotGeneration(updates), updates)
+			if err != nil {
 				return err
 			}
+			if !applied {
+				return errOpenAIQuotaSnapshotRejected
+			}
 		}
-		credits = usage.RateLimitResetCredits
 	}
-	return s.cacheResetCreditsSnapshotAt(ctx, accountID, credits, time.Now())
+	return s.CacheResetCreditsSnapshot(ctx, accountID, usage)
 }
 
-func (s *OpenAIQuotaService) cacheResetCreditsSnapshotAt(ctx context.Context, accountID int64, credits *OpenAIRateLimitResetCredits, observedAt time.Time) error {
+var errOpenAIQuotaSnapshotRejected = infraerrors.Conflict("OPENAI_QUOTA_SNAPSHOT_REJECTED", "Account identity or quota snapshot changed; refresh quota again")
+
+func (s *OpenAIQuotaService) cacheResetCreditsSnapshotAt(ctx context.Context, accountID int64, identity *Account, credits *OpenAIRateLimitResetCredits, observedAt time.Time) error {
 	if err := scopedAccountIDAccess(ctx, s.accountRepo, accountID, scopedAccountOperation(ctx, "openai.quota.read"), true); err != nil {
 		return err
 	}
@@ -419,12 +435,16 @@ func (s *OpenAIQuotaService) cacheResetCreditsSnapshotAt(ctx context.Context, ac
 		Credits:        append([]OpenAIRateLimitResetCreditDetail(nil), credits.Credits...),
 		FetchedAt:      fetchedAt,
 	}
-	if _, err := writer.UpdateOpenAIResetCreditSnapshotIfNewer(ctx, accountID, fetchedAt, snapshot); err != nil {
+	applied, err := writer.UpdateOpenAIResetCreditSnapshotIfNewer(ctx, accountID, identity, fetchedAt, snapshot)
+	if err != nil {
 		return infraerrors.New(
 			http.StatusInternalServerError,
 			"OPENAI_QUOTA_CACHE_WRITE_FAILED",
 			"failed to cache reset-credit details",
 		).WithCause(err)
+	}
+	if !applied {
+		return errOpenAIQuotaSnapshotRejected
 	}
 	return nil
 }
@@ -510,7 +530,7 @@ func (s *OpenAIQuotaService) resetCredit(ctx context.Context, accountID int64, r
 
 	var payload OpenAIQuotaResetResult
 	for recovered := false; ; {
-		headers, expectedTaskID, headerErr := s.buildCodexQuotaHeaders(callCtx, accountID, accessToken, chatGPTAccountID, fedRAMP)
+		headers, expectedTaskID, headerErr := s.buildCodexQuotaIdentityHeaders(callCtx, identity, accessToken, chatGPTAccountID, fedRAMP)
 		if headerErr != nil {
 			return nil, infraerrors.Newf(http.StatusBadGateway, "OPENAI_QUOTA_AUTH_FAILED", "failed to build upstream authentication: %v", headerErr)
 		}
@@ -528,6 +548,10 @@ func (s *OpenAIQuotaService) resetCredit(ctx context.Context, accountID int64, r
 				recovered = true
 				if err := s.recoverAgentIdentityTask(ctx, accountID, expectedTaskID); err != nil {
 					return nil, infraerrors.Newf(http.StatusBadGateway, "OPENAI_QUOTA_AUTH_FAILED", "agent identity task recovery failed: %v", err)
+				}
+				identity, err = captureOpenAIQuotaIdentity(ctx, s.accountRepo, accountID, accessToken, chatGPTAccountID, proxyURL, fedRAMP)
+				if err != nil {
+					return nil, err
 				}
 				continue
 			}
@@ -559,6 +583,7 @@ func (s *OpenAIQuotaService) resetCredit(ctx context.Context, accountID int64, r
 		"windows_reset", payload.WindowsReset,
 	)
 	payload.memberIdentity = weeklyQuotaIdentity(identity, chatGPTAccountID)
+	payload.requestIdentity = identity
 	return &payload, nil
 }
 
@@ -748,11 +773,20 @@ func (s *OpenAIQuotaService) buildCodexQuotaHeaders(ctx context.Context, account
 			return nil, "", fmt.Errorf("agent identity shadow credentials are unavailable")
 		}
 	}
+	return s.buildCodexQuotaIdentityHeaders(ctx, account, accessToken, chatGPTAccountID, fedRAMP)
+}
+
+// Sign with the same credential snapshot carried by the quota response.
+func (s *OpenAIQuotaService) buildCodexQuotaIdentityHeaders(ctx context.Context, account *Account, accessToken, chatGPTAccountID string, fedRAMP bool) (map[string]string, string, error) {
+	headers := buildCodexCommonHeaders(accessToken, chatGPTAccountID, fedRAMP)
 	if !account.IsOpenAIAgentIdentity() {
 		return headers, "", nil
 	}
 	if err := ensureAgentIdentityTaskForAccount(ctx, s.accountRepo, s.agentIdentityWS, &s.agentIdentityTaskMu, account, ""); err != nil {
 		return nil, "", err
+	}
+	if firstStringValue(account.Credentials, "chatgpt_account_id", "organization_id") != chatGPTAccountID || account.IsChatGPTAccountFedRAMP() != fedRAMP {
+		return nil, "", infraerrors.Conflict("OPENAI_CREDENTIALS_CHANGED", "Account connection changed; retry the query")
 	}
 	key, err := agentIdentityKeyFromAccount(account)
 	if err != nil {
@@ -833,14 +867,23 @@ func buildCodexWhamWindowExtraUpdates(usage *OpenAIQuotaUsage, now time.Time, sp
 	if usage == nil {
 		return nil
 	}
-	if spark {
-		return buildCodexSparkWindowExtraUpdates(usage, now)
-	}
 	updates := buildCodexWhamRateLimitExtraUpdates(usage.RateLimit, now)
-	updates["codex_wham_credit_redeemed_at"] = usage.creditRedeemedAt
-	updates["codex_wham_credit_windows_reset"] = usage.creditWindowsReset
+	if spark {
+		updates = buildCodexSparkWindowExtraUpdates(usage, now)
+	} else {
+		updates["codex_wham_credit_redeemed_at"] = usage.creditRedeemedAt
+		updates["codex_wham_credit_windows_reset"] = usage.creditWindowsReset
+		updates["codex_wham_plan_type"] = strings.TrimSpace(usage.PlanType)
+	}
 	updates[weeklyQuotaIdentityKey] = usage.weeklyIdentity
+	updates["codex_wham_pool"] = "main"
+	if spark {
+		updates["codex_wham_pool"] = "spark"
+	}
 	updates["codex_wham_plan_type"] = strings.TrimSpace(usage.PlanType)
+	if !usage.windowsQueryStartedAt.IsZero() {
+		updates["codex_wham_query_started_at"] = usage.windowsQueryStartedAt.UTC().Format(time.RFC3339Nano)
+	}
 	updates["codex_wham_workspace_matched"] = usage.workspaceMatched
 	updates["codex_wham_member_matched"] = usage.memberMatched
 	return updates
@@ -915,6 +958,18 @@ func buildCodexWhamRateLimitExtraUpdates(rateLimit *OpenAIRateLimit, now time.Ti
 		updates["codex_7d_window_minutes"] = *normalized.Window7dMinutes
 	}
 	if r := codexResetAtRFC3339(now, normalized.Reset5hSeconds); r != nil {
+		fiveHour := rateLimit.SecondaryWindow
+		if normalized.Used5hPercent == snap.PrimaryUsedPercent {
+			fiveHour = rateLimit.PrimaryWindow
+		}
+		if fiveHour != nil {
+			updates["codex_wham_5h_window_seconds"] = fiveHour.LimitWindowSeconds
+			updates["codex_wham_5h_reported_reset_at"] = fiveHour.ResetAt
+			updates["codex_wham_5h_reset_after_seconds"] = fiveHour.ResetAfterSeconds
+			if fiveHour.ResetAt > 0 {
+				*r = time.Unix(fiveHour.ResetAt, 0).UTC().Format(time.RFC3339)
+			}
+		}
 		updates["codex_5h_reset_at"] = *r
 		updates["codex_wham_5h_reset_at"] = *r
 	}
@@ -951,11 +1006,9 @@ func clearAbsentCodexWindowExtra(updates map[string]any, window string) {
 	// WHAM 专写副本同步清除，保持"权威缺席"语义对恢复判定同样成立。
 	updates["codex_wham_"+window+"_used_percent"] = nil
 	updates["codex_wham_"+window+"_reset_at"] = nil
-	if window == "7d" {
-		updates["codex_wham_7d_window_seconds"] = nil
-		updates["codex_wham_7d_reported_reset_at"] = nil
-		updates["codex_wham_7d_reset_after_seconds"] = nil
-	}
+	updates["codex_wham_"+window+"_window_seconds"] = nil
+	updates["codex_wham_"+window+"_reported_reset_at"] = nil
+	updates["codex_wham_"+window+"_reset_after_seconds"] = nil
 }
 
 // mapUpstreamStatus collapses upstream HTTP statuses into a stable set we

@@ -90,6 +90,7 @@ func (r *quotaSnapshotRefreshRepoStub) ListShadowsByParent(_ context.Context, pa
 func (r *quotaSnapshotRefreshRepoStub) UpdateOpenAICodexWhamSnapshotIfNewer(
 	_ context.Context,
 	accountID int64,
+	_ *Account,
 	generation string,
 	updates map[string]any,
 ) (bool, error) {
@@ -112,6 +113,7 @@ func (r *quotaSnapshotRefreshRepoStub) UpdateOpenAICodexWhamSnapshotIfNewer(
 func (r *quotaSnapshotRefreshRepoStub) UpdateOpenAIResetCreditSnapshotIfNewer(
 	_ context.Context,
 	accountID int64,
+	_ *Account,
 	generation string,
 	snapshot *OpenAIResetCreditSnapshot,
 ) (bool, error) {
@@ -543,7 +545,7 @@ func quotaSnapshotRecoveryCanonical(accountID int64, refreshedAt time.Time) *Acc
 	resetAt := refreshedAt.Add(4 * time.Hour)
 	var quota429State any
 	_ = json.Unmarshal([]byte(buildOpenAICodexQuota429State("5h", observedAt, resetAt, 100, 95)), &quota429State)
-	return &Account{
+	account := &Account{
 		ID:                      accountID,
 		Platform:                PlatformOpenAI,
 		Type:                    AccountTypeOAuth,
@@ -562,6 +564,8 @@ func quotaSnapshotRecoveryCanonical(accountID int64, refreshedAt time.Time) *Acc
 			codexWham7dUsedPercentKey:  0.0,
 		},
 	}
+	setWHAMTestIdentity(account)
+	return account
 }
 
 // A freshly persisted authoritative WHAM snapshot must trigger the same

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"sync/atomic"
@@ -233,6 +234,8 @@ func (s *AntigravityGatewayService) handleGeminiStreamingResponse(c *gin.Context
 	}
 
 	var needsEventSeparator bool
+	var completion geminiStreamCompletion
+	sawData := false
 	for {
 		select {
 		case ev, ok := <-events:
@@ -240,6 +243,9 @@ func (s *AntigravityGatewayService) handleGeminiStreamingResponse(c *gin.Context
 				queueBudget.release(len(ev.line))
 			}
 			if !ok {
+				if !cw.Disconnected() && sawData && !completion.complete() {
+					return &antigravityStreamResult{usage: usage, firstTokenMs: firstTokenMs}, io.ErrUnexpectedEOF
+				}
 				return &antigravityStreamResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: cw.Disconnected()}, nil
 			}
 			if ev.err != nil {
@@ -252,7 +258,7 @@ func (s *AntigravityGatewayService) handleGeminiStreamingResponse(c *gin.Context
 					return &antigravityStreamResult{usage: usage, firstTokenMs: firstTokenMs}, ev.err
 				}
 				sendErrorEvent("stream_read_error")
-				return nil, ev.err
+				return &antigravityStreamResult{usage: usage, firstTokenMs: firstTokenMs}, ev.err
 			}
 
 			lastDataAt = time.Now()
@@ -263,6 +269,9 @@ func (s *AntigravityGatewayService) handleGeminiStreamingResponse(c *gin.Context
 			if strings.HasPrefix(trimmed, "data:") {
 				needsEventSeparator = false
 				payload := strings.TrimSpace(strings.TrimPrefix(trimmed, "data:"))
+				if payload == "[DONE]" {
+					completion.done = true
+				}
 				if payload == "" || payload == "[DONE]" {
 					cw.Fprintf("%s\n", line)
 					continue
@@ -273,6 +282,8 @@ func (s *AntigravityGatewayService) handleGeminiStreamingResponse(c *gin.Context
 				if parseErr == nil && inner != nil {
 					payload = string(inner)
 				}
+				sawData = true
+				completion.observe(inner)
 
 				// 解析 usage
 				if u := extractGeminiUsage(inner); u != nil {
@@ -300,7 +311,9 @@ func (s *AntigravityGatewayService) handleGeminiStreamingResponse(c *gin.Context
 					firstTokenMs = &ms
 				}
 
-				cw.Fprintf("data: %s\n\n", payload)
+				if cw.Fprintf("data: %s\n\n", payload) {
+					observeGeminiImageOutputs(c, inner)
+				}
 				continue
 			}
 
@@ -531,9 +544,14 @@ returnResponse:
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal response: %w", err)
 	}
-	c.Data(http.StatusOK, "application/json", respBody)
-
-	return &antigravityStreamResult{usage: usage, firstTokenMs: firstTokenMs}, nil
+	MarkResponseCommitted(c)
+	c.Status(http.StatusOK)
+	c.Header("Content-Type", "application/json")
+	_, writeErr := c.Writer.Write(respBody)
+	if writeErr == nil {
+		observeGeminiImageOutputs(c, respBody)
+	}
+	return &antigravityStreamResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: writeErr != nil}, writeErr
 }
 
 // getOrCreateGeminiParts 获取 Gemini 响应的 parts 结构，返回深拷贝和更新回调

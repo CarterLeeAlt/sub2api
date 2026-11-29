@@ -94,6 +94,17 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 	if err := validateOpenAIWSBearerToken(account, token); err != nil {
 		return err
 	}
+	consumptionAccount := account
+	if owner := codexAccountIdentitySource(c, account); owner != nil && owner != account {
+		copy := *account
+		copy.Credentials = owner.Credentials
+		consumptionAccount = &copy
+	}
+	hooks, finishConsumption, captureErr := s.openAIConsumptionHooks(ctx, consumptionAccount, hooks)
+	if captureErr != nil {
+		return captureErr
+	}
+	defer finishConsumption()
 	ctx = withOAuthRequestIdentity(ctx, s.accountRepo, account, token)
 
 	// 预取一次 OpenAI Fast Policy settings，绑定到 ctx，让该 WS session
@@ -745,7 +756,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			if bridgeErr != nil && isOpenAIWSSessionPreempted(ctx) {
 				// 与 ctx_pool 抢占分支一致：抢占也要回调 AfterTurn，保证 turn 级统计不跳号。
 				if hooks != nil && hooks.AfterTurn != nil {
-					hooks.AfterTurn(turn, nil, errOpenAIWSSessionPreempted)
+					hooks.AfterTurn(turn, result, errOpenAIWSSessionPreempted)
 				}
 				releaseImageSlot()
 				return errOpenAIWSSessionPreempted
@@ -1027,7 +1038,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 	}
 
 	var rejectedFieldRetryState *openAIResponsesRejectedFieldRetryState
-	sendAndRelay := func(turn int, lease *openAIWSConnLease, payload []byte, payloadBytes int, originalModel string, imageBillingModel string, imageSizeTier string, imageInputSize string, requestedReasoningEffort *string) (*OpenAIForwardResult, error) {
+	sendAndRelay := func(turn int, lease *openAIWSConnLease, payload []byte, payloadBytes int, originalModel string, imageBillingModel string, imageSizeTier string, imageInputSize string, requestedReasoningEffort *string) (turnResult *OpenAIForwardResult, turnErr error) {
 		responseModelObserver := &upstreamResponseModelObserver{}
 		if lease == nil {
 			return nil, errors.New("upstream websocket lease is nil")
@@ -1057,7 +1068,9 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 
 		responseID := ""
 		usage := OpenAIUsage{}
+		var usageCompletedAt time.Time
 		imageCounter := newOpenAIImageOutputCounter()
+		observedImages := newOpenAIImageOutputCounter()
 		var firstTokenMs *int
 		reqStream := openAIWSPayloadBoolFromRaw(payload, "stream", true)
 		turnPreviousResponseID := openAIWSPayloadStringFromRaw(payload, "previous_response_id")
@@ -1073,6 +1086,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		lastEventType := ""
 		needModelReplace := false
 		clientDisconnected := false
+		var clientWriteErr error
 		// 断连排水状态：客户端断开（或请求上下文被取消且非抢占）后，读上下文切换为
 		// context.WithoutCancel 继续有界排水，直到终端事件或预算耗尽——对齐 v2 路径
 		// markClientDisconnected → WithoutCancel + 有界排水的语义。这样已收集的
@@ -1132,10 +1146,13 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				Stream:                        reqStream,
 				OpenAIWSMode:                  true,
 				UpstreamTerminalEvent:         terminalEvent,
+				UsageCompletedAt:              usageCompletedAt,
+				UsageCompletionUnknown:        usageCompletedAt.IsZero(),
 				ResponseHeaders:               lease.HandshakeHeaders(),
 				Duration:                      time.Since(turnStart),
 				FirstTokenMs:                  firstTokenMs,
 				ClientDisconnect:              clientDisconnect,
+				ImageOutputObserved:           observedImages.Count() > 0,
 			}
 			replayInput := replayCollector.Items()
 			if account.IsOpenAIOAuthLike() && lease.initializedWithoutWebSearch() {
@@ -1146,7 +1163,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				result.wsReplayInput = replayInput
 				result.wsReplayInputExists = true
 			}
-			if imageCount := imageCounter.Count(); imageCount > 0 {
+			if imageCount := imageCounter.Count(); imageCount > 0 || result.ImageOutputObserved {
 				result.ImageCount = imageCount
 				result.ImageSize = imageSizeTier
 				result.ImageInputSize = imageInputSize
@@ -1155,6 +1172,11 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			}
 			return result
 		}
+		defer func() {
+			if turnResult == nil && (openAIUsageHasTokens(&usage) || observedImages.Count() > 0) {
+				turnResult = buildTurnResult("", clientDisconnected)
+			}
+		}()
 		// returnDrainIncomplete 断连排水收尾：预算耗尽或排水期读失败时，仍把已收集
 		// 的 usage 交给 AfterTurn 入账。stage 用 client_disconnect_drain（非
 		// read_upstream）确保不会被判定为可重试——客户端已断开，重放整轮上游请求
@@ -1184,9 +1206,9 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 					currentReadTimeout = remaining
 				}
 			}
-			upstreamMessage, readErr := lease.ReadMessageWithContextTimeout(upstreamReadCtx, currentReadTimeout)
+			upstreamMessage, receivedAt, readErr := lease.ReadMessageWithReceivedAt(upstreamReadCtx, currentReadTimeout)
 			if readErr == nil {
-				opsdelivery.From(ctx).UpstreamFrame(time.Now(), upstreamMessage)
+				opsdelivery.From(ctx).UpstreamFrame(receivedAt, upstreamMessage)
 			}
 			if readErr != nil {
 				// 首次观测到取消（非抢占）时切换排水上下文并继续读，而不是直接放弃本轮
@@ -1358,12 +1380,13 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			isTerminalEvent := isOpenAIWSTerminalEvent(eventType)
 			if isTerminalEvent {
 				terminalEventCount++
+				usageCompletedAt = receivedAt
 			}
 			if firstTokenMs == nil && isTokenEvent {
 				ms := int(time.Since(turnStart).Milliseconds())
 				firstTokenMs = &ms
 			}
-			imageCounter.AddSSEData(upstreamMessage)
+			observedImages.AddSSEData(upstreamMessage)
 
 			if !clientDisconnected {
 				if needModelReplace && len(mappedModelBytes) > 0 && openAIWSEventMayContainModel(eventType) && bytes.Contains(upstreamMessage, mappedModelBytes) {
@@ -1396,10 +1419,10 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 					}
 				}
 				if err := writeClientMessage(clientMessage); err != nil {
+					markClientDisconnected("downstream_write_error")
 					if isOpenAIWSClientDisconnectError(err) {
 						// 标记断连并切换读上下文进入排水；已收集 usage 在终端事件或
 						// 排水预算耗尽时统一经 buildTurnResult 提交 AfterTurn。
-						markClientDisconnected("downstream_write_error")
 						closeStatus, closeReason := summarizeOpenAIWSReadCloseError(err)
 						logOpenAIWSModeInfo(
 							"ingress_ws_client_disconnected_drain account_id=%d turn=%d conn_id=%s close_status=%s close_reason=%s",
@@ -1410,13 +1433,10 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 							truncateOpenAIWSLogValue(closeReason, openAIWSHeaderValueMaxLen),
 						)
 					} else {
-						return nil, wrapOpenAIWSIngressTurnError(
-							"write_client",
-							fmt.Errorf("write client websocket event: %w", err),
-							wroteDownstream,
-						)
+						clientWriteErr = wrapOpenAIWSIngressTurnError("write_client", fmt.Errorf("write client websocket event: %w", err), wroteDownstream)
 					}
 				} else {
+					imageCounter.AddSSEData(clientMessage)
 					wroteDownstream = true
 					markOpenAIWSClientVisibleFailure(c, eventType, upstreamMessage)
 				}
@@ -1449,7 +1469,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 					)
 				}
 				result := buildTurnResult(terminalEvent, clientDisconnected)
-				return result, nil
+				return result, clientWriteErr
 			}
 		}
 	}
@@ -2052,22 +2072,22 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				// 抢占同样要回调 AfterTurn：保证 handler 的 turn 级统计与并发槽位
 				// 释放不因抢占跳号（BeforeTurn 已为该 turn 计数）。
 				if hooks != nil && hooks.AfterTurn != nil {
-					hooks.AfterTurn(turn, nil, errOpenAIWSSessionPreempted)
+					hooks.AfterTurn(turn, result, errOpenAIWSSessionPreempted)
 				}
 				releaseImageSlot()
 				return errOpenAIWSSessionPreempted
 			}
 			var rejectedFieldErr *openAIWSRejectedFieldRetryError
-			if errors.As(relayErr, &rejectedFieldErr) && rejectedFieldErr != nil && len(rejectedFieldErr.body) > 0 {
+			if result == nil && errors.As(relayErr, &rejectedFieldErr) && rejectedFieldErr != nil && len(rejectedFieldErr.body) > 0 {
 				currentPayload = append([]byte(nil), rejectedFieldErr.body...)
 				currentPayloadBytes = len(currentPayload)
 				skipBeforeTurn = true
 				continue
 			}
-			if recoverIngressPrevResponseNotFound(relayErr, turn, connID) {
+			if result == nil && recoverIngressPrevResponseNotFound(relayErr, turn, connID) {
 				continue
 			}
-			if retryIngressTurn(relayErr, turn, connID) {
+			if result == nil && retryIngressTurn(relayErr, turn, connID) {
 				continue
 			}
 			finalErr := relayErr

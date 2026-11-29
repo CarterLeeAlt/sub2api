@@ -1,0 +1,324 @@
+package repository
+
+import (
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"sort"
+	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/service"
+)
+
+const openAIConsumptionMemberLockPrefix = "openai-consumption:"
+
+// 消耗与观测使用同一成员锁，保证初始累计与迟到结算不会漏加或重复相加。
+// 调用方还会获取其他成员锁或账号行锁时，须在事务入口统一锁序。
+func lockOpenAIConsumptionMember(ctx context.Context, exec sqlExecutor, member string) error {
+	_, err := exec.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, openAIConsumptionMemberLockPrefix+member)
+	return err
+}
+
+func insertOpenAIQuotaObservations(ctx context.Context, exec sqlExecutor, identity *service.Account, updates map[string]any) error {
+	observations := service.BuildOpenAIQuotaObservations(identity, updates)
+	if len(observations) == 0 {
+		return nil
+	}
+	if err := lockOpenAIConsumptionMember(ctx, exec, observations[0].MemberIdentity); err != nil {
+		return err
+	}
+	for _, observation := range observations {
+		start := observation.PeriodStart
+		data, err := json.Marshal(observation)
+		if err != nil {
+			return err
+		}
+		// 同成员的重复账号可以重复提交同一代观测；若重置段或席位等内容冲突，
+		// 将该代标为不可验证，不能让先写入的账号替另一份证据作决定。
+		_, err = exec.ExecContext(ctx, `INSERT INTO openai_quota_observations AS o(member_identity,pool,window_kind,generation,query_started,query_ended,period_start,reset_at,reading,cost_usd,requests,incomplete,workloads)
+		SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,
+		 COALESCE(SUM(c.cost_usd),0),COUNT(*),COUNT(*) FILTER(WHERE c.status<>'complete'),
+		 COALESCE((SELECT jsonb_object_agg(key,cost) FROM (
+		  SELECT concat_ws(':',part->>'model',part->>'service_tier',part->>'price_version',part->>'source') AS key,SUM((part->>'cost_usd')::numeric) AS cost
+		  FROM openai_consumption d CROSS JOIN LATERAL jsonb_array_elements(d.detail->'parts') part
+		  WHERE d.member_identity=$1 AND d.pool=$2 AND d.completed_at >= $7 AND d.completed_at <= $5 GROUP BY 1
+		 ) mix),'{}'::jsonb)
+		FROM openai_consumption c WHERE c.member_identity=$1 AND c.pool=$2 AND c.completed_at >= $7 AND c.completed_at <= $5
+		ON CONFLICT(member_identity,pool,window_kind,generation) DO UPDATE
+		SET reading=jsonb_set(o.reading,'{verified}','false'::jsonb)
+		WHERE (o.reading-'boundary'-'pending'-'verified') IS DISTINCT FROM (EXCLUDED.reading-'boundary'-'pending'-'verified')
+		 OR NOT COALESCE((EXCLUDED.reading->>'verified')::boolean,FALSE)`, observation.MemberIdentity, observation.Pool, observation.Window, observation.QueryEnded.UTC().Format(time.RFC3339Nano), observation.QueryStarted, observation.QueryEnded, start, observation.ResetAt, string(data))
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// 迟到结算在同一事务内修订所有受影响的截止点，归属仍使用上游完成时间。
+func updateOpenAIQuotaConsumption(ctx context.Context, tx *sql.Tx, entry service.OpenAIConsumption) error {
+	mix := map[string]float64{}
+	for _, part := range entry.Parts {
+		key := fmt.Sprintf("%s:%s:%s:%s", part.Model, part.ServiceTier, part.PriceVersion, part.Source)
+		mix[key] += part.CostUSD
+	}
+	body, err := json.Marshal(mix)
+	if err != nil {
+		return err
+	}
+	incomplete := 0
+	if entry.Status != "complete" {
+		incomplete = 1
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE openai_quota_observations o SET cost_usd=o.cost_usd+$4,requests=o.requests+1,incomplete=o.incomplete+$5,
+	 workloads=o.workloads || COALESCE((SELECT jsonb_object_agg(key,COALESCE((o.workloads->>key)::numeric,0)+value::numeric) FROM jsonb_each_text($6::jsonb)),'{}'::jsonb)
+	 WHERE member_identity=$1 AND pool=$2 AND query_started >= $3 AND period_start <= $3`, entry.MemberIdentity, entry.Pool, entry.CompletedAt, entry.CostUSD, incomplete, string(body))
+	if err != nil {
+		return err
+	}
+	if entry.InvocationID != "" {
+		_, err = tx.ExecContext(ctx, `UPDATE openai_consumption_invocations SET status='settled',pool=$2,finished_at=$3 WHERE id=$1`, entry.InvocationID, entry.Pool, entry.CompletedAt)
+	}
+	return err
+}
+
+func (r *usageLogRepository) BeginOpenAIConsumption(ctx context.Context, id string, accountID int64, member, pool string, started time.Time) error {
+	_, err := r.sql.ExecContext(ctx, `INSERT INTO openai_consumption_invocations(id,account_id,member_identity,pool,started_at,status) VALUES($1,$2,$3,$4,$5,'pending')`, id, accountID, member, pool, started)
+	return err
+}
+
+func (r *usageLogRepository) FinishOpenAIConsumption(ctx context.Context, id, pool, status string, finished time.Time, consumption *service.OpenAIConsumption) error {
+	if status == "unmetered" {
+		pool = "all"
+	}
+	// 完整价卡按版本存一份；冻结金额与用量仍沿用 OpenAIConsumption，
+	// 不修改调用方留给正常结算的结构，也不在恢复时重新计价。
+	type priceRow struct {
+		Version string                      `json:"version"`
+		Model   string                      `json:"model"`
+		Price   *service.PlatformModelPrice `json:"price"`
+	}
+	prices := make([]priceRow, 0)
+	var frozen *service.OpenAIConsumption
+	if consumption != nil {
+		copy := *consumption
+		copy.Parts = append([]service.OpenAIConsumptionPart(nil), consumption.Parts...)
+		for i := range copy.Parts {
+			part := &copy.Parts[i]
+			if part.Price != nil {
+				if part.PriceVersion != part.Price.Version {
+					return fmt.Errorf("OpenAI 冻结消耗的价格版本不一致：%s", part.Model)
+				}
+				if part.PriceVersion != "" {
+					prices = append(prices, priceRow{Version: part.PriceVersion, Model: part.Model, Price: canonicalOpenAIConsumptionPrice(part.Price)})
+				}
+				part.Price = nil
+			}
+		}
+		frozen = &copy
+	}
+	data, err := json.Marshal(frozen)
+	if err != nil {
+		return err
+	}
+	priceData, err := json.Marshal(prices)
+	if err != nil {
+		return err
+	}
+	const missingUsageValuation = `{"status":"usage_missing","parts":[]}`
+	// 先成员锁再调用行锁，和结算串行；价卡、冻结状态及无用量缺口原子提交。
+	// 只有本次从 pending 转成 unmetered 的行进入累计，重复 finish 与 ignored 不计。
+	_, err = r.sql.ExecContext(ctx, `WITH member_lock AS MATERIALIZED (
+	 SELECT pg_advisory_xact_lock(hashtextextended($7||member_identity,0))
+	 FROM openai_consumption_invocations WHERE id=$1 AND status='pending'
+	), target AS MATERIALIZED (
+	 SELECT i.id FROM openai_consumption_invocations i CROSS JOIN member_lock
+	 WHERE i.id=$1 AND i.status='pending' FOR UPDATE OF i
+	), prices AS (
+	 INSERT INTO openai_consumption_prices(version,model,price)
+	 SELECT p.version,p.model,p.price FROM jsonb_to_recordset($6::jsonb) AS p(version text,model text,price jsonb)
+	 WHERE EXISTS(SELECT 1 FROM target) ORDER BY p.version,p.model ON CONFLICT DO NOTHING
+	), transitioned AS (
+	 UPDATE openai_consumption_invocations SET pool=$2,status=$3,finished_at=$4,
+	 started_at=COALESCE(($5::jsonb->>'pricing_at')::timestamptz,started_at),consumption=NULLIF($5::jsonb,'null'::jsonb)
+	 WHERE id IN(SELECT id FROM target) AND status='pending'
+	 RETURNING account_id,member_identity,pool,finished_at,status
+	)
+	 INSERT INTO openai_consumption_daily(account_id,member_identity,pool,day,valuation_hash,valuation,requests,incomplete_requests,cost_usd,first_completed_at,last_completed_at)
+	 SELECT account_id,member_identity,pool,(finished_at AT TIME ZONE 'UTC')::date,$8,$9::jsonb,1,1,0,finished_at,finished_at
+	 FROM transitioned WHERE status='unmetered'
+	 ON CONFLICT(account_id,member_identity,pool,day,valuation_hash) DO UPDATE SET
+	 requests=openai_consumption_daily.requests+1,incomplete_requests=openai_consumption_daily.incomplete_requests+1,
+	 first_completed_at=LEAST(openai_consumption_daily.first_completed_at,EXCLUDED.first_completed_at),
+	 last_completed_at=GREATEST(openai_consumption_daily.last_completed_at,EXCLUDED.last_completed_at)`, id, pool, status, finished, string(data), string(priceData), openAIConsumptionMemberLockPrefix, fmt.Sprintf("%x", sha256.Sum256([]byte(missingUsageValuation))), missingUsageValuation)
+	return err
+}
+
+func recoverOpenAIConsumption(ctx context.Context, db *sql.DB) error {
+	rows, err := db.QueryContext(ctx, `SELECT id,account_id,member_identity,pool,
+	 COALESCE((consumption->>'completed_at')::timestamptz=finished_at,FALSE),consumption
+	 FROM openai_consumption_invocations WHERE status='awaiting' AND consumption IS NOT NULL AND finished_at < now()-interval '1 minute' ORDER BY finished_at,id LIMIT 100`)
+	if err != nil {
+		return err
+	}
+	var commands []*service.UsageBillingCommand
+	for rows.Next() {
+		var id, member, pool string
+		var accountID int64
+		var completionMatches bool
+		var data []byte
+		if err := rows.Scan(&id, &accountID, &member, &pool, &completionMatches, &data); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		var entry service.OpenAIConsumption
+		if err := json.Unmarshal(data, &entry); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		if entry.InvocationID != id || entry.MemberIdentity != member || entry.Pool != pool || !completionMatches {
+			_ = rows.Close()
+			return fmt.Errorf("OpenAI 冻结消耗与调用身份或完成时间不一致：%s", id)
+		}
+		commands = append(commands, &service.UsageBillingCommand{RequestID: "openai-call:" + id, AccountID: accountID, OpenAIConsumption: &entry})
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	for _, command := range commands {
+		tx, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		if err := recordOpenAIConsumption(ctx, tx, command); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+		// 去重认领已存在时 record 不再累加金额；仍要收敛孤儿 awaiting 状态，
+		// 避免它永久占住恢复批次并阻塞后续观测。这里只补官方统计，不执行扣款。
+		if _, err := tx.ExecContext(ctx, `UPDATE openai_consumption_invocations i SET status='settled'
+		 WHERE i.id=$1 AND i.status='awaiting' AND EXISTS(SELECT 1 FROM openai_consumption_claims c WHERE c.invocation_id=i.id)`, command.OpenAIConsumption.InvocationID); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (r *usageLogRepository) GetOpenAIQuotaEstimates(ctx context.Context, member, pool string, now time.Time) (map[string]*service.OpenAIQuotaEstimate, error) {
+	// 单条 SQL 使累计与调用状态共享 MVCC 快照；排序时间数组避免逐观测扫描全部请求。
+	// 最近 30 天之外，每个窗口只补最近一个历史周期；启动更早但跨入范围的调用也须纳入。
+	rows, err := r.sql.QueryContext(ctx, `WITH history_anchor AS MATERIALIZED (
+	 SELECT w.window_kind,h.period_start,h.reset_at FROM (VALUES('5h'),('7d')) AS w(window_kind)
+	 CROSS JOIN LATERAL (
+	  SELECT period_start,reset_at FROM openai_quota_observations
+	  WHERE member_identity=$1 AND pool=$2 AND window_kind=w.window_kind AND query_ended < $3
+	  ORDER BY query_ended DESC LIMIT 1
+	 ) h
+	), observations AS MATERIALIZED (
+	 SELECT reading,cost_usd,requests,incomplete,workloads,period_start,query_started,query_ended
+	 FROM openai_quota_observations WHERE member_identity=$1 AND pool=$2 AND window_kind IN ('5h','7d') AND query_ended >= $3 AND query_ended <= $4
+	 UNION ALL
+	 SELECT o.reading,o.cost_usd,o.requests,o.incomplete,o.workloads,o.period_start,o.query_started,o.query_ended
+	 FROM history_anchor h JOIN openai_quota_observations o ON o.member_identity=$1 AND o.pool=$2
+	 AND o.window_kind=h.window_kind AND o.period_start=h.period_start AND o.reset_at=h.reset_at
+	 WHERE o.query_ended < $3
+	), bounds AS (
+	 SELECT MIN(LEAST(period_start,query_started)) AS started,MAX(query_ended) AS ended FROM observations
+	)
+	 SELECT 'observation',o.reading,o.cost_usd,o.requests,o.incomplete,o.workloads FROM observations o
+	 UNION ALL SELECT 'invocation',jsonb_build_object('started_at',i.started_at,'finished_at',i.finished_at,'status',i.status),0,0,0,'{}'::jsonb
+	 FROM openai_consumption_invocations i CROSS JOIN bounds b
+	 WHERE i.member_identity=$1 AND i.pool IN($2,'all') AND i.status<>'ignored' AND i.started_at <= b.ended AND (i.finished_at IS NULL OR i.finished_at >= b.started)
+	 UNION ALL SELECT 'invocation',jsonb_build_object('started_at',c.detail->>'pricing_at','finished_at',c.completed_at,'status','settled'),0,0,0,'{}'::jsonb
+	 FROM openai_consumption c CROSS JOIN bounds b
+	 WHERE c.member_identity=$1 AND c.pool=$2 AND c.invocation_id IS NULL AND c.completed_at >= b.started AND (c.detail->>'pricing_at')::timestamptz <= b.ended`, member, pool, now.Add(-30*24*time.Hour), now)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	groups := map[string][]service.OpenAIQuotaObservation{}
+	var pending, pendingFinishes, starts, finishes, unknown []time.Time
+	for rows.Next() {
+		var data, mix []byte
+		var kind string
+		var reading service.OpenAIQuotaObservation
+		if err := rows.Scan(&kind, &data, &reading.CostUSD, &reading.Requests, &reading.Incomplete, &mix); err != nil {
+			return nil, err
+		}
+		if kind == "invocation" {
+			var invocation struct {
+				StartedAt  time.Time  `json:"started_at"`
+				FinishedAt *time.Time `json:"finished_at"`
+				Status     string     `json:"status"`
+			}
+			if err := json.Unmarshal(data, &invocation); err != nil {
+				return nil, err
+			}
+			if invocation.StartedAt.IsZero() || invocation.FinishedAt != nil && invocation.FinishedAt.Before(invocation.StartedAt) {
+				return nil, fmt.Errorf("OpenAI 调用时间范围无效，无法核对额度观测边界")
+			}
+			if invocation.Status == "pending" || invocation.Status == "awaiting" {
+				pending = append(pending, invocation.StartedAt)
+				if invocation.FinishedAt != nil {
+					pendingFinishes = append(pendingFinishes, *invocation.FinishedAt)
+				}
+			} else if invocation.FinishedAt != nil {
+				starts = append(starts, invocation.StartedAt)
+				finishes = append(finishes, *invocation.FinishedAt)
+				if invocation.Status == "unmetered" {
+					unknown = append(unknown, *invocation.FinishedAt)
+				}
+			}
+			continue
+		}
+		var metadata service.OpenAIQuotaObservation
+		if err := json.Unmarshal(data, &metadata); err != nil {
+			return nil, err
+		}
+		metadata.CostUSD, metadata.Requests, metadata.Incomplete = reading.CostUSD, reading.Requests, reading.Incomplete
+		if err := json.Unmarshal(mix, &metadata.Workloads); err != nil {
+			return nil, err
+		}
+		groups[metadata.Window] = append(groups[metadata.Window], metadata)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	result := map[string]*service.OpenAIQuotaEstimate{}
+	for _, times := range [][]time.Time{pending, pendingFinishes, starts, finishes, unknown} {
+		sort.Slice(times, func(i, j int) bool { return times[i].Before(times[j]) })
+	}
+	before := func(times []time.Time, at time.Time) int {
+		return sort.Search(len(times), func(i int) bool { return !times[i].Before(at) })
+	}
+	through := func(times []time.Time, at time.Time) int {
+		return sort.Search(len(times), func(i int) bool { return times[i].After(at) })
+	}
+	for window, readings := range groups {
+		for i := range readings {
+			reading := &readings[i]
+			reading.Pending += int64(max(through(pending, reading.QueryEnded)-before(pendingFinishes, reading.PeriodStart), 0))
+			reading.Boundary += int64(max(through(starts, reading.QueryEnded)-before(finishes, reading.QueryStarted), 0))
+			reading.Incomplete += int64(max(through(unknown, reading.QueryStarted)-before(unknown, reading.PeriodStart), 0))
+		}
+		result[window] = service.EstimateOpenAIQuota(readings, now)
+	}
+	return result, nil
+}
+
+func (r *accountRepository) HasRecentOpenAIConsumption(ctx context.Context, member string, since time.Time) (bool, error) {
+	var active bool
+	err := scanSingleRow(ctx, r.sql, `SELECT EXISTS(SELECT 1 FROM openai_consumption_invocations WHERE member_identity=$1 AND (started_at >= $2 OR (status='pending' AND started_at>= $2-interval '1 day')))
+	 OR EXISTS(SELECT 1 FROM openai_consumption_daily WHERE member_identity=$1 AND last_completed_at >= $2)`, []any{member, since}, &active)
+	return active, err
+}

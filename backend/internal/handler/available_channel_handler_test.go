@@ -145,7 +145,9 @@ func TestUserAvailableChannel_FieldWhitelist(t *testing.T) {
 	} {
 		got, exists := ivDecoded[key]
 		require.Truef(t, exists, "user pricing interval must expose %q", key)
-		require.InDelta(t, want, got.(float64), 1e-12)
+		value, ok := got.(float64)
+		require.True(t, ok)
+		require.InDelta(t, want, value, 1e-12)
 	}
 }
 

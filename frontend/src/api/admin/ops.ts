@@ -28,13 +28,16 @@ export type OpsUpstreamErrorEvent = {
 }
 
 export interface OpsDeliveryWindow {
+  /** 已发布观测桶的累计时长，不代表多实例采集完整性。 */
   seconds: number
+  /** 观测桶的起止范围，范围内可能有空缺。 */
   from: string | null
   to: string | null
   unit: 'char' | 'token'
   speed_unit: 'char' | 'token'
   output: number
   requests: number
+  /** 最近已结束的时间桶有观测数据。 */
   current_available: boolean
   missing: boolean
   token_coverage: number | null

@@ -100,7 +100,9 @@ func TestOpsDeliveryFullForwardLargeMixedImage(t *testing.T) {
 					afterImage = `,{"type":"message","id":"text2","content":[{"type":"output_text","text":" done"}]}`
 				}
 				wire += "data: " + `{"type":"response.completed","response":{"id":"response1","status":"completed","output":[` + textOutput + `{"type":"image_generation_call","id":"image","status":"completed","result":"` + image + `"}` + afterImage + `],"usage":{"input_tokens":10,"output_tokens":20}}}` + "\n\n"
-				cfg := &config.Config{Gateway: config.GatewayConfig{MaxLineSize: 8 << 20, SSEEventMaxBytes: 8 << 20, StreamDataIntervalTimeout: 1}}
+				// Keep the timed scanner path enabled and allow race instrumentation
+				// to process the two 5 MiB frames before the next scanner event.
+				cfg := &config.Config{Gateway: config.GatewayConfig{MaxLineSize: 8 << 20, SSEEventMaxBytes: 8 << 20, StreamDataIntervalTimeout: 30}}
 				gateway := service.NewOpenAIGatewayService(nil, nil, nil, nil, nil, nil, nil, cfg, nil, nil, nil, nil, nil, &mediaForwardUpstream{wire: wire}, nil, nil, nil, nil, nil, nil, nil, nil)
 				account := &service.Account{ID: 1, Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey, Credentials: map[string]any{"api_key": "test"}, Extra: map[string]any{"openai_passthrough": passthrough}}
 				router := gin.New()

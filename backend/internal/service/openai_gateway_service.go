@@ -222,26 +222,36 @@ func (s *OpenAICodexUsageSnapshot) Normalize() *NormalizedCodexLimits {
 
 // OpenAIUsage represents OpenAI API response usage
 type OpenAIUsage struct {
-	InputTokens                 int `json:"input_tokens"`
-	ImageInputTokens            int `json:"image_input_tokens,omitempty"`
-	ImageCacheReadTokens        int `json:"image_cache_read_tokens,omitempty"`
-	OutputTokens                int `json:"output_tokens"`
-	CacheCreationInputTokens    int `json:"cache_creation_input_tokens,omitempty"`
-	CacheCreation5mTokens       int `json:"cache_creation_5m_tokens,omitempty"`
-	CacheCreation1hTokens       int `json:"cache_creation_1h_tokens,omitempty"`
-	CacheCreation30mInputTokens int `json:"cache_creation_30m_input_tokens,omitempty"`
-	CacheCreation12hInputTokens int `json:"cache_creation_12h_input_tokens,omitempty"`
-	CacheReadInputTokens        int `json:"cache_read_input_tokens,omitempty"`
-	ImageOutputTokens           int `json:"image_output_tokens,omitempty"`
+	Quality                     string                 `json:"quality,omitempty"`
+	ImageTool                   *openai.ImageToolUsage `json:"image_tool,omitempty"`
+	InputTokens                 int                    `json:"input_tokens"`
+	ImageInputTokens            int                    `json:"image_input_tokens,omitempty"`
+	ImageCacheReadTokens        int                    `json:"image_cache_read_tokens,omitempty"`
+	OutputTokens                int                    `json:"output_tokens"`
+	CacheCreationInputTokens    int                    `json:"cache_creation_input_tokens,omitempty"`
+	CacheCreation5mTokens       int                    `json:"cache_creation_5m_tokens,omitempty"`
+	CacheCreation1hTokens       int                    `json:"cache_creation_1h_tokens,omitempty"`
+	CacheCreation30mInputTokens int                    `json:"cache_creation_30m_input_tokens,omitempty"`
+	CacheCreation12hInputTokens int                    `json:"cache_creation_12h_input_tokens,omitempty"`
+	CacheReadInputTokens        int                    `json:"cache_read_input_tokens,omitempty"`
+	ImageOutputTokens           int                    `json:"image_output_tokens,omitempty"`
 
 	cacheCreationInputTokensPresent bool
 }
 
 // OpenAIForwardResult represents the result of forwarding
 type OpenAIForwardResult struct {
-	anthropicReplyDigest string
-	RequestID            string
-	ResponseID           string
+	PriceSnapshot          *OpenAIPriceSnapshot `json:"-"`
+	PriceCapturedAt        time.Time
+	UsageCompletedAt       time.Time
+	UsageCompletionUnknown bool
+	UsageMemberIdentity    string
+	UsageInvocationID      string
+	UsageModel             string
+	ImageToolModel         string
+	anthropicReplyDigest   string
+	RequestID              string
+	ResponseID             string
 	// UpstreamHeaders 是直接上游的响应头，用于按账户配置解析上游请求标识。
 	UpstreamHeaders http.Header
 	Usage           OpenAIUsage
@@ -287,15 +297,18 @@ type OpenAIForwardResult struct {
 	ImageCount            int
 	// ImageEndpoint 标记请求来自专用图片端点；分组 image_count_billing 开关
 	// 只对这类请求生效，混合 Responses/Chat/WS 请求仍按 token 计费。
-	ImageEndpoint      bool
-	ImageSize          string
-	ImageInputSize     string
-	ImageOutputSize    string
-	ImageOutputSizes   []string
-	ImageSizeSource    string
-	ImageSizeBreakdown map[string]int
-	VideoCount         int
-	VideoResolution    string
+	ImageEndpoint bool
+	// ImageOutputObserved preserves image pricing selection when a complete
+	// upstream image was produced but could not be delivered to the client.
+	ImageOutputObserved bool
+	ImageSize           string
+	ImageInputSize      string
+	ImageOutputSize     string
+	ImageOutputSizes    []string
+	ImageSizeSource     string
+	ImageSizeBreakdown  map[string]int
+	VideoCount          int
+	VideoResolution     string
 	// VideoDurationSeconds 是提交时请求的生成时长（xAI 按输出秒数计费），已归一化到 1-15 秒。
 	VideoDurationSeconds int
 	// WebSearchCalls 是 Codex alpha/search 网页搜索调用次数（每次成功请求为 1）。
@@ -459,6 +472,7 @@ type OpenAIGatewayService struct {
 	accountRepo           AccountRepository
 	usageLogRepo          UsageLogRepository
 	usageBillingRepo      UsageBillingRepository
+	imageTaskUsageRepo    DurableImageUsageRepository
 	userRepo              UserRepository
 	userSubRepo           UserSubscriptionRepository
 	cache                 GatewayCache
@@ -1250,6 +1264,9 @@ func hashSensitiveValueForLog(raw string) string {
 
 // GetAccessToken gets the access token for an OpenAI account
 func (s *OpenAIGatewayService) GetAccessToken(ctx context.Context, account *Account) (string, string, error) {
+	if err := ValidateAccountPlatform(account.Platform); err != nil {
+		return "", "", err
+	}
 	if account.IsShadow() {
 		credAccount, err := resolveCredentialAccount(ctx, s.accountRepo, account)
 		if err != nil {

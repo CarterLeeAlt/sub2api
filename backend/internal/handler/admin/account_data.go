@@ -692,10 +692,8 @@ func validateDataAccount(item DataAccount) error {
 	if len(item.Credentials) == 0 {
 		return errors.New("account credentials is required")
 	}
-	switch item.Type {
-	case service.AccountTypeOAuth, service.AccountTypeSetupToken, service.AccountTypeAPIKey, service.AccountTypeUpstream:
-	default:
-		return fmt.Errorf("account type is invalid: %s", item.Type)
+	if err := service.ValidateAccountPlatformAndType(item.Platform, item.Type); err != nil {
+		return err
 	}
 	if item.RateMultiplier != nil && *item.RateMultiplier < 0 {
 		return errors.New("rate_multiplier must be >= 0")

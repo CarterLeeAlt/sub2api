@@ -3,6 +3,7 @@
     <Transition name="modal">
       <div
         v-if="show"
+        ref="overlayRef"
         class="modal-overlay"
         :style="zIndexStyle"
         :aria-labelledby="dialogId"
@@ -19,6 +20,7 @@
             </h3>
             <button
               v-if="showCloseButton"
+              type="button"
               @click="emit('close')"
               class="-mr-2 rounded-xl p-2 text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-500/30 focus-visible:ring-offset-2 dark:text-dark-500 dark:hover:bg-dark-700 dark:hover:text-dark-300 dark:focus-visible:ring-offset-dark-900"
               aria-label="关闭对话框"
@@ -48,16 +50,20 @@ const openDialogs = new Set<string>()
 </script>
 
 <script setup lang="ts">
-import { computed, watch, onMounted, onUnmounted, ref, nextTick } from 'vue'
+import { computed, watch, onBeforeUnmount, ref, nextTick } from 'vue'
 import Icon from '@/components/icons/Icon.vue'
+import { registerEscapeLayer } from '@/utils/escapeLayers'
 
 // 生成唯一ID以避免多个对话框时ID冲突
 const dialogId = `modal-title-${++dialogIdCounter}`
 
 // 焦点管理
 const dialogRef = ref<HTMLElement | null>(null)
+const overlayRef = ref<HTMLElement | null>(null)
 const modalBodyRef = ref<HTMLElement | null>(null)
 let previousActiveElement: HTMLElement | null = null
+let unregisterEscape: (() => void) | undefined
+let disposed = false
 
 type DialogWidth = 'narrow' | 'normal' | 'wide' | 'extra-wide' | 'full'
 
@@ -110,16 +116,19 @@ const handleClose = () => {
   }
 }
 
-const handleEscape = (event: KeyboardEvent) => {
-  if (props.show && props.closeOnEscape && event.key === 'Escape' && [...openDialogs].pop() === dialogId) {
-    emit('close')
-  }
-}
-
 const updateScrollLock = (isOpen: boolean) => {
   if (isOpen) openDialogs.add(dialogId)
   else openDialogs.delete(dialogId)
   document.body.classList.toggle('modal-open', openDialogs.size > 0)
+}
+
+const releaseDialog = () => {
+  const wasTopDialog = [...openDialogs].pop() === dialogId
+  unregisterEscape?.()
+  unregisterEscape = undefined
+  updateScrollLock(false)
+  if (wasTopDialog && previousActiveElement?.isConnected) previousActiveElement.focus()
+  previousActiveElement = null
 }
 
 // Prevent body scroll when modal is open and manage focus
@@ -131,9 +140,15 @@ watch(
       previousActiveElement = document.activeElement as HTMLElement
       // 使用CSS类而不是直接操作style,更易于管理多个对话框
       updateScrollLock(true)
+      unregisterEscape = registerEscapeLayer({
+        element: () => overlayRef.value,
+        zIndex: () => props.zIndex,
+        dismiss: () => { if (props.closeOnEscape) emit('close') }
+      })
 
       // 等待DOM更新后设置焦点到对话框
       await nextTick()
+      if (disposed || !props.show) return
       if (modalBodyRef.value) {
         modalBodyRef.value.scrollTop = 0
       }
@@ -144,24 +159,14 @@ watch(
         firstFocusable?.focus()
       }
     } else {
-      updateScrollLock(false)
-      // 恢复之前的焦点
-      if (previousActiveElement && typeof previousActiveElement.focus === 'function') {
-        previousActiveElement.focus()
-      }
-      previousActiveElement = null
+      releaseDialog()
     }
   },
   { immediate: true }
 )
 
-onMounted(() => {
-  document.addEventListener('keydown', handleEscape)
-})
-
-onUnmounted(() => {
-  document.removeEventListener('keydown', handleEscape)
-  // 确保组件卸载时移除滚动锁定
-  updateScrollLock(false)
+onBeforeUnmount(() => {
+  disposed = true
+  releaseDialog()
 })
 </script>

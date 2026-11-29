@@ -29,30 +29,39 @@ func TestResolveUpstreamProtocol(t *testing.T) {
 		responses = APIProtocolResponses
 		anthropic = APIProtocolAnthropic
 	)
-	adaptive := func(platform string) *Account {
-		return routingTestAccount(platform, AccountTypeAPIKey, map[string]any{"api_protocol": APIProtocolAdaptive}, nil)
-	}
-	pinned := func(platform, protocol string) *Account {
-		return routingTestAccount(platform, AccountTypeAPIKey, map[string]any{"api_protocol": protocol}, nil)
-	}
-	modelRouted := func(credentials map[string]any) *Account {
-		account := modelCatalogTestAccount(t, 703)
-		for key, value := range credentials {
-			account.Credentials[key] = value
+	originalZhipu := providerProfiles[PlatformZhipu]
+	adaptive := func(platform string) func(*testing.T) *Account {
+		return func(*testing.T) *Account {
+			return routingTestAccount(platform, AccountTypeAPIKey, map[string]any{"api_protocol": APIProtocolAdaptive}, nil)
 		}
-		return account
 	}
-	openAIWithProbe := func(accountType string, supported any) *Account {
-		extra := map[string]any{}
-		if supported != nil {
-			extra[openai_compat.ExtraKeyResponsesSupported] = supported
+	pinned := func(platform, protocol string) func(*testing.T) *Account {
+		return func(*testing.T) *Account {
+			return routingTestAccount(platform, AccountTypeAPIKey, map[string]any{"api_protocol": protocol}, nil)
 		}
-		return routingTestAccount(PlatformOpenAI, accountType, nil, extra)
+	}
+	modelRouted := func(credentials map[string]any) func(*testing.T) *Account {
+		return func(t *testing.T) *Account {
+			account := modelCatalogTestAccount(t, 703)
+			for key, value := range credentials {
+				account.Credentials[key] = value
+			}
+			return account
+		}
+	}
+	openAIWithProbe := func(accountType string, supported any) func(*testing.T) *Account {
+		return func(*testing.T) *Account {
+			extra := map[string]any{}
+			if supported != nil {
+				extra[openai_compat.ExtraKeyResponsesSupported] = supported
+			}
+			return routingTestAccount(PlatformOpenAI, accountType, nil, extra)
+		}
 	}
 
 	cases := []struct {
 		name    string
-		account *Account
+		account func(*testing.T) *Account
 		inbound string
 		model   string
 		want    string
@@ -81,13 +90,13 @@ func TestResolveUpstreamProtocol(t *testing.T) {
 			"api_protocol":   cc,
 			"protocol_rules": []any{map[string]any{"pattern": "gpt-*", "protocol": responses}},
 		}), anthropic, "gpt-5.6-luna", cc},
-		{"model rule ignores responses probe", func() *Account {
+		{"model rule ignores responses probe", func(t *testing.T) *Account {
 			account := modelRouted(map[string]any{
 				"protocol_rules": []any{map[string]any{"pattern": "gpt-*", "protocol": responses}},
-			})
+			})(t)
 			account.Extra = map[string]any{openai_compat.ExtraKeyResponsesSupported: false}
 			return account
-		}(), cc, "gpt-5.6-luna", responses},
+		}, cc, "gpt-5.6-luna", responses},
 
 		// 无 profile 的账号按探针决定 Responses / CC
 		{"openai apikey unknown probe", openAIWithProbe(AccountTypeAPIKey, nil), cc, "", responses},
@@ -95,7 +104,10 @@ func TestResolveUpstreamProtocol(t *testing.T) {
 		{"openai oauth ignores probe", openAIWithProbe(AccountTypeOAuth, false), cc, "", responses},
 	}
 	for _, tc := range cases {
-		require.Equal(t, tc.want, resolveUpstreamProtocol(tc.account, tc.inbound, tc.model, nil), tc.name)
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, resolveUpstreamProtocol(tc.account(t), tc.inbound, tc.model, nil), tc.name)
+		})
+		require.Same(t, originalZhipu, providerProfiles[PlatformZhipu], "a model fixture must not escape its case")
 	}
 }
 
@@ -113,10 +125,14 @@ func TestBuiltinProfilesRouteByInboundProtocol(t *testing.T) {
 
 func TestUpstreamRoutingModelOnlyForModelRoutedAccounts(t *testing.T) {
 	body := []byte(`{"model":"gpt-5.6-luna","input":"hi"}`)
-	account := modelCatalogTestAccount(t, 704)
-	account.Credentials["model_mapping"] = map[string]any{"gpt-5.6-luna": "glm-5.3"}
-	require.Equal(t, "glm-5.3", upstreamRoutingModel(account, body, ""))
-	require.Empty(t, upstreamRoutingModel(routingTestAccount(PlatformDeepseek, AccountTypeAPIKey, nil, nil), body, ""))
+	t.Run("model routed", func(t *testing.T) {
+		account := modelCatalogTestAccount(t, 704)
+		account.Credentials["model_mapping"] = map[string]any{"gpt-5.6-luna": "glm-5.3"}
+		require.Equal(t, "glm-5.3", upstreamRoutingModel(account, body, ""))
+	})
+	t.Run("builtin", func(t *testing.T) {
+		require.Empty(t, upstreamRoutingModel(routingTestAccount(PlatformDeepseek, AccountTypeAPIKey, nil, nil), body, ""))
+	})
 }
 
 // /v1/responses 转 Anthropic 上游时，计费模型名与上游模型名都应是去除首尾空白的
@@ -124,18 +140,21 @@ func TestUpstreamRoutingModelOnlyForModelRoutedAccounts(t *testing.T) {
 func TestResponsesToNativeAnthropicTrimsBillingModel(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
-	modelRouted := modelCatalogTestAccount(t, 703)
-	modelRouted.Credentials["api_base_urls"] = map[string]any{APIProtocolAnthropic: "http://anthropic.example"}
-	modelRouted.Credentials["protocol_rules"] = []any{map[string]any{"pattern": "claude-*", "protocol": APIProtocolAnthropic}}
 	for _, tc := range []struct {
 		name    string
-		account *Account
+		account func(*testing.T) *Account
 		model   string
 	}{
-		{"routed by model", modelRouted, "claude-sonnet-4"},
-		{"pinned anthropic", nativeAnthropicTestAccount(), "glm-5.3"},
+		{"routed by model", func(t *testing.T) *Account {
+			account := modelCatalogTestAccount(t, 703)
+			account.Credentials["api_base_urls"] = map[string]any{APIProtocolAnthropic: "http://anthropic.example"}
+			account.Credentials["protocol_rules"] = []any{map[string]any{"pattern": "claude-*", "protocol": APIProtocolAnthropic}}
+			return account
+		}, "claude-sonnet-4"},
+		{"pinned anthropic", func(*testing.T) *Account { return nativeAnthropicTestAccount() }, "glm-5.3"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			account := tc.account(t)
 			body := []byte(`{"model":" ` + tc.model + ` ","input":"hello","stream":false}`)
 			upstream := &httpUpstreamRecorder{onRequest: func(req *http.Request) (*http.Response, error) {
 				if req.Method == http.MethodGet {
@@ -145,7 +164,7 @@ func TestResponsesToNativeAnthropicTrimsBillingModel(t *testing.T) {
 			}}
 			svc := &OpenAIGatewayService{cfg: rawChatCompletionsTestConfig(), httpUpstream: upstream}
 
-			result, err := svc.Forward(context.Background(), adaptiveProtocolTestContext("/v1/responses", body), tc.account, body)
+			result, err := svc.Forward(context.Background(), adaptiveProtocolTestContext("/v1/responses", body), account, body)
 			require.NoError(t, err)
 			require.True(t, strings.HasSuffix(upstream.lastReq.URL.Path, "/v1/messages"), upstream.lastReq.URL.String())
 			require.Equal(t, tc.model, gjson.GetBytes(upstream.lastBody, "model").String())

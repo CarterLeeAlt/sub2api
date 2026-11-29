@@ -3,9 +3,9 @@ import { copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSyn
 import path from 'node:path'
 import { spawnSync } from 'node:child_process'
 import test from 'node:test'
-import { nodePath, pnpmPath, pnpmVersion, pnpmPackage, root } from './frontend.mjs'
+import { assertWorkspacePath, validateTestFiles, nodePath, pnpmPath, pnpmVersion, pnpmPackage, root } from './frontend.mjs'
 
-const temporary = path.join(root, '.tmp')
+const temporary = assertWorkspacePath(process.env.SUB2API_FRONTEND_TEST_TMP || path.join(root, '.tmp'))
 mkdirSync(temporary, { recursive: true })
 const work = mkdtempSync(path.join(temporary, 'frontend-isolation-'))
 const entry = path.join(root, 'tools', 'frontend.mjs')
@@ -27,6 +27,27 @@ function failure(result, pattern) {
   assert.match(result.stderr + result.stdout, pattern)
   assert.equal(existsSync(marker), false)
 }
+
+test('explicit test files are checked before Vitest can silently filter missing paths', () => {
+  const existing = 'src/components/account/__tests__/ProtocolRulesEditor.spec.ts'
+  assert.deepEqual(validateTestFiles([existing]), [existing])
+  if (process.platform === 'win32') assert.deepEqual(validateTestFiles([existing.replaceAll('/', '\\')]), [existing])
+  assert.throws(() => validateTestFiles([]), /at least one explicit test file/)
+  assert.throws(() => validateTestFiles([existing, 'src/missing.spec.ts']), /Test file does not exist: src\/missing.spec.ts/)
+  assert.throws(() => validateTestFiles(['src']), /Test file does not exist/)
+  assert.throws(() => validateTestFiles(['../Makefile']), /Test file outside frontend/)
+  failure(run(['test-files', existing, 'src/missing.spec.ts']), /Test file does not exist: src\/missing.spec.ts/)
+})
+
+test('critical test manifest contains existing files and uses the checked entry', () => {
+  const makefile = readFileSync(path.join(root, 'Makefile'), 'utf8')
+  const manifest = makefile.match(/^FRONTEND_CRITICAL_VITEST := ([\s\S]*?)(?:\r?\n){2}/m)?.[1]
+  assert.ok(manifest, 'critical test manifest must exist')
+  const files = manifest.replaceAll(/\\\r?\n/g, ' ').trim().split(/\s+/)
+  assert.deepEqual(validateTestFiles(files), files)
+  assert.ok(files.includes('src/components/account/__tests__/ProtocolRulesEditor.spec.ts'))
+  assert.match(makefile, /^test-frontend-critical:\r?\n\t@\$\(FRONTEND\) test-files \$\(FRONTEND_CRITICAL_VITEST\)$/m)
+})
 
 test('nested pnpm and node resolve locally even with a poisoned PATH', () => {
   const nested = run(['exec', 'pnpm', '--version'])

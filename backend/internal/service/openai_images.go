@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/opsdelivery"
 	"github.com/Wei-Shaw/sub2api/internal/util/responseheaders"
 	"github.com/gin-gonic/gin"
 	"github.com/imroc/req/v3"
@@ -608,7 +609,12 @@ func (s *OpenAIGatewayService) ForwardImages(
 	body []byte,
 	parsed *OpenAIImagesRequest,
 	channelMappedModel string,
-) (*OpenAIForwardResult, error) {
+) (forwardResult *OpenAIForwardResult, forwardErr error) {
+	finishUsage, captureErr := s.captureOpenAIUsage(ctx, c, account)
+	if captureErr != nil {
+		return nil, captureErr
+	}
+	defer func() { finishUsage(forwardResult) }()
 	if parsed == nil {
 		return nil, fmt.Errorf("parsed images request is required")
 	}
@@ -934,7 +940,7 @@ var errImageDeliveryInterrupted = errors.New("image delivery interrupted by a cl
 // A provider can report consumption even on an HTTP error. Preserve the normal
 // error handling while making this attempt terminal for settlement and replay.
 func meteredImageFailure(resp *http.Response, body []byte, parsed *OpenAIImagesRequest, requestedModel, upstreamModel, endpoint string, start time.Time) *OpenAIForwardResult {
-	usage, _ := extractOpenAIUsageFromJSONBytes(body)
+	usage, _ := codexDirectImagesUsage(body)
 	if !openAIUsageHasTokens(&usage) {
 		return nil
 	}
@@ -956,6 +962,39 @@ func writeImageJSON(c *gin.Context, status int, contentType string, body []byte)
 	return err
 }
 
+// Stamp bytes before bufio or event queues can hold them behind downstream
+// writes. Delivery capture is optional and retains its own transport timestamp.
+type openAIUsageTimestampReader struct {
+	io.Reader
+	capture    *opsdelivery.Capture
+	receivedAt time.Time
+	onRead     func([]byte, time.Time)
+}
+
+func (r *openAIUsageTimestampReader) Read(p []byte) (int, error) {
+	n, err := r.Reader.Read(p)
+	if n > 0 {
+		r.receivedAt = r.capture.ReceivedAt()
+		if r.receivedAt.IsZero() {
+			r.receivedAt = time.Now()
+		}
+		if r.onRead != nil {
+			r.onRead(p[:n], r.receivedAt)
+		}
+	}
+	return n, err
+}
+
+func markOpenAIImagesUsageTerminal(c *gin.Context, at time.Time, data []byte) {
+	if !gjson.ValidBytes(data) {
+		return
+	}
+	eventType := gjson.GetBytes(data, "type").String()
+	if isOpenAIWSTerminalEvent(eventType) || eventType == "error" || eventType == "image_generation.completed" || eventType == "image_edit.completed" {
+		markOpenAIUsageCompleted(c, at)
+	}
+}
+
 func (s *OpenAIGatewayService) handleOpenAIImagesNonStreamingResponse(
 	ctx context.Context,
 	resp *http.Response,
@@ -965,14 +1004,19 @@ func (s *OpenAIGatewayService) handleOpenAIImagesNonStreamingResponse(
 ) (OpenAIUsage, int, []string, error) {
 	capture := claimImageDelivery(resp.Body)
 	defer capture.Finish()
-	body, err := ReadUpstreamResponseBody(resp.Body, s.cfg, c, openAITooLargeError)
+	readClock := &openAIUsageTimestampReader{Reader: resp.Body, capture: capture}
+	body, err := ReadUpstreamResponseBody(readClock, s.cfg, c, openAITooLargeError)
 	if err != nil {
 		observeImageReadError(capture, err)
 		return OpenAIUsage{}, 0, nil, err
 	}
-	observeDeliveryPayload(capture, capture.ReceivedAt(), body, "", "application/json")
+	receivedAt := readClock.receivedAt
+	if gjson.ValidBytes(body) {
+		markOpenAIUsageCompleted(c, receivedAt)
+	}
+	observeDeliveryPayload(capture, receivedAt, body, "", "application/json")
 	body = s.backfillOpenAIImagesB64JSON(ctx, account, parsed, body)
-	usage, _ := extractOpenAIUsageFromJSONBytes(body)
+	usage, _ := codexDirectImagesUsage(body)
 	counter := newOpenAIImageOutputCounter()
 	counter.AddJSONResponse(body)
 	if counter.Count() == 0 {
@@ -1002,6 +1046,7 @@ func (s *OpenAIGatewayService) handleOpenAIImagesStreamingResponse(
 ) (OpenAIUsage, int, []string, *int, error) {
 	capture := claimImageDelivery(resp.Body)
 	defer capture.Finish()
+	readClock := &openAIUsageTimestampReader{Reader: resp.Body, capture: capture}
 	var receivedAt time.Time
 	responseheaders.WriteFilteredHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
 	contentType := strings.TrimSpace(resp.Header.Get("Content-Type"))
@@ -1040,6 +1085,12 @@ func (s *OpenAIGatewayService) handleOpenAIImagesStreamingResponse(
 	}
 	flushRawEvent := func() {
 		defer discardRawEvent()
+		emitOpenAISSEDataPayloads(sseData.lines, func(data []byte) {
+			markOpenAIImagesUsageTerminal(c, receivedAt, data)
+		})
+		if !seenSSEData && len(sseData.lines) == 0 && gjson.ValidBytes(fallbackBody.Bytes()) {
+			markOpenAIUsageCompleted(c, receivedAt)
+		}
 		if clientDisconnected || len(pendingRawLines) == 0 {
 			return
 		}
@@ -1090,6 +1141,7 @@ func (s *OpenAIGatewayService) handleOpenAIImagesStreamingResponse(
 		if streamErr != nil {
 			return
 		}
+		markOpenAIImagesUsageTerminal(c, receivedAt, dataBytes)
 		if !synthesizedEvent {
 			observeDeliveryPayload(capture, receivedAt, dataBytes, "", "text/event-stream")
 		}
@@ -1172,10 +1224,10 @@ func (s *OpenAIGatewayService) handleOpenAIImagesStreamingResponse(
 	}
 
 	processLine := func(line []byte, at time.Time) {
-		receivedAt = at
 		if len(line) == 0 {
 			return
 		}
+		receivedAt = at
 		if firstTokenMs == nil {
 			ms := int(time.Since(startTime).Milliseconds())
 			firstTokenMs = &ms
@@ -1211,6 +1263,9 @@ func (s *OpenAIGatewayService) handleOpenAIImagesStreamingResponse(
 		body := bytes.TrimSpace(fallbackBody.Bytes())
 		if len(body) == 0 {
 			return
+		}
+		if gjson.ValidBytes(body) {
+			markOpenAIUsageCompleted(c, receivedAt)
 		}
 		observeDeliveryPayload(capture, receivedAt, body, "", "application/json")
 		if direct != nil {
@@ -1251,7 +1306,7 @@ func (s *OpenAIGatewayService) handleOpenAIImagesStreamingResponse(
 	streamInterval := s.openAIImageStreamDataInterval()
 	keepaliveInterval := s.openAIImageStreamKeepaliveInterval()
 	if streamInterval <= 0 && keepaliveInterval <= 0 {
-		reader := newBoundedSSELineReader(resp.Body, s.cfg)
+		reader := newBoundedSSELineReader(readClock, s.cfg)
 		for {
 			line, err := reader.ReadLine()
 			if errors.Is(err, errSSETransportLimit) {
@@ -1261,7 +1316,7 @@ func (s *OpenAIGatewayService) handleOpenAIImagesStreamingResponse(
 				_ = resp.Body.Close()
 				return usage, deliveredCount, deliveredSizes, firstTokenMs, err
 			}
-			processLine(line, capture.ReceivedAt())
+			processLine(line, readClock.receivedAt)
 			if err == io.EOF {
 				break
 			}
@@ -1299,13 +1354,13 @@ func (s *OpenAIGatewayService) handleOpenAIImagesStreamingResponse(
 	atomic.StoreInt64(&lastReadAt, time.Now().UnixNano())
 	go func() {
 		defer close(events)
-		reader := newBoundedSSELineReader(resp.Body, s.cfg)
+		reader := newBoundedSSELineReader(readClock, s.cfg)
 		for {
 			line, err := reader.ReadLine()
 			if len(line) > 0 {
 				atomic.StoreInt64(&lastReadAt, time.Now().UnixNano())
 			}
-			if len(line) > 0 && !sendEvent(readEvent{line: line, receivedAt: capture.ReceivedAt()}) {
+			if len(line) > 0 && !sendEvent(readEvent{line: line, receivedAt: readClock.receivedAt}) {
 				return
 			}
 			if err == io.EOF {

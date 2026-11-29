@@ -10,7 +10,8 @@ import (
 )
 
 func TestAccountTestService_ByInboundProviderSkipsMissingNativeEndpoints(t *testing.T) {
-	const platform = "test_inbound_only_chat"
+	const platform = PlatformZhipu
+	original := providerProfiles[platform]
 	providerProfiles[platform] = &ProviderProfile{
 		Platform: platform, DefaultMode: AccountModePayG, Routing: ProviderRoutingByInbound,
 		DefaultTestModel: "inbound-test-model",
@@ -18,7 +19,7 @@ func TestAccountTestService_ByInboundProviderSkipsMissingNativeEndpoints(t *test
 			APIProtocolChatCompletions: "https://inbound.example.com/v1",
 		}}},
 	}
-	t.Cleanup(func() { delete(providerProfiles, platform) })
+	t.Cleanup(func() { providerProfiles[platform] = original })
 	account := &Account{
 		ID: 601, Name: "inbound", Platform: platform, Type: AccountTypeAPIKey, Status: StatusActive, Concurrency: 1,
 		Credentials: map[string]any{"api_key": "sk-inbound", "api_protocol": APIProtocolAdaptive},

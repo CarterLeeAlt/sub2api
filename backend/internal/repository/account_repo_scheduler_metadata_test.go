@@ -102,7 +102,7 @@ func TestAccountRepository_UpdateOpenAICodexWhamSnapshotIfNewer_IsMonotonicAndAt
 
 			mock.ExpectBegin()
 			mock.ExpectExec(`(?s)`+regexp.QuoteMeta("UPDATE accounts")+`.*`+regexp.QuoteMeta("CASE")+`.*`+regexp.QuoteMeta("::timestamptz <= $3::timestamptz")).
-				WithArgs(sqlmock.AnyArg(), int64(17), generation).
+				WithArgs(sqlmock.AnyArg(), int64(17), generation, int64(17), sqlmock.AnyArg(), sqlmock.AnyArg(), nil).
 				WillReturnResult(sqlmock.NewResult(0, tt.affected))
 			if tt.wantUpdate {
 				mock.ExpectExec(regexp.QuoteMeta("INSERT INTO scheduler_outbox")).
@@ -114,7 +114,7 @@ func TestAccountRepository_UpdateOpenAICodexWhamSnapshotIfNewer_IsMonotonicAndAt
 			}
 
 			repo := newAccountRepositoryWithSQL(client, db, nil)
-			updated, err := repo.UpdateOpenAICodexWhamSnapshotIfNewer(context.Background(), 17, generation, map[string]any{
+			updated, err := repo.UpdateOpenAICodexWhamSnapshotIfNewer(context.Background(), 17, &service.Account{ID: 17, Platform: service.PlatformOpenAI, Type: service.AccountTypeOAuth}, generation, map[string]any{
 				"codex_wham_usage_updated_at":  generation,
 				"codex_wham_presence_schema":   "wham-usage-v1",
 				"codex_wham_5h_window_present": true,
@@ -145,17 +145,24 @@ func TestAccountRepository_UpdateOpenAIResetCreditSnapshotIfNewer_UsesIndependen
 			client := dbent.NewClient(dbent.Driver(entsql.OpenDB(dialect.Postgres, db)))
 			t.Cleanup(func() { _ = client.Close() })
 
+			mock.ExpectBegin()
 			mock.ExpectExec(`(?s)`+regexp.QuoteMeta("UPDATE accounts")+`.*`+
 				regexp.QuoteMeta("'{codex_reset_credit_snapshot}'")+`.*`+
 				regexp.QuoteMeta("COALESCE(extra->'codex_reset_credit_snapshot'->>'fetched_at', '') = ''")+`.*`+
 				regexp.QuoteMeta("::timestamptz < $3::timestamptz")).
-				WithArgs(sqlmock.AnyArg(), int64(17), generation).
+				WithArgs(sqlmock.AnyArg(), int64(17), generation, int64(17), sqlmock.AnyArg(), sqlmock.AnyArg(), nil).
 				WillReturnResult(sqlmock.NewResult(0, tt.affected))
+			if tt.wantUpdate {
+				mock.ExpectCommit()
+			} else {
+				mock.ExpectRollback()
+			}
 
 			repo := newAccountRepositoryWithSQL(client, db, nil)
 			updated, err := repo.UpdateOpenAIResetCreditSnapshotIfNewer(
 				context.Background(),
 				17,
+				&service.Account{ID: 17, Platform: service.PlatformOpenAI, Type: service.AccountTypeOAuth},
 				generation,
 				&service.OpenAIResetCreditSnapshot{AvailableCount: 2, FetchedAt: generation},
 			)

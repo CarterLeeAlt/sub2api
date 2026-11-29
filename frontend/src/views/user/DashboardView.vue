@@ -1,13 +1,17 @@
 <template>
   <AppLayout>
     <div class="space-y-6">
-      <div v-if="loading" class="flex items-center justify-center py-12"><LoadingSpinner /></div>
-      <div v-else-if="statsFailed" role="alert" class="flex flex-wrap items-center gap-3">
-        <span>{{ t('dashboard.statsLoadFailed') }}</span>
-        <button type="button" class="btn btn-secondary" @click="loadStats">{{ t('common.refresh') }}</button>
+      <div v-if="loading && !stats" class="flex items-center justify-center py-12"><LoadingSpinner /></div>
+      <div v-if="statsFailed" role="alert" class="flex flex-wrap items-center gap-3 text-sm">
+        <span>{{ t(stats ? 'dashboard.statsRefreshFailed' : 'dashboard.statsLoadFailed') }}</span>
+        <button type="button" class="btn btn-secondary" :disabled="loading" @click="loadStats">{{ t('common.refresh') }}</button>
       </div>
-      <UserDashboardStats v-else-if="stats" :stats="stats" :balance="user?.balance || 0" :is-simple="authStore.isSimpleMode" :platform-quotas="platformQuotas" />
-      <UserDashboardCharts v-model:startDate="startDate" v-model:endDate="endDate" v-model:granularity="granularity" :loading="loadingCharts" :trend="trendData" :models="modelStats" @dateRangeChange="loadCharts" @granularityChange="loadCharts" @refresh="refreshAll" />
+      <div v-if="quotasFailed" role="alert" class="flex flex-wrap items-center gap-3 text-sm">
+        <span>{{ t(platformQuotas === null ? 'dashboard.quotasLoadFailed' : 'dashboard.quotasRefreshFailed') }}</span>
+        <button type="button" class="btn btn-secondary" :disabled="loadingQuotas" @click="loadPlatformQuotas">{{ t('common.refresh') }}</button>
+      </div>
+      <UserDashboardStats v-if="stats" :stats="stats" :balance="user?.balance || 0" :is-simple="authStore.isSimpleMode" :platform-quotas="platformQuotas" />
+      <UserDashboardCharts v-model:startDate="startDate" v-model:endDate="endDate" v-model:granularity="granularity" :loading="loadingCharts" :trend="chartSnapshot?.trend ?? []" :models="chartSnapshot?.models ?? []" :has-snapshot="chartSnapshot !== null" :snapshot-label="chartSnapshotLabel" :matches-query="chartMatchesQuery" :failed="chartsFailed" @dateRangeChange="loadCharts" @granularityChange="loadCharts" @refresh="refreshAll" />
       <div class="grid grid-cols-1 gap-6 lg:grid-cols-3">
         <div class="lg:col-span-2"><UserDashboardRecentUsage :data="recentUsage" :loading="loadingUsage" /></div>
         <div class="lg:col-span-1"><UserDashboardQuickActions /></div>
@@ -31,46 +35,57 @@ import { useLatestRequest } from '@/composables/useLatestRequest'
 const authStore = useAuthStore(); const user = computed(() => authStore.user)
 const { t } = useI18n()
 const statsFailed = ref(false)
-let chartRequest = 0
+const chartsFailed = ref(false)
+const quotasFailed = ref(false)
+const loadingQuotas = ref(false)
 const stats = ref<UserStatsType | null>(null); const loading = ref(false); const loadingUsage = ref(false); const loadingCharts = ref(false)
-const trendData = ref<TrendDataPoint[]>([]); const modelStats = ref<ModelStat[]>([]); const recentUsage = ref<UsageLog[]>([])
+const recentUsage = ref<UsageLog[]>([])
 const platformQuotas = ref<PlatformQuotaItem[] | null>(null)
+const chartSnapshot = ref<{ start_date: string, end_date: string, granularity: string, trend: TrendDataPoint[], models: ModelStat[] } | null>(null)
 
 const startDate = ref(formatDateLocalInput(new Date(Date.now() - 6 * 86400000))); const endDate = ref(formatDateLocalInput(new Date())); const granularity = ref('day')
+const chartMatchesQuery = computed(() => chartSnapshot.value !== null && chartSnapshot.value.start_date === startDate.value && chartSnapshot.value.end_date === endDate.value && chartSnapshot.value.granularity === granularity.value)
+const chartSnapshotLabel = computed(() => chartSnapshot.value ? t('dashboard.chartSnapshot', { start: chartSnapshot.value.start_date, end: chartSnapshot.value.end_date, granularity: t(`dashboard.${chartSnapshot.value.granularity}`) }) : '')
 
+const beginStatsRequest = useLatestRequest()
 const loadStats = async () => {
   if (loading.value) return
+  const current = beginStatsRequest()
   loading.value = true
-  statsFailed.value = false
   try {
     await authStore.refreshUser()
-    stats.value = await usageAPI.getDashboardStats()
+    if (!current()) return
+    const data = await usageAPI.getDashboardStats()
+    if (!current()) return
+    stats.value = data
+    statsFailed.value = false
   } catch (error) {
+    if (!current()) return
     statsFailed.value = true
     console.error('Failed to load dashboard stats:', error)
   } finally {
-    loading.value = false
+    if (current()) loading.value = false
   }
 }
+const beginChartsRequest = useLatestRequest()
 const loadCharts = async () => {
-  const seq = ++chartRequest
+  const current = beginChartsRequest()
   loadingCharts.value = true
-  const range = { start_date: startDate.value, end_date: endDate.value }
+  const query = { start_date: startDate.value, end_date: endDate.value, granularity: granularity.value as 'day' | 'hour' }
   try {
     const [trend, models] = await Promise.all([
-      usageAPI.getDashboardTrend({ ...range, granularity: granularity.value as 'day' | 'hour' }),
-      usageAPI.getDashboardModels(range),
+      usageAPI.getDashboardTrend(query),
+      usageAPI.getDashboardModels({ start_date: query.start_date, end_date: query.end_date }),
     ])
-    if (seq !== chartRequest) return
-    trendData.value = trend.trend || []
-    modelStats.value = models.models || []
+    if (!current()) return
+    chartSnapshot.value = { ...query, trend: trend.trend || [], models: models.models || [] }
+    chartsFailed.value = false
   } catch (error) {
-    if (seq !== chartRequest) return
-    trendData.value = []
-    modelStats.value = []
+    if (!current()) return
+    chartsFailed.value = true
     console.error('Failed to load charts:', error)
   } finally {
-    if (seq === chartRequest) loadingCharts.value = false
+    if (current()) loadingCharts.value = false
   }
 }
 const beginRecentRequest = useLatestRequest()
@@ -86,7 +101,23 @@ const loadRecent = async () => {
     if (current()) loadingUsage.value = false
   }
 }
-const loadPlatformQuotas = async () => { try { const data = await getMyPlatformQuotas(); platformQuotas.value = data.platform_quotas ?? [] } catch (error) { console.warn('Failed to load platform quotas:', error); platformQuotas.value = [] } }
+const beginQuotasRequest = useLatestRequest()
+const loadPlatformQuotas = async () => {
+  const current = beginQuotasRequest()
+  loadingQuotas.value = true
+  try {
+    const data = await getMyPlatformQuotas()
+    if (!current()) return
+    platformQuotas.value = data.platform_quotas ?? []
+    quotasFailed.value = false
+  } catch (error) {
+    if (!current()) return
+    quotasFailed.value = true
+    console.warn('Failed to load platform quotas:', error)
+  } finally {
+    if (current()) loadingQuotas.value = false
+  }
+}
 const refreshAll = () => { loadStats(); loadCharts(); loadRecent(); loadPlatformQuotas() }
 
 onMounted(() => { refreshAll() })

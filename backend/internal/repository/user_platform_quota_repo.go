@@ -44,6 +44,7 @@ var ErrUserPlatformQuotaFKViolation = errors.New("user platform quota snapshot F
 // UserPlatformQuotaSnapshot 是 BatchSnapshotUsage 的输入结构体，
 // 表示 Redis 当前窗口快照（用于绝对值覆盖写入 DB）。
 type UserPlatformQuotaSnapshot struct {
+	WindowVersion      int64
 	UserID             int64
 	Platform           string
 	DailyUsageUSD      float64
@@ -156,18 +157,32 @@ func (r *userPlatformQuotaRepository) GetByUserPlatform(ctx context.Context, use
 // ListByUser 查询用户的所有平台配额记录（排除软删除）。
 func (r *userPlatformQuotaRepository) ListByUser(ctx context.Context, userID int64) ([]UserPlatformQuotaRecord, error) {
 	client := clientFromContext(ctx, r.client)
-	rows, err := client.UserPlatformQuota.Query().
-		Where(
-			userplatformquota.UserIDEQ(userID),
-			userplatformquota.DeletedAtIsNil(),
-		).
-		All(ctx)
+	// The Redis mirror contains ordinary usage only. Add durable image usage
+	// in one SQL snapshot without feeding it back into cache snapshots.
+	rows, err := client.QueryContext(ctx, `SELECT q.user_id,q.platform,
+		q.daily_limit_usd,q.weekly_limit_usd,q.monthly_limit_usd,
+		q.daily_usage_usd+COALESCE(SUM(i.amount) FILTER(WHERE i.created_at>=q.daily_window_start),0),
+		q.weekly_usage_usd+COALESCE(SUM(i.amount) FILTER(WHERE i.created_at>=q.weekly_window_start),0),
+		q.monthly_usage_usd+COALESCE(SUM(i.amount) FILTER(WHERE i.created_at>=q.monthly_window_start),0),
+		q.daily_window_start,q.weekly_window_start,q.monthly_window_start
+		FROM user_platform_quotas q LEFT JOIN image_task_platform_quota_usage i ON i.quota_id=q.id
+		AND i.created_at>=LEAST(q.daily_window_start,q.weekly_window_start,q.monthly_window_start)
+		WHERE q.user_id=$1 AND q.deleted_at IS NULL GROUP BY q.id ORDER BY q.id`, userID)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]UserPlatformQuotaRecord, 0, len(rows))
-	for _, e := range rows {
-		out = append(out, *entQuotaToRecord(e))
+	defer func() { _ = rows.Close() }()
+	out := make([]UserPlatformQuotaRecord, 0)
+	for rows.Next() {
+		var rec UserPlatformQuotaRecord
+		if err := rows.Scan(&rec.UserID, &rec.Platform, &rec.DailyLimitUSD, &rec.WeeklyLimitUSD, &rec.MonthlyLimitUSD,
+			&rec.DailyUsageUSD, &rec.WeeklyUsageUSD, &rec.MonthlyUsageUSD, &rec.DailyWindowStart, &rec.WeeklyWindowStart, &rec.MonthlyWindowStart); err != nil {
+			return nil, err
+		}
+		out = append(out, rec)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 	return out, nil
 }
@@ -195,8 +210,15 @@ func (r *userPlatformQuotaRepository) IncrementUsageWithReset(ctx context.Contex
 			return err
 		}
 
-		newDaily := maybeReset(existing.DailyUsageUsd, existing.DailyWindowStart, timezone.StartOfDay(now), cost)
-		newWeekly := maybeReset(existing.WeeklyUsageUsd, existing.WeeklyWindowStart, timezone.StartOfWeek(now), cost)
+		dayStart, weekStart := timezone.StartOfDay(now), timezone.StartOfWeek(now)
+		if existing.DailyWindowStart != nil && existing.DailyWindowStart.After(dayStart) {
+			dayStart = *existing.DailyWindowStart
+		}
+		if existing.WeeklyWindowStart != nil && existing.WeeklyWindowStart.After(weekStart) {
+			weekStart = *existing.WeeklyWindowStart
+		}
+		newDaily := maybeReset(existing.DailyUsageUsd, existing.DailyWindowStart, dayStart, cost)
+		newWeekly := maybeReset(existing.WeeklyUsageUsd, existing.WeeklyWindowStart, weekStart, cost)
 		// 30 天滚动月度窗口：过期时重置为 cost 并以 now 为新起始，否则累加保留原起始
 		newMonthly, newMonthlyStart := monthlyMaybeReset(existing.MonthlyUsageUsd, existing.MonthlyWindowStart, cost, now)
 
@@ -204,10 +226,18 @@ func (r *userPlatformQuotaRepository) IncrementUsageWithReset(ctx context.Contex
 			SetDailyUsageUsd(newDaily).
 			SetWeeklyUsageUsd(newWeekly).
 			SetMonthlyUsageUsd(newMonthly).
-			SetDailyWindowStart(timezone.StartOfDay(now)).
-			SetWeeklyWindowStart(timezone.StartOfWeek(now)).
+			SetDailyWindowStart(dayStart).
+			SetWeeklyWindowStart(weekStart).
 			SetMonthlyWindowStart(newMonthlyStart). // 30 天滚动：仅过期时更新起始
 			Save(txCtx)
+		if e != nil {
+			return e
+		}
+		if existing.DailyWindowStart == nil || !existing.DailyWindowStart.Equal(dayStart) ||
+			existing.WeeklyWindowStart == nil || !existing.WeeklyWindowStart.Equal(weekStart) ||
+			existing.MonthlyWindowStart == nil || !existing.MonthlyWindowStart.Equal(newMonthlyStart) {
+			_, e = txClient.ExecContext(txCtx, "UPDATE user_platform_quotas SET window_version=nextval('user_platform_quota_window_version_seq') WHERE id=$1", existing.ID)
+		}
 		return e
 	})
 }
@@ -227,23 +257,17 @@ func (r *userPlatformQuotaRepository) IncrementUsageWithReset(ctx context.Contex
 // 未命中活跃记录时返回 ErrUserPlatformQuotaNotFound。
 func (r *userPlatformQuotaRepository) ResetExpiredWindow(ctx context.Context, userID int64, platform string, window string, newStart time.Time) error {
 	client := clientFromContext(ctx, r.client)
-	upd := client.UserPlatformQuota.Update().
-		Where(
-			userplatformquota.UserIDEQ(userID),
-			userplatformquota.PlatformEQ(platform),
-			userplatformquota.DeletedAtIsNil(),
-		)
 	switch window {
-	case "daily":
-		upd = upd.SetDailyUsageUsd(0).SetDailyWindowStart(newStart)
-	case "weekly":
-		upd = upd.SetWeeklyUsageUsd(0).SetWeeklyWindowStart(newStart)
-	case "monthly":
-		upd = upd.SetMonthlyUsageUsd(0).SetMonthlyWindowStart(newStart)
+	case "daily", "weekly", "monthly":
 	default:
 		return fmt.Errorf("unknown window %q", window)
 	}
-	n, err := upd.Save(ctx)
+	res, err := client.ExecContext(ctx, `UPDATE user_platform_quotas SET `+window+`_usage_usd=0, `+window+`_window_start=$3,
+		window_version=nextval('user_platform_quota_window_version_seq'), updated_at=$3 WHERE user_id=$1 AND platform=$2 AND deleted_at IS NULL`, userID, platform, newStart)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
 	if err != nil {
 		return err
 	}
@@ -424,18 +448,17 @@ func insertLimitsRow(ctx context.Context, client *dbent.Client, userID int64, re
 	return nil
 }
 
-// batchRows 是 BatchSnapshotUsage 每批最大行数（8 参/行 × 6000 + 1 ≈ 48001 参,低于 Postgres 65535 上限）。
+// batchRows keeps 9 parameters per row plus the timestamp below PostgreSQL's 65535 limit.
 const batchRows = 6000
 
 // BatchSnapshotUsage 用一条多行 UPDATE ... FROM (VALUES ...) 把整批 usage 以绝对值覆盖写入既有活跃行（非累加）。
-// 每批最多 batchRows 行；$1=now 共用；每行 8 个 per-row 参（user_id, platform, 3×usage, 3×window_start）。
+// 每批最多 batchRows 行；$1=now 共用；每行 9 参（user_id, platform, 3×usage, 3×window_start, window_version）。
 // 只命中 deleted_at IS NULL 的既有行：行不存在或已软删的 (user, platform) 直接跳过，不建行。
 //
 // 注意:snapshots 超过 batchRows 会分多条 SQL 执行且【非单事务】——若某子批失败,
 // 先前子批已写入无法回滚。调用方(flusher)应保证单次 batchSize ≤ batchRows
 // (默认 flush_batch_size=1000 < 6000,安全)。
-// 另注:启用 flusher 后,本绝对值覆盖与 admin 直写 DB(ResetExpiredWindow/UpsertForUser)存在覆盖竞态,
-// 详见 service/user_platform_quota_flusher.go 中 flushOneBatch 的"已知竞态"注释。
+// window_version must match: snapshots from before a rollover or admin reset are discarded.
 func (r *userPlatformQuotaRepository) BatchSnapshotUsage(ctx context.Context, snapshots []UserPlatformQuotaSnapshot, now time.Time) error {
 	if len(snapshots) == 0 {
 		return nil
@@ -456,13 +479,13 @@ func (r *userPlatformQuotaRepository) BatchSnapshotUsage(ctx context.Context, sn
 				"  daily_usage_usd      = v.daily_usage_usd," +
 				"  weekly_usage_usd     = v.weekly_usage_usd," +
 				"  monthly_usage_usd    = v.monthly_usage_usd," +
-				"  daily_window_start   = v.daily_window_start," +
-				"  weekly_window_start  = v.weekly_window_start," +
-				"  monthly_window_start = v.monthly_window_start," +
+				"  daily_window_start   = CASE WHEN q.window_version=0 THEN v.daily_window_start ELSE q.daily_window_start END," +
+				"  weekly_window_start  = CASE WHEN q.window_version=0 THEN v.weekly_window_start ELSE q.weekly_window_start END," +
+				"  monthly_window_start = CASE WHEN q.window_version=0 THEN v.monthly_window_start ELSE q.monthly_window_start END," +
 				"  updated_at           = $1" +
 				" FROM (VALUES ")
 
-		// $1 = now（共用）；每行 8 个 per-row 参，从 $2 起连续编号。
+		// $1 = now（共用）；每行 9 个 per-row 参，从 $2 起连续编号。
 		// VALUES 里的占位符显式转型，避免 Postgres 对多行 VALUES 推断不出参数类型。
 		args := []any{now}
 		for i, s := range batch {
@@ -470,19 +493,20 @@ func (r *userPlatformQuotaRepository) BatchSnapshotUsage(ctx context.Context, sn
 				_, _ = sb.WriteString(",")
 			}
 			b := len(args) // 当前 per-row 第一个参数的 0-based 索引，实际占位符 = b+1
-			fmt.Fprintf(&sb, "($%d::bigint,$%d::varchar,$%d::numeric,$%d::numeric,$%d::numeric,$%d::timestamptz,$%d::timestamptz,$%d::timestamptz)",
-				b+1, b+2, b+3, b+4, b+5, b+6, b+7, b+8)
+			fmt.Fprintf(&sb, "($%d::bigint,$%d::varchar,$%d::numeric,$%d::numeric,$%d::numeric,$%d::timestamptz,$%d::timestamptz,$%d::timestamptz,$%d::bigint)",
+				b+1, b+2, b+3, b+4, b+5, b+6, b+7, b+8, b+9)
 			args = append(args,
 				s.UserID, s.Platform,
 				s.DailyUsageUSD, s.WeeklyUsageUSD, s.MonthlyUsageUSD,
 				s.DailyWindowStart, s.WeeklyWindowStart, s.MonthlyWindowStart,
+				s.WindowVersion,
 			)
 		}
 
 		_, _ = sb.WriteString(
 			") AS v(user_id, platform, daily_usage_usd, weekly_usage_usd, monthly_usage_usd," +
-				" daily_window_start, weekly_window_start, monthly_window_start)" +
-				" WHERE q.user_id = v.user_id AND q.platform = v.platform AND q.deleted_at IS NULL")
+				" daily_window_start, weekly_window_start, monthly_window_start, window_version)" +
+				" WHERE q.user_id = v.user_id AND q.platform = v.platform AND q.deleted_at IS NULL AND q.window_version=v.window_version")
 
 		if _, err := client.ExecContext(ctx, sb.String(), args...); err != nil {
 			return err

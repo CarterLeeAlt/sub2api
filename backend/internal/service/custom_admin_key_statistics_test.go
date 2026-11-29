@@ -129,12 +129,12 @@ func TestScopedAdminSnapshotWriteRechecksScope(t *testing.T) {
 	repo := &stubQuotaAccountRepo{accounts: map[int64]*Account{1: a}}
 	svc := &AccountUsageService{accountRepo: repo}
 	ctx := scopedStatisticsServiceContext("accounts.usage.read")
-	persisted, err := svc.persistOpenAICodexProbeSnapshot(ctx, 1, map[string]any{"codex_5h_used_percent": 25.0})
+	persisted, err := svc.persistOpenAICodexProbeSnapshot(ctx, 1, nil, map[string]any{"codex_5h_used_percent": 25.0})
 	require.NoError(t, err)
 	require.True(t, persisted)
 	require.Equal(t, 1, repo.extraUpdateCalls)
 	a.GroupIDs = []int64{2}
-	persisted, err = svc.persistOpenAICodexProbeSnapshot(ctx, 1, map[string]any{"codex_5h_used_percent": 50.0})
+	persisted, err = svc.persistOpenAICodexProbeSnapshot(ctx, 1, nil, map[string]any{"codex_5h_used_percent": 50.0})
 	require.Equal(t, 404, infraerrors.Code(err))
 	require.False(t, persisted)
 	require.Equal(t, 1, repo.extraUpdateCalls)
@@ -156,6 +156,7 @@ func TestScopedAdminOpenAIUsageReadPreservesSchedulingPause(t *testing.T) {
 			codexWhamUsageUpdatedAtKey: formatCodexWhamSnapshotGeneration(now), codexWham7dUsedPercentKey: 0.0,
 		},
 	}
+	setWHAMTestIdentity(a)
 	reconciler := &accountUsageThresholdReconciler{}
 	svc := &AccountUsageService{accountRepo: &stubQuotaAccountRepo{accounts: map[int64]*Account{1: a}}, thresholdReconciler: reconciler}
 	_, err := svc.GetUsageForAccount(scopedStatisticsServiceContext("accounts.usage.read"), a, false)

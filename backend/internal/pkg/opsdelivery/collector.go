@@ -142,21 +142,21 @@ func (c *Collector) markLost(at time.Time) {
 
 type contextKey struct{}
 type Session struct {
-	mu                         sync.Mutex
-	collector                  *Collector
-	requestID, platform, model string
-	groupID                    int64
-	row                        Row
-	first                      time.Time
-	started                    time.Time
-	upstreamModel              string
-	upstreamMu                 sync.Mutex
-	upstreamFrames             *Body
-	bucket                     Bucket
-	lastAttemptOpen            bool
-	overflowAttempt            *AttemptTrace
-	wsMu                       sync.Mutex
-	wsBody                     *Body
+	mu                  sync.Mutex
+	collector           *Collector
+	requestID, platform string
+	groupID             int64
+	row                 Row
+	first               time.Time
+	started             time.Time
+	upstreamModel       string
+	upstreamMu          sync.Mutex
+	upstreamFrames      *Body
+	bucket              Bucket
+	lastAttemptOpen     bool
+	overflowAttempt     *AttemptTrace
+	wsMu                sync.Mutex
+	wsBody              *Body
 }
 
 func WithSession(ctx context.Context, c *Collector, id string) (context.Context, *Session) {

@@ -19,6 +19,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
+	pkghttputil "github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ip"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/opsdelivery"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
@@ -112,6 +113,7 @@ var (
 
 	opsErrorLogShutdownCh   = make(chan struct{})
 	opsErrorLogShutdownOnce sync.Once
+	opsErrorLogDone         = make(chan struct{})
 	opsErrorLogDrained      atomic.Bool
 )
 
@@ -119,7 +121,7 @@ func startOpsErrorLogWorkers() {
 	opsErrorLogMu.Lock()
 	defer opsErrorLogMu.Unlock()
 
-	if opsErrorLogStopping {
+	if opsErrorLogStopping || opsErrorLogQueue != nil {
 		return
 	}
 
@@ -130,10 +132,10 @@ func startOpsErrorLogWorkers() {
 
 	opsErrorLogWorkersWg.Add(workerCount)
 	for i := 0; i < workerCount; i++ {
-		go func() {
+		go func(queue <-chan opsErrorLogJob) {
 			defer opsErrorLogWorkersWg.Done()
 			for {
-				job, ok := <-opsErrorLogQueue
+				job, ok := <-queue
 				if !ok {
 					return
 				}
@@ -146,7 +148,7 @@ func startOpsErrorLogWorkers() {
 			batchLoop:
 				for len(batch) < opsErrorLogBatchSize {
 					select {
-					case nextJob, ok := <-opsErrorLogQueue:
+					case nextJob, ok := <-queue:
 						if !ok {
 							if !timer.Stop() {
 								select {
@@ -172,7 +174,7 @@ func startOpsErrorLogWorkers() {
 				}
 				flushOpsErrorLogBatch(batch)
 			}
-		}()
+		}(opsErrorLogQueue)
 	}
 }
 
@@ -244,17 +246,19 @@ func enqueueOpsErrorLog(ops *service.OpsService, entry *service.OpsInsertErrorLo
 	opsErrorLogOnce.Do(startOpsErrorLogWorkers)
 
 	opsErrorLogMu.RLock()
-	defer opsErrorLogMu.RUnlock()
 	if opsErrorLogStopping || opsErrorLogQueue == nil {
+		opsErrorLogMu.RUnlock()
 		return
 	}
 	queuedBytes := estimateOpsErrorLogJobBytes(entry)
 	if !reserveOpsErrorLogQueueBytes(queuedBytes) {
+		opsErrorLogMu.RUnlock()
 		opsErrorLogDropped.Add(1)
 		maybeLogOpsErrorLogDrop()
 		return
 	}
 
+	dropped := false
 	select {
 	case opsErrorLogQueue <- opsErrorLogJob{ops: ops, entry: entry, queuedBytes: queuedBytes}:
 		opsErrorLogEnqueued.Add(1)
@@ -263,6 +267,12 @@ func enqueueOpsErrorLog(ops *service.OpsService, entry *service.OpsInsertErrorLo
 		opsErrorLogQueueBytes.Add(-queuedBytes)
 		// Queue is full; drop to avoid blocking request handling.
 		opsErrorLogDropped.Add(1)
+		dropped = true
+	}
+	opsErrorLogMu.RUnlock()
+	// Drop logging reads queue capacity. Do not recursively take RLock while
+	// Stop is waiting for the write lock.
+	if dropped {
 		maybeLogOpsErrorLogDrop()
 	}
 }
@@ -272,18 +282,39 @@ func normalizeOpsPersistentUserAgent(value string) string {
 }
 
 func StopOpsErrorLogWorkers() bool {
-	opsErrorLogStopOnce.Do(func() {
-		opsErrorLogShutdownOnce.Do(func() {
-			close(opsErrorLogShutdownCh)
-		})
-		opsErrorLogDrained.Store(stopOpsErrorLogWorkers())
-	})
-	return opsErrorLogDrained.Load()
+	ctx, cancel := context.WithTimeout(context.Background(), opsErrorLogDrainTimeout)
+	defer cancel()
+	return StopOpsErrorLogWorkersContext(ctx)
 }
 
-func stopOpsErrorLogWorkers() bool {
+// StopOpsErrorLogWorkersContext stops admission and waits for accepted jobs to
+// finish. A false result means the deadline expired; workers keep draining, and
+// another call can wait again. Call after log producers stop and before DB close.
+func StopOpsErrorLogWorkersContext(ctx context.Context) bool {
+	opsErrorLogStopOnce.Do(stopOpsErrorLogWorkers)
+	select {
+	case <-opsErrorLogDone:
+		return true
+	default:
+	}
+	select {
+	case <-opsErrorLogDone:
+		return true
+	case <-ctx.Done():
+		return opsErrorLogDrained.Load()
+	}
+}
+
+func stopOpsErrorLogWorkers() {
 	opsErrorLogMu.Lock()
 	opsErrorLogStopping = true
+	opsErrorLogShutdownOnce.Do(func() {
+		select {
+		case <-opsErrorLogShutdownCh:
+		default:
+			close(opsErrorLogShutdownCh)
+		}
+	})
 	ch := opsErrorLogQueue
 	if ch != nil {
 		close(ch)
@@ -291,26 +322,13 @@ func stopOpsErrorLogWorkers() bool {
 	opsErrorLogQueue = nil
 	opsErrorLogMu.Unlock()
 
-	if ch == nil {
-		opsErrorLogQueueLen.Store(0)
-		opsErrorLogQueueBytes.Store(0)
-		return true
-	}
-
-	done := make(chan struct{})
-	go func() {
+	go func(done chan struct{}) {
 		opsErrorLogWorkersWg.Wait()
-		close(done)
-	}()
-
-	select {
-	case <-done:
 		opsErrorLogQueueLen.Store(0)
 		opsErrorLogQueueBytes.Store(0)
-		return true
-	case <-time.After(opsErrorLogDrainTimeout):
-		return false
-	}
+		opsErrorLogDrained.Store(true)
+		close(done)
+	}(opsErrorLogDone)
 }
 
 func OpsErrorLogQueueLength() int64 {
@@ -810,35 +828,33 @@ func (w *opsCaptureWriter) Written() bool {
 	return rw.Written()
 }
 func (w *opsCaptureWriter) Flush() {
+	_ = w.FlushError()
+}
+
+func (w *opsCaptureWriter) FlushError() error {
 	state, rw := w.beginDelegatedCall()
 	if state == nil {
-		return
+		return errors.New("response writer released")
 	}
 	state.mu.Unlock()
 	defer finishDelegatedCall(state)
 	if w.delivery == nil {
-		rw.Flush()
-		return
+		return pkghttputil.FlushResponse(rw)
 	}
 	w.deliveryMu.Lock()
 	defer w.deliveryMu.Unlock()
-	w.flushDelivery(rw)
+	return w.flushDelivery(rw)
 }
 
-func (w *opsCaptureWriter) flushDelivery(rw gin.ResponseWriter) {
-	if writer, ok := rw.(interface{ Unwrap() http.ResponseWriter }); ok {
-		// Gin flushes its underlying writer and discards the error. Keep its
-		// header bookkeeping and take the error from the underlying writer.
-		rw.WriteHeaderNow()
-		if err := http.NewResponseController(writer.Unwrap()).Flush(); err != nil {
-			w.deliveryFailed = true
-		}
-	} else {
-		rw.Flush()
+func (w *opsCaptureWriter) flushDelivery(rw gin.ResponseWriter) error {
+	err := pkghttputil.FlushResponse(rw)
+	if err != nil {
+		w.deliveryFailed = true
 	}
 	if !w.deliveryFailed {
 		w.delivery.Flush(time.Now())
 	}
+	return err
 }
 func (w *opsCaptureWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	state, rw := w.beginDelegatedCall()
@@ -1211,7 +1227,7 @@ func OpsErrorLoggerMiddleware(ops *service.OpsService) gin.HandlerFunc {
 				streamFailure := len(service.GetOpsStreamErrors(c)) > 0
 				canceled := w.deliveryFailed || errors.Is(ctx.Err(), context.Canceled)
 				if !canceled && w.delivery.HasPendingContent() {
-					w.flushDelivery(originalWriter)
+					_ = w.flushDelivery(originalWriter)
 					canceled = w.deliveryFailed
 				}
 				outcome := w.delivery.Outcome(originalWriter.Status(), canceled, service.HasOpsClientBusinessLimited(c), streamFailure || ws)
@@ -1883,8 +1899,8 @@ func applyOpsUpstreamFieldsFromContext(c *gin.Context, entry *service.OpsInsertE
 }
 
 func opsLoggedUpstreamEndpoint(c *gin.Context, platform string) string {
-	if endpoint, ok := c.Get(opsModelDiscoveryEndpointKey); ok {
-		return endpoint.(string)
+	if _, ok := c.Get(opsModelDiscoveryEndpointKey); ok {
+		return c.GetString(opsModelDiscoveryEndpointKey)
 	}
 	return GetUpstreamEndpoint(c, platform)
 }

@@ -183,6 +183,9 @@ func (s *adminServiceImpl) RecoverDuplicateGroup(ctx context.Context, id int64, 
 	if group == nil {
 		return nil, nil
 	}
+	if err := ValidateGroupPlatform(group.Platform); err != nil {
+		return nil, err
+	}
 	hydrated, err := s.groupRepo.GetByID(ctx, group.ID)
 	if err != nil {
 		return nil, fmt.Errorf("load recovered duplicate group: %w", err)
@@ -207,6 +210,9 @@ func (s *adminServiceImpl) DuplicateGroup(ctx context.Context, id int64, actorSc
 
 	source, err := s.groupRepo.GetByID(ctx, id)
 	if err != nil {
+		return nil, err
+	}
+	if err := ValidateGroupPlatform(source.Platform); err != nil {
 		return nil, err
 	}
 	if s.groupDuplicateRepo == nil {

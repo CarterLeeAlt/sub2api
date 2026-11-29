@@ -6,6 +6,7 @@ import { createPinia } from 'pinia'
 import { mount } from '@vue/test-utils'
 import { describe, expect, it, vi } from 'vitest'
 import AvailableChannelsTable from '../AvailableChannelsTable.vue'
+import GroupBadge from '@/components/common/GroupBadge.vue'
 import type { UserAvailableChannel } from '@/api/channels'
 
 vi.mock('vue-i18n', async () => {
@@ -14,6 +15,34 @@ vi.mock('vue-i18n', async () => {
     ...actual,
     useI18n: () => ({ t: (key: string) => key }),
   }
+})
+
+describe('AvailableChannelsTable rate knowledge with real GroupBadge', () => {
+  it('handles unknown, custom, zero and successful empty rates on all four group surfaces', async () => {
+    const wrapper = mount(AvailableChannelsTable, {
+      props: { ...baseProps, userGroupRates: null },
+      global: { plugins: [createPinia()], stubs: { SupportedModelChip: true, PlatformIcon: true, Icon: true } },
+    })
+    const badges = wrapper.findAllComponents(GroupBadge)
+    expect(badges).toHaveLength(4)
+    for (const badge of badges) {
+      expect(badge.props('showRate')).toBe(false)
+      expect(badge.text()).not.toMatch(/\dx/)
+    }
+    expect(wrapper.text().match(/availableChannels.rateUnknown/g)).toHaveLength(4)
+    await wrapper.setProps({ userGroupRates: { 1: 0.5, 2: 0 } })
+    for (const [index, badge] of badges.entries()) {
+      expect(badge.props('showRate')).toBe(true)
+      expect(badge.text()).toContain(index % 2 === 0 ? '0.5x' : '0x')
+    }
+    await wrapper.setProps({ userGroupRates: {} })
+    for (const [index, badge] of badges.entries()) {
+      expect(badge.find('.line-through').exists()).toBe(false)
+      expect(badge.text()).toContain(index % 2 === 0 ? '1.2x' : '1x')
+    }
+    expect(wrapper.text()).not.toContain('availableChannels.rateUnknown')
+    wrapper.unmount()
+  })
 })
 
 const componentPath = resolve(dirname(fileURLToPath(import.meta.url)), '../AvailableChannelsTable.vue')

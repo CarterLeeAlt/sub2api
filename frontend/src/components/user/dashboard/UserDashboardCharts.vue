@@ -17,15 +17,16 @@
           </div>
         </div>
       </div>
+      <p v-if="hasSnapshot" class="mt-3 text-sm text-gray-500 dark:text-gray-400">{{ snapshotLabel }}</p>
+      <p v-if="hasSnapshot && !matchesQuery" role="status" class="mt-2 text-sm text-amber-700 dark:text-amber-400">{{ t('dashboard.chartDifferentQuery') }}</p>
+      <p v-if="failed" role="alert" class="mt-2 text-sm text-amber-700 dark:text-amber-400">{{ t(hasSnapshot ? 'dashboard.chartsRefreshFailed' : 'dashboard.chartsLoadFailed') }}</p>
+      <p v-if="loading" role="status" class="mt-2 text-sm text-gray-500 dark:text-gray-400">{{ t('common.loading') }}</p>
     </div>
 
     <!-- Charts Grid -->
-    <div class="grid grid-cols-1 gap-6 lg:grid-cols-2">
+    <div v-if="hasSnapshot" class="grid grid-cols-1 gap-6 lg:grid-cols-2">
       <!-- Model Distribution Chart -->
       <div class="card relative overflow-hidden p-4">
-        <div v-if="loading" class="absolute inset-0 z-10 flex items-center justify-center bg-white/50 backdrop-blur-sm dark:bg-dark-800/50">
-          <LoadingSpinner size="md" />
-        </div>
         <h3 class="mb-4 text-sm font-semibold text-gray-900 dark:text-white">{{ t('dashboard.modelDistribution') }}</h3>
         <div class="flex flex-col items-center gap-4 sm:flex-row sm:gap-6">
           <div class="h-48 w-48 shrink-0">
@@ -58,8 +59,9 @@
       </div>
 
       <!-- Token Usage Trend Chart -->
-      <TokenUsageTrend :trend-data="trend" :loading="loading" />
+      <TokenUsageTrend :trend-data="trend" :loading="false" />
     </div>
+    <div v-else-if="loading" class="flex justify-center py-12"><LoadingSpinner /></div>
   </div>
 </template>
 
@@ -76,7 +78,7 @@ import { formatCostFixed as formatCost, formatNumberLocaleString as formatNumber
 import { Chart as ChartJS, CategoryScale, LinearScale, PointElement, LineElement, ArcElement, Title, Tooltip, Legend, Filler } from 'chart.js'
 ChartJS.register(CategoryScale, LinearScale, PointElement, LineElement, ArcElement, Title, Tooltip, Legend, Filler)
 
-const props = defineProps<{ loading: boolean, startDate: string, endDate: string, granularity: string, trend: TrendDataPoint[], models: ModelStat[] }>()
+const props = defineProps<{ loading: boolean, startDate: string, endDate: string, granularity: string, trend: TrendDataPoint[], models: ModelStat[], hasSnapshot: boolean, snapshotLabel: string, matchesQuery: boolean, failed: boolean }>()
 defineEmits(['update:startDate', 'update:endDate', 'update:granularity', 'dateRangeChange', 'granularityChange', 'refresh'])
 const { t } = useI18n()
 

@@ -28,6 +28,21 @@ while the upstream is still generating and may still incur cost. Diagnose the
 original request before retrying; a timeout is not proof that generation never
 ran. This status-handling fix does not resolve upstream quota or permission errors.
 
+## Billing after interrupted delivery
+
+For Images endpoints and the Responses `image_generation` tool, per-image price
+cards count complete images successfully written to the client, including any
+required stream flush. The same rule applies to HTTP and WebSocket connections.
+Preview fragments do not count, and repeated events for the same image count once.
+If delivery fails before the first image, the per-image charge is zero; if some
+images were delivered, only those images count. An image price card expressed as
+`per_request` uses this same image count.
+
+Token price cards use the reported upstream token usage even when generation or
+delivery fails. Mixed Responses requests retain their configured token pricing;
+the group's forced image-count switch applies to dedicated Images endpoints.
+For stored asynchronous results, see [Asynchronous image tasks](ASYNC_IMAGE_TASKS.md).
+
 ## Regression coverage
 
 The handler tests register both actual routes, parse JSON generation and multipart

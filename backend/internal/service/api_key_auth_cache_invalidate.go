@@ -1,6 +1,29 @@
 package service
 
-import "context"
+import (
+	"context"
+	"errors"
+)
+
+// InvalidateAuthCacheByUserIDStrict leaves durable callers pending on lookup,
+// shared deletion or publication failure. Every retry remains idempotent.
+func (s *APIKeyService) InvalidateAuthCacheByUserIDStrict(ctx context.Context, userID int64) error {
+	keys, err := s.apiKeyRepo.ListKeysByUserID(ctx, userID)
+	if err != nil {
+		return err
+	}
+	var failures []error
+	for _, key := range keys {
+		cacheKey := s.authCacheKey(key)
+		s.invalidateLocalAuthCache(cacheKey)
+		if s.cache != nil {
+			failures = append(failures, s.cache.DeleteAuthCache(ctx, cacheKey))
+			s.invalidateLocalAuthCache(cacheKey)
+			failures = append(failures, s.cache.PublishAuthCacheInvalidation(ctx, cacheKey))
+		}
+	}
+	return errors.Join(append(failures, ctx.Err())...)
+}
 
 // InvalidateAuthCacheByKey 清除指定 API Key 的认证缓存
 func (s *APIKeyService) InvalidateAuthCacheByKey(ctx context.Context, key string) {

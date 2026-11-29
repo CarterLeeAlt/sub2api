@@ -171,13 +171,14 @@ type WindowStats struct {
 
 // UsageProgress 使用量进度
 type UsageProgress struct {
-	Utilization        float64      `json:"utilization"`                   // 使用率百分比 (0-100+，100表示100%)
-	UtilizationUnknown bool         `json:"utilization_unknown,omitempty"` // 仅有本地统计，上游使用率未知
-	ResetsAt           *time.Time   `json:"resets_at"`                     // 重置时间
-	RemainingSeconds   int          `json:"remaining_seconds"`             // 距重置剩余秒数
-	WindowStats        *WindowStats `json:"window_stats,omitempty"`        // 窗口期统计（从窗口开始到当前的使用量）
-	UsedRequests       int64        `json:"used_requests,omitempty"`
-	LimitRequests      int64        `json:"limit_requests,omitempty"`
+	OfficialQuota      *OpenAIQuotaEstimate `json:"official_quota,omitempty"`
+	Utilization        float64              `json:"utilization"`                   // 使用率百分比 (0-100+，100表示100%)
+	UtilizationUnknown bool                 `json:"utilization_unknown,omitempty"` // 仅有本地统计，上游使用率未知
+	ResetsAt           *time.Time           `json:"resets_at"`                     // 重置时间
+	RemainingSeconds   int                  `json:"remaining_seconds"`             // 距重置剩余秒数
+	WindowStats        *WindowStats         `json:"window_stats,omitempty"`        // 窗口期统计（从窗口开始到当前的使用量）
+	UsedRequests       int64                `json:"used_requests,omitempty"`
+	LimitRequests      int64                `json:"limit_requests,omitempty"`
 }
 
 // AntigravityQuotaGroup is a group of Antigravity models that share their quota windows.
@@ -222,12 +223,13 @@ type AICredit struct {
 
 // UsageInfo 账号使用量信息
 type UsageInfo struct {
-	Source         string         `json:"source,omitempty"`           // "passive" or "active"
-	UpdatedAt      *time.Time     `json:"updated_at,omitempty"`       // 更新时间
-	FiveHour       *UsageProgress `json:"five_hour"`                  // 5小时窗口
-	SevenDay       *UsageProgress `json:"seven_day,omitempty"`        // 7天窗口
-	SevenDaySonnet *UsageProgress `json:"seven_day_sonnet,omitempty"` // 7天Sonnet窗口
-	SevenDayFable  *UsageProgress `json:"seven_day_fable,omitempty"`  // 7天Fable窗口（响应头 7d_oi）
+	OpenAIConsumption *OfficialConsumptionStats `json:"openai_consumption,omitempty"`
+	Source            string                    `json:"source,omitempty"`           // "passive" or "active"
+	UpdatedAt         *time.Time                `json:"updated_at,omitempty"`       // 更新时间
+	FiveHour          *UsageProgress            `json:"five_hour"`                  // 5小时窗口
+	SevenDay          *UsageProgress            `json:"seven_day,omitempty"`        // 7天窗口
+	SevenDaySonnet    *UsageProgress            `json:"seven_day_sonnet,omitempty"` // 7天Sonnet窗口
+	SevenDayFable     *UsageProgress            `json:"seven_day_fable,omitempty"`  // 7天Fable窗口（响应头 7d_oi）
 
 	// Antigravity 多模型配额
 	AntigravityQuota map[string]*AntigravityModelQuota `json:"antigravity_quota,omitempty"`
@@ -855,6 +857,7 @@ func (s *AccountUsageService) getOpenAIUsage(ctx context.Context, account *Accou
 	}
 	if shouldRefreshSnapshot && s.shouldProbeOpenAICodexSnapshot(account.ID, now, force) {
 		var updates map[string]any
+		var queryIdentity *Account
 		probeSucceeded := false
 		probeLease := now.Add(openAIProbeCacheTTL)
 		defer func() {
@@ -881,6 +884,7 @@ func (s *AccountUsageService) getOpenAIUsage(ctx context.Context, account *Accou
 				// start. A request that started earlier but returned later must not
 				// be discarded merely because the upstream call took longer.
 				updates = buildCodexWhamWindowExtraUpdates(quotaUsage, quotaUsage.windowsObservedAt, account.IsShadow())
+				queryIdentity = quotaUsage.queryIdentity
 			} else {
 				if ctx.Err() != nil {
 					return nil, ctx.Err()
@@ -904,7 +908,7 @@ func (s *AccountUsageService) getOpenAIUsage(ctx context.Context, account *Accou
 			}
 		}
 		if len(updates) > 0 {
-			persisted, err := s.persistOpenAICodexProbeSnapshot(ctx, account.ID, updates)
+			persisted, err := s.persistOpenAICodexProbeSnapshot(ctx, account.ID, queryIdentity, updates)
 			if err != nil {
 				allowThresholdRecovery = false
 				slog.Warn("openai_codex_snapshot_persist_failed", "account_id", account.ID, "error", err)
@@ -974,7 +978,46 @@ func (s *AccountUsageService) getOpenAIUsage(ctx context.Context, account *Accou
 	if s.usageLogRepo == nil {
 		return usage, nil
 	}
+	if reader, ok := s.usageLogRepo.(openAIConsumptionStatsReader); ok {
+		stats, err := reader.GetOpenAIConsumptionStats(ctx, account.ID)
+		if err != nil {
+			usage.OpenAIConsumption = &OfficialConsumptionStats{Error: "consumption_unavailable"}
+		} else {
+			usage.OpenAIConsumption = stats
+		}
+	}
 
+	if reader, ok := s.usageLogRepo.(openAIQuotaEstimateReader); ok {
+		identityAccount := account
+		if account.IsShadow() && account.ParentAccountID != nil {
+			identityAccount = nil
+			if parent, err := s.accountRepo.GetByID(ctx, *account.ParentAccountID); err == nil && parent != nil {
+				identityAccount = parent
+			}
+		}
+		identity := OpenAIConsumptionIdentity(identityAccount)
+		pool := "main"
+		if account.IsShadow() {
+			pool = "spark"
+		}
+		estimates, err := reader.GetOpenAIQuotaEstimates(ctx, identity, pool, now)
+		for kind, window := range map[string]*UsageProgress{"5h": usage.FiveHour, "7d": usage.SevenDay} {
+			if window == nil {
+				continue
+			}
+			window.OfficialQuota = estimates[kind]
+			if window.OfficialQuota == nil {
+				window.OfficialQuota = &OpenAIQuotaEstimate{Status: "collecting", Reason: "insufficient_samples"}
+			}
+			if identity == "" {
+				window.OfficialQuota = &OpenAIQuotaEstimate{Status: "collecting", Reason: "identity_unknown"}
+			}
+			if err != nil {
+				window.OfficialQuota = &OpenAIQuotaEstimate{Status: "unavailable", Reason: "observation_unavailable"}
+			}
+		}
+		return usage, nil
+	}
 	if usage.FiveHour != nil || s.openAIQuotaService == nil {
 		if stats, err := s.usageLogRepo.GetAccountWindowStats(ctx, account.ID, codexWindowStatsStart(usage.FiveHour, 5*time.Hour, now)); err == nil {
 			if usage.FiveHour == nil {
@@ -1141,7 +1184,7 @@ func (s *AccountUsageService) probeOpenAICodexSnapshot(ctx context.Context, acco
 	return nil, nil
 }
 
-func (s *AccountUsageService) persistOpenAICodexProbeSnapshot(ctx context.Context, accountID int64, updates map[string]any) (bool, error) {
+func (s *AccountUsageService) persistOpenAICodexProbeSnapshot(ctx context.Context, accountID int64, identity *Account, updates map[string]any) (bool, error) {
 	if s == nil || s.accountRepo == nil || accountID <= 0 {
 		return false, fmt.Errorf("account repository is unavailable")
 	}
@@ -1162,7 +1205,7 @@ func (s *AccountUsageService) persistOpenAICodexProbeSnapshot(ctx context.Contex
 		if !ok {
 			return false, fmt.Errorf("account repository does not support monotonic WHAM snapshot persistence")
 		}
-		return repo.UpdateOpenAICodexWhamSnapshotIfNewer(updateCtx, accountID, expectedWhamUpdatedAt, updates)
+		return repo.UpdateOpenAICodexWhamSnapshotIfNewer(updateCtx, accountID, identity, expectedWhamUpdatedAt, updates)
 	}
 	if err := s.accountRepo.UpdateExtra(updateCtx, accountID, updates); err != nil {
 		return false, err

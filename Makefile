@@ -8,8 +8,6 @@ FRONTEND_CRITICAL_VITEST := \
 	src/api/__tests__/tokenRefresh.spec.ts \
 	src/api/__tests__/keys.bulkUpdate.spec.ts \
 	src/composables/__tests__/useModelWhitelist.spec.ts \
-	src/components/account/__tests__/OpenAIReferralCell.spec.ts \
-	src/components/account/__tests__/OpenAIReferralCell.transport.spec.ts \
 	src/components/account/__tests__/OpenAIQuotaResetCell.spark_shadow.spec.ts \
 	src/constants/__tests__/platforms.spec.ts \
 	src/components/account/__tests__/credentialsBuilder.platformCatalog.spec.ts \
@@ -17,7 +15,7 @@ FRONTEND_CRITICAL_VITEST := \
 	src/components/account/__tests__/CreateAccountModal.spec.ts \
 	src/components/account/__tests__/EditAccountModal.spec.ts \
 	src/components/account/__tests__/credentialsBuilder.spec.ts \
-	src/components/account/__tests__/OpenCodeGoProtocolRulesEditor.spec.ts \
+	src/components/account/__tests__/ProtocolRulesEditor.spec.ts \
 	src/components/keys/__tests__/BulkEditKeysModal.spec.ts \
 	src/components/admin/user/__tests__/UserPlatformQuotaModal.spec.ts \
 	src/views/user/__tests__/KeysView.spec.ts \
@@ -60,4 +58,4 @@ test-frontend:
 	@$(MAKE) test-frontend-critical
 
 test-frontend-critical:
-	@$(FRONTEND) exec vitest run $(FRONTEND_CRITICAL_VITEST)
+	@$(FRONTEND) test-files $(FRONTEND_CRITICAL_VITEST)

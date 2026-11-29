@@ -256,7 +256,7 @@ func (c *platformPriceCatalog) save(snapshot officialPriceSnapshot) error {
 }
 
 // PlatformPricing only resolves exact model IDs within the requested platform.
-// Existing billing is intentionally wired separately from this reference catalog.
+// OpenAI default billing and consumption use the same immutable catalog snapshots.
 func (s *PricingService) PlatformPricing(platform, model string) (PlatformPricingView, error) {
 	if platform != "openai" {
 		return PlatformPricingView{}, fmt.Errorf("platform pricing is not configured for %q", platform)
@@ -321,11 +321,27 @@ func (s *PricingService) RefreshPlatformPricing(ctx context.Context, platform st
 // upstream built-in prices. In particular, do not use GetModelPricing's family guesses.
 var builtinOpenAIPrices = sync.OnceValue(openAIBuiltinPrices)
 
-func openAIBuiltinPrices() map[string]PlatformModelPrice {
+var builtinModelEntries = sync.OnceValue(func() map[string]json.RawMessage {
 	var entries map[string]json.RawMessage
 	if err := json.Unmarshal(resources.ModelPricing, &entries); err != nil {
 		panic(err)
 	}
+	return entries
+})
+
+func isBuiltinOtherPlatformModel(model string) bool {
+	// The compatibility gateway carries exact catalog models from other
+	// providers. Keep their existing sales prices scoped to that provider.
+	name := strings.TrimPrefix(model, "anthropic/")
+	var entry LiteLLMRawEntry
+	if json.Unmarshal(builtinModelEntries()[name], &entry) != nil {
+		return false
+	}
+	return entry.LiteLLMProvider != "" && entry.LiteLLMProvider != "openai"
+}
+
+func openAIBuiltinPrices() map[string]PlatformModelPrice {
+	entries := builtinModelEntries()
 	result := make(map[string]PlatformModelPrice)
 	version := pricingDocumentVersion(resources.ModelPricing)
 	for model, body := range entries {
@@ -361,6 +377,17 @@ func openAIBuiltinPrices() map[string]PlatformModelPrice {
 				}
 				return scale(rate)
 			}
+			// The embedded catalog also encodes GPT-5.4's ladder as explicit
+			// above_272k cells. Derive its ratios from those cells, not model-name
+			// constants, so all service tiers share the catalog's context policy.
+			if raw.LongContextInputTokenThreshold == nil && raw.InputCostPerToken != nil && raw.OutputCostPerToken != nil && *raw.InputCostPerToken > 0 && *raw.OutputCostPerToken > 0 {
+				longInput, longOutput := value("input_cost_per_token_above_272k_tokens"), value("output_cost_per_token_above_272k_tokens")
+				if longInput != nil && longOutput != nil {
+					threshold := 272000
+					inputFactor, outputFactor := *longInput/(*raw.InputCostPerToken*1e6), *longOutput/(*raw.OutputCostPerToken*1e6)
+					raw.LongContextInputTokenThreshold, raw.LongContextInputCostMultiplier, raw.LongContextOutputCostMultiplier = &threshold, &inputFactor, &outputFactor
+				}
+			}
 			for _, tier := range []struct{ name, suffix string }{{"standard", ""}, {"fast", "_priority"}, {"batch", "_batches"}, {"flex", "_flex"}, {"ultrafast", "_ultrafast"}} {
 				rate := PlatformPriceRate{Tier: tier.name, Context: "all", Modality: "text", Input: value("input_cost_per_token" + tier.suffix), Output: value("output_cost_per_token" + tier.suffix), CacheRead: value("cache_read_input_token_cost" + tier.suffix), CacheWrite30m: value("cache_creation_input_token_cost" + tier.suffix), CacheWrite12h: value("cache_creation_input_token_cost_above_12hr" + tier.suffix)}
 				if rate.Input == nil && rate.Output == nil {
@@ -392,10 +419,51 @@ func openAIBuiltinPrices() map[string]PlatformModelPrice {
 		if raw.InputCostPerImageToken != nil || raw.OutputCostPerImageToken != nil {
 			rates = append(rates, PlatformPriceRate{Tier: "standard", Context: "all", Modality: "image", Input: scale(raw.InputCostPerImageToken), Output: scale(raw.OutputCostPerImageToken), CacheRead: scale(raw.CacheReadInputImageTokenCost)})
 		}
+		if openAIModelSupportsUltrafast(model) {
+			hasUltrafast := false
+			for _, rate := range rates {
+				hasUltrafast = hasUltrafast || rate.Tier == "ultrafast"
+			}
+			if !hasUltrafast {
+				end := openAIUltrafastPromotionEnd()
+				before, after := openAIUltrafastMultiplier(model, end.Add(-time.Nanosecond)), openAIUltrafastMultiplier(model, end)
+				for _, standard := range rates {
+					if standard.Tier != "standard" {
+						continue
+					}
+					makeRate := func(factor float64) PlatformPriceRate {
+						rate := standard
+						rate.Tier = "ultrafast"
+						for _, cell := range []**float64{&rate.Input, &rate.Output, &rate.CacheRead, &rate.CacheWrite30m, &rate.CacheWrite12h} {
+							if *cell != nil {
+								value := **cell * factor
+								*cell = &value
+							}
+						}
+						return rate
+					}
+					regular := makeRate(after)
+					if before != after {
+						promotional := makeRate(before)
+						promotional.EffectiveUntil = &end
+						regular.EffectiveFrom = &end
+						rates = append(rates, promotional)
+					}
+					rates = append(rates, regular)
+				}
+			}
+		}
 		if len(rates) == 0 {
 			continue
 		}
-		result[model] = PlatformModelPrice{Model: model, Kind: kind, Source: "upstream_builtin", Version: version, Rates: rates}
+		encoded, err := json.Marshal(struct {
+			Catalog string
+			Rates   []PlatformPriceRate
+		}{version, rates})
+		if err != nil {
+			panic(err)
+		}
+		result[model] = PlatformModelPrice{Model: model, Kind: kind, Source: "upstream_builtin", Version: pricingDocumentVersion(encoded), Rates: rates}
 	}
 	return result
 }

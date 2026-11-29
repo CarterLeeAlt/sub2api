@@ -895,9 +895,13 @@ func TestOpenAIGatewayServiceForwardImages_OAuthPassesNAndReturnsAllImages(t *te
 	require.Equal(t, "gpt-image-1", result.Model)
 	require.Equal(t, "gpt-image-1", result.UpstreamModel)
 	require.Equal(t, 3, result.ImageCount)
-	require.Equal(t, 46, result.Usage.InputTokens)
-	require.Equal(t, 2459, result.Usage.OutputTokens)
-	require.Equal(t, 2459, result.Usage.ImageOutputTokens)
+	require.Equal(t, 11, result.Usage.InputTokens)
+	require.Equal(t, 22, result.Usage.OutputTokens)
+	require.Equal(t, 7, result.Usage.ImageOutputTokens)
+	require.Equal(t, 46, result.Usage.ImageTool.InputTokens)
+	require.Equal(t, 2459, result.Usage.ImageTool.OutputTokens)
+	require.Equal(t, openAIImagesResponsesMainModel, result.UsageModel)
+	require.Equal(t, "gpt-image-1", result.ImageToolModel)
 
 	require.NotNil(t, upstream.lastReq)
 	require.Equal(t, chatgptCodexURL, upstream.lastReq.URL.String())
@@ -928,7 +932,7 @@ func TestOpenAIGatewayServiceForwardImages_OAuthPassesNAndReturnsAllImages(t *te
 	require.Equal(t, "draw a cat 3", gjson.Get(rec.Body.String(), "data.2.revised_prompt").String())
 }
 
-func TestParseOpenAIImagesSSEUsageBytes_ToolUsagePrecedenceAndFallback(t *testing.T) {
+func TestParseOpenAIImagesSSEUsageBytes_IndependentToolUsage(t *testing.T) {
 	svc := &OpenAIGatewayService{}
 	fallback := OpenAIUsage{InputTokens: 3, OutputTokens: 4, ImageOutputTokens: 2}
 	tests := []struct {
@@ -937,9 +941,9 @@ func TestParseOpenAIImagesSSEUsageBytes_ToolUsagePrecedenceAndFallback(t *testin
 		want      OpenAIUsage
 	}{
 		{
-			name:      "valid tool usage takes atomic precedence",
+			name:      "tool counters preserve base attribution",
 			toolUsage: `{"input_tokens":4.6e1,"output_tokens":2459e0,"output_tokens_details":{"image_tokens":24590e-1}}`,
-			want:      OpenAIUsage{InputTokens: 46, OutputTokens: 2459, ImageOutputTokens: 2459},
+			want:      fallback,
 		},
 		{name: "absent", want: fallback},
 		{name: "malformed field", toolUsage: `{"input_tokens":"46","output_tokens":2459,"output_tokens_details":{"image_tokens":2459}}`, want: fallback},
@@ -959,6 +963,17 @@ func TestParseOpenAIImagesSSEUsageBytes_ToolUsagePrecedenceAndFallback(t *testin
 			payload := []byte(`{"type":"response.completed","response":{"usage":{"input_tokens":3,"output_tokens":4,"output_tokens_details":{"image_tokens":2}}` + toolUsageField + `}}`)
 			var got OpenAIUsage
 			svc.parseOpenAIImagesSSEUsageBytes(payload, &got)
+			if tt.toolUsage != "" {
+				require.NotNil(t, got.ImageTool)
+				require.False(t, got.ImageTool.CacheKnown)
+				if tt.name == "tool counters preserve base attribution" {
+					require.Equal(t, 46, got.ImageTool.InputTokens)
+					require.Equal(t, 2459, got.ImageTool.ImageOutputTokens)
+				} else {
+					require.False(t, got.ImageTool.TotalsKnown)
+				}
+				got.ImageTool = nil
+			}
 			require.Equal(t, tt.want, got)
 		})
 	}
@@ -1846,7 +1861,12 @@ func TestOpenAIGatewayServiceForwardImages_OAuthStreamingTransformsEvents(t *tes
 	require.NotNil(t, result)
 	require.True(t, result.Stream)
 	require.Equal(t, 1, result.ImageCount)
-	require.Equal(t, OpenAIUsage{InputTokens: 46, OutputTokens: 2459, ImageOutputTokens: 2459}, result.Usage)
+	require.NotNil(t, result.Usage.ImageTool)
+	require.Equal(t, 46, result.Usage.ImageTool.InputTokens)
+	require.Equal(t, 2459, result.Usage.ImageTool.OutputTokens)
+	mainUsage := result.Usage
+	mainUsage.ImageTool = nil
+	require.Equal(t, OpenAIUsage{InputTokens: 5, OutputTokens: 9, ImageOutputTokens: 4}, mainUsage)
 	events := parseOpenAIImageTestSSEEvents(rec.Body.String())
 	partial, ok := findOpenAIImageTestSSEEvent(events, "image_generation.partial_image")
 	require.True(t, ok)

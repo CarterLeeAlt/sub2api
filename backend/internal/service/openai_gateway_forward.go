@@ -19,7 +19,12 @@ import (
 )
 
 // Forward forwards request to OpenAI API
-func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, account *Account, body []byte) (*OpenAIForwardResult, error) {
+func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, account *Account, body []byte) (forwardResult *OpenAIForwardResult, forwardErr error) {
+	finishUsage, err := s.captureOpenAIUsage(ctx, c, account)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { finishUsage(forwardResult) }()
 	beginUpstreamResponseModelObservation(c)
 	ClearActualOpenAIUpstreamEndpoint(c)
 	if shouldForwardOpenAIResponsesViaRawChatCompletions(account) {
@@ -952,7 +957,9 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 				wsLastFailureReason,
 				&agentTaskRecoveryTried,
 			)
-			if wsErr == nil {
+			// A retained result carries delivered output or known upstream usage.
+			// Retrying would overwrite that attempt and consume the request twice.
+			if wsErr == nil || wsResult != nil {
 				break
 			}
 			if c != nil && c.Writer != nil && c.Writer.Written() {
@@ -1033,6 +1040,18 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			}
 			break
 		}
+		if wsResult != nil {
+			wsResult.UpstreamModel = upstreamModel
+			if wsResult.BillingModel == "" {
+				wsResult.BillingModel = billingModel
+			}
+			if wsResult.ImageOutputObserved || wsResult.ImageCount > 0 {
+				wsResult.ImageSize = imageSizeTier
+				wsResult.ImageInputSize = imageInputSize
+				wsResult.BillingModel = imageBillingModel
+				wsResult.ImageToolModel = imageBillingModel
+			}
+		}
 		if wsErr == nil {
 			firstTokenMs := int64(0)
 			hasFirstTokenMs := wsResult != nil && wsResult.FirstTokenMs != nil
@@ -1052,19 +1071,10 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 				firstTokenMs,
 				wsAttempts,
 			)
-			wsResult.UpstreamModel = upstreamModel
-			if wsResult.BillingModel == "" {
-				wsResult.BillingModel = billingModel
-			}
-			if wsResult.ImageCount > 0 {
-				wsResult.ImageSize = imageSizeTier
-				wsResult.ImageInputSize = imageInputSize
-				wsResult.BillingModel = imageBillingModel
-			}
 			return wsResult, nil
 		}
 		s.writeOpenAIWSFallbackErrorResponse(c, account, wsErr)
-		return nil, wsErr
+		return wsResult, wsErr
 	}
 
 	reasoningEffort := extractOpenAIReasoningEffortFromBody(body, upstreamModel, billingModel, originalModel)
@@ -1111,6 +1121,8 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		}
 
 		// Send request
+		// 同一次转发中的紧凑响应重试也有独立的上游完成边界。
+		c.Set(openAIUsageCompletedAtKey, time.Time{})
 		upstreamStart := time.Now()
 		resp, err := s.doOpenAIUpstream(upstreamReq, proxyURL, account)
 		SetOpsLatencyMs(c, OpsUpstreamLatencyMsKey, time.Since(upstreamStart).Milliseconds())
@@ -1143,9 +1155,16 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 
 		// Handle error response
 		if resp.StatusCode >= 400 {
-			respBody := s.readUpstreamErrorBody(resp)
+			respBody := s.readUpstreamErrorBody(resp, c)
 			_ = resp.Body.Close()
 			resp.Body = io.NopCloser(bytes.NewReader(respBody))
+			if metered := meteredOpenAIHTTPFailure(account, resp, respBody, upstreamModel); metered != nil {
+				metered.UsageCompletedAt = observedOpenAIUsageCompleted(c)
+				metered.UsageCompletionUnknown = metered.UsageCompletedAt.IsZero()
+				metered.ServiceTier = extractOpenAIServiceTierFromBody(body)
+				_, failure := s.handleErrorResponse(ctx, resp, c, account, body, upstreamModel)
+				return metered, failure
+			}
 
 			upstreamMsg := strings.TrimSpace(extractUpstreamErrorMessage(respBody))
 			upstreamMsg = sanitizeUpstreamErrorMessage(upstreamMsg)
@@ -1271,6 +1290,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		var firstTokenMs *int
 		responseID := ""
 		imageCount := 0
+		imageOutputObserved := false
 		searchCount := 0
 		var imageOutputSizes []string
 		if reqStream {
@@ -1312,7 +1332,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 					}
 					return s.handleErrorResponse(ctx, compactResp, c, account, body, resolveOpenAIErrorSchedulingModel(billingModel, upstreamModel))
 				}
-				if streamResult == nil || !recordInterruptedResponsesUsage(c, err, streamResult.usage, streamResult.imageCount, streamResult.searchCount) {
+				if streamResult == nil || !recordInterruptedResponsesUsage(err, streamResult.usage, streamResult.imageCount, streamResult.searchCount) {
 					return nil, err
 				}
 				terminalErr = err
@@ -1321,6 +1341,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			firstTokenMs = streamResult.firstTokenMs
 			responseID = strings.TrimSpace(streamResult.responseID)
 			imageCount = streamResult.imageCount
+			imageOutputObserved = streamResult.imageOutputObserved
 			imageOutputSizes = streamResult.imageOutputSizes
 			searchCount = streamResult.searchCount
 		} else {
@@ -1339,11 +1360,15 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 						continue
 					}
 				}
-				return nil, err
+				if nonStreamResult == nil || !recordInterruptedResponsesUsage(err, nonStreamResult.usage, nonStreamResult.imageCount, nonStreamResult.searchCount) {
+					return nil, err
+				}
+				terminalErr = err
 			}
 			usage = nonStreamResult.usage
 			responseID = strings.TrimSpace(nonStreamResult.responseID)
 			imageCount = nonStreamResult.imageCount
+			imageOutputObserved = nonStreamResult.imageOutputObserved
 			imageOutputSizes = nonStreamResult.imageOutputSizes
 			searchCount = nonStreamResult.searchCount
 		}
@@ -1364,6 +1389,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		}
 
 		forwardResult := &OpenAIForwardResult{
+			ImageOutputObserved:           imageOutputObserved,
 			RequestID:                     resp.Header.Get("x-request-id"),
 			UpstreamHeaders:               resp.Header,
 			ResponseID:                    responseID,
@@ -1381,12 +1407,13 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			Duration:                      time.Since(startTime),
 			FirstTokenMs:                  firstTokenMs,
 		}
-		if imageCount > 0 {
+		if imageOutputObserved || imageCount > 0 || (usage.ImageTool != nil && (usage.ImageTool.InputTokens > 0 || usage.ImageTool.OutputTokens > 0)) {
 			forwardResult.ImageCount = imageCount
 			forwardResult.ImageSize = imageSizeTier
 			forwardResult.ImageInputSize = imageInputSize
 			forwardResult.ImageOutputSizes = imageOutputSizes
 			forwardResult.BillingModel = imageBillingModel
+			forwardResult.ImageToolModel = imageBillingModel
 		}
 		// Grok-native web_search / x_search / tool_search tool invocations (per-1k pricing).
 		// Token cost still applies separately when usage is present; search is additive only
@@ -1399,10 +1426,11 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 	}
 }
 
-// A retry has no committed result. Policy blocks are accounted by their own handler.
-func recordInterruptedResponsesUsage(c *gin.Context, err error, usage *OpenAIUsage, images, searches int) bool {
+// A retry has no committed result. Reported usage, including a policy-blocked
+// attempt, belongs to the normal single-settlement path when a result exists.
+func recordInterruptedResponsesUsage(err error, usage *OpenAIUsage, images, searches int) bool {
 	var failover *UpstreamFailoverError
-	return GetOpsCyberPolicy(c) == nil && !errors.As(err, &failover) && (openAIUsageHasTokens(usage) || images > 0 || searches > 0)
+	return !errors.As(err, &failover) && (openAIUsageHasTokens(usage) || images > 0 || searches > 0)
 }
 
 func shouldForwardOpenAIResponsesViaRawChatCompletions(account *Account) bool {

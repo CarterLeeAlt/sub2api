@@ -32,7 +32,7 @@ func (r *accountUsageCodexProbeRepo) UpdateExtra(_ context.Context, _ int64, upd
 	return r.updateExtraErr
 }
 
-func (r *accountUsageCodexProbeRepo) UpdateOpenAICodexWhamSnapshotIfNewer(_ context.Context, _ int64, _ string, updates map[string]any) (bool, error) {
+func (r *accountUsageCodexProbeRepo) UpdateOpenAICodexWhamSnapshotIfNewer(_ context.Context, _ int64, _ *Account, _ string, updates map[string]any) (bool, error) {
 	if err := r.UpdateExtra(context.Background(), 0, updates); err != nil {
 		return false, err
 	}
@@ -450,7 +450,7 @@ func TestAccountUsageService_PersistOpenAICodexProbeSnapshotOnlyUpdatesExtra(t *
 		rateLimitCh:   make(chan time.Time, 1),
 	}
 	svc := &AccountUsageService{accountRepo: repo}
-	persisted, err := svc.persistOpenAICodexProbeSnapshot(context.Background(), 321, map[string]any{
+	persisted, err := svc.persistOpenAICodexProbeSnapshot(context.Background(), 321, nil, map[string]any{
 		"codex_7d_used_percent": 100.0,
 		"codex_7d_reset_at":     time.Now().Add(2 * time.Hour).UTC().Truncate(time.Second).Format(time.RFC3339),
 	})
@@ -484,7 +484,7 @@ func TestAccountUsageService_PersistOpenAICodexProbeSnapshotReturnsUpdateError(t
 	repo := &accountUsageCodexProbeRepo{updateExtraErr: wantErr}
 	svc := &AccountUsageService{accountRepo: repo}
 
-	persisted, err := svc.persistOpenAICodexProbeSnapshot(context.Background(), 322, map[string]any{
+	persisted, err := svc.persistOpenAICodexProbeSnapshot(context.Background(), 322, nil, map[string]any{
 		codexWhamUsageUpdatedAtKey: "2026-08-17T07:00:00.123456789Z",
 	})
 	if !errors.Is(err, wantErr) {
@@ -564,6 +564,7 @@ func TestAccountUsageService_GetOpenAIUsage_ClearsRecoveredSchedulingThresholdPa
 			codexWham7dUsedPercentKey:  0.0,
 		},
 	}
+	setWHAMTestIdentity(account)
 
 	if _, err := svc.getOpenAIUsage(context.Background(), account, false); err != nil {
 		t.Fatalf("getOpenAIUsage() error = %v", err)

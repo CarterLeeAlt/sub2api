@@ -140,6 +140,12 @@ func ProvideOpenAIGatewayHandler(
 	return h
 }
 
+func ProvideAsyncImageHandler(tasks *service.ImageTaskService, gateway *OpenAIGatewayHandler, settlement *service.ImageTaskSettlementService) *AsyncImageHandler {
+	h := NewAsyncImageHandler(tasks, gateway)
+	h.SetSettlementService(settlement)
+	return h
+}
+
 // ProvideSystemHandler creates admin.SystemHandler with UpdateService
 func ProvideSystemHandler(updateService *service.UpdateService, lockService *service.SystemOperationLockService) *admin.SystemHandler {
 	return admin.NewSystemHandler(updateService, lockService)
@@ -234,7 +240,7 @@ var ProviderSet = wire.NewSet(
 	NewPaymentWebhookHandler,
 	NewAvailableChannelHandler,
 	NewModelPlazaHandler,
-	NewAsyncImageHandler,
+	ProvideAsyncImageHandler,
 
 	// Admin handlers
 	admin.NewDashboardHandler,

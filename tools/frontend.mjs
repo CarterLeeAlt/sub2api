@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync, chmodSync, copyFileSync, symlinkSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync, chmodSync, copyFileSync, symlinkSync, statSync } from 'node:fs'
 import path from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
@@ -86,6 +86,18 @@ export function validateArguments(args) {
       throw new Error(`Location/toolchain override is not allowed: ${arg}`)
     }
   }
+}
+
+export function validateTestFiles(files) {
+  if (files.length === 0) throw new Error('test-files requires at least one explicit test file')
+  return files.map(file => {
+    const target = path.resolve(frontend, file)
+    if (!inside(frontend, target)) throw new Error(`Test file outside frontend: ${file}`)
+    assertWorkspacePath(target)
+    if (!existsSync(target) || !statSync(target).isFile()) throw new Error(`Test file does not exist: ${file}`)
+    // Vitest filters use forward slashes on both Windows and Linux.
+    return path.relative(frontend, target).split(path.sep).join('/')
+  })
 }
 
 function command(file, args, options = {}) {
@@ -175,6 +187,7 @@ export function main(args) {
   }
   validateRuntime()
   if (args[0] === 'guard') return guard()
+  if (args[0] === 'test-files') args = ['exec', 'vitest', 'run', ...validateTestFiles(args.slice(1))]
   if (args[0] === 'build') {
     guard()
     for (const [bin, ...rest] of [

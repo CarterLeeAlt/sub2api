@@ -53,7 +53,7 @@ image_storage:
   max_download_bytes: 33554432     # cap when re-hosting an upstream image URL (32MB)
 ```
 
-When a task completes, each generated image is uploaded to the bucket and the result is rewritten to a compact form: `data[].url` points at the stored object (a permanent `public_base_url/key` link, or a time-limited presigned URL) and `b64_json` is removed. Only this small JSON is stored in Redis. If an upload fails, the task is marked `failed` rather than persisting the raw base64.
+When a task completes, each generated image is uploaded to the bucket and the result is rewritten to a compact form: `data[].url` points at the stored object (a permanent `public_base_url/key` link, or a time-limited presigned URL) and `b64_json` is removed. Processing records are stored in Redis; terminal results and their priced settlements are committed together in PostgreSQL. If an upload fails, the task is marked `failed` rather than persisting the raw base64.
 
 To support a different vendor beyond the S3-compatible client, implement the `service.ImageStorage` interface (`Save(ctx, key, contentType, data) (url, error)`) and provide it in place of the S3 implementation.
 
@@ -166,3 +166,17 @@ For URL responses, `image_url` mirrors the first `data[].url` for simple clients
 All submit and poll responses include `Cache-Control: no-store`, preventing a CDN from caching the `processing` state. Tasks and results expire 24 hours after their latest state update. A task executes for at most 30 minutes.
 
 Task ownership is scoped to both user and API key. Unknown task IDs and IDs owned by another key both return `404`, avoiding task-existence disclosure. Polling remains available when the completed generation used the key's remaining balance; normal authentication, disabled-key, user, IP, and group checks still apply.
+
+## Restart and settlement
+
+On a normal service restart, new submissions are rejected and unfinished background generations/uploads are cancelled. Those tasks report `failed` with `interrupted_error`; clients can explicitly submit a new request. A terminal result that already committed remains available and cannot be overwritten by a concurrent interruption or timeout. Ordinary submission-connection cancellation does not cancel an accepted task.
+
+The server commits the compact terminal result and its priced usage event to `image_task_completions` before reporting completion. This event contains the original amount, usage and attribution, without upstream credentials or image bodies. Settlement recovery uses that frozen event and the existing request-id deduplication; it does not regenerate images or apply a newer price card. Database unavailability before this commit prevents publishing a successful result.
+
+The dedicated settlement worker commits the monetary changes, usage receipt and image platform-quota event in one cancellable database transaction. Cache invalidation must succeed before it acknowledges the settlement. Repeating an attempt after a lost database reply or a cache failure preserves the original charge and does not apply another cache increment. Platform-quota reads include durable image charges alongside ordinary usage; periodic ordinary-usage snapshots cannot overwrite the image charges.
+
+While this process is running, an enabled balance reservation remains held through settlement. A missing claim is not proof of completion: another instance may own the pending bill. An uncertain result commit is reconciled with the original failed-delivery price snapshot before releasing the hold. Shutdown stops local renewal and leaves the Redis reservation available to recovery until its TTL expires; successful recovery releases the original reservation.
+
+The recovery worker runs at startup and checks pending settlements every second. Failed attempts remain pending and become eligible again after ten seconds; a process interrupted after claiming a batch leaves a five-minute claim window before another instance can retry it. Pending settlements are retained even after the public task result expires. Settled or unbilled terminal records expire after their public retention period and are pruned in bounded batches. Settlement failures are logged as `image_task.settlement_failed`.
+
+Container deployments allow 45 seconds for short request cancellation and billing/log cleanup through `stop_grace_period`. This is a stop budget, not a wait for the 30-minute generation deadline. A forced process kill can leave an uncommitted processing record; polling marks it failed when its original execution deadline expires. Already committed settlements remain recoverable.

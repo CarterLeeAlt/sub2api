@@ -562,7 +562,7 @@ func openAIUpstreamErrorBodyReadLimitForConfig(cfg *config.Config) int64 {
 	return limit
 }
 
-func (s *OpenAIGatewayService) readUpstreamErrorBody(resp *http.Response) []byte {
+func (s *OpenAIGatewayService) readUpstreamErrorBody(resp *http.Response, usageContext ...*gin.Context) []byte {
 	if resp == nil || resp.Body == nil {
 		return nil
 	}
@@ -570,7 +570,19 @@ func (s *OpenAIGatewayService) readUpstreamErrorBody(resp *http.Response) []byte
 	if s != nil {
 		cfg = s.cfg
 	}
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, openAIUpstreamErrorBodyReadLimitForConfig(cfg)))
+	limit := openAIUpstreamErrorBodyReadLimitForConfig(cfg)
+	readTracker := &openAIUsageReadTracker{Reader: resp.Body}
+	body, err := io.ReadAll(io.LimitReader(readTracker, limit+1))
+	complete := err == nil && int64(len(body)) <= limit
+	if int64(len(body)) > limit {
+		body = body[:limit]
+	}
+	if complete && len(usageContext) > 0 {
+		usage, _ := extractOpenAIUsageFromJSONBytes(body)
+		if openAIUsageHasTokens(&usage) {
+			markOpenAIUsageBufferedBody(usageContext[0], body, readTracker.receivedAt)
+		}
+	}
 	return body
 }
 
@@ -589,7 +601,7 @@ func (s *OpenAIGatewayService) handleErrorResponse(
 	requestBody []byte,
 	requestedModel ...string,
 ) (*OpenAIForwardResult, error) {
-	body := s.readUpstreamErrorBody(resp)
+	body := s.readUpstreamErrorBody(resp, c)
 	body = s.redactAgentIdentitySensitiveBody(ctx, account, body)
 
 	// cyber_policy 硬阻断：透传上游原始错误体给客户端（不重包成通用 502），不冷却账号。
@@ -840,8 +852,18 @@ func (s *OpenAIGatewayService) handleCompatErrorResponse(
 	account *Account,
 	writeError compatErrorWriter,
 	requestedModel ...string,
-) (*OpenAIForwardResult, error) {
-	body := s.readUpstreamErrorBody(resp)
+) (forwardResult *OpenAIForwardResult, forwardErr error) {
+	body := s.readUpstreamErrorBody(resp, c)
+	completedAt := observedOpenAIUsageCompleted(c)
+	defer func() {
+		if forwardResult == nil && forwardErr != nil && len(requestedModel) > 0 {
+			forwardResult = meteredOpenAIHTTPFailure(account, resp, body, requestedModel[0])
+			if forwardResult != nil {
+				forwardResult.UsageCompletedAt = completedAt
+				forwardResult.UsageCompletionUnknown = completedAt.IsZero()
+			}
+		}
+	}()
 	body = s.redactAgentIdentitySensitiveBody(context.Background(), account, body)
 
 	// cyber_policy：兼容路径（Chat Completions / Anthropic）以各自格式回写错误，

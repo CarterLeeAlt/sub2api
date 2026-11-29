@@ -34,7 +34,7 @@ type stubQuotaAccountRepo struct {
 	whamSnapshot     map[string]any
 }
 
-func (r *stubQuotaAccountRepo) UpdateOpenAICodexWhamSnapshotIfNewer(_ context.Context, _ int64, generation string, updates map[string]any) (bool, error) {
+func (r *stubQuotaAccountRepo) UpdateOpenAICodexWhamSnapshotIfNewer(_ context.Context, _ int64, _ *Account, generation string, updates map[string]any) (bool, error) {
 	if generation != codexWhamSnapshotGeneration(updates) {
 		return false, fmt.Errorf("WHAM generation mismatch")
 	}
@@ -78,6 +78,7 @@ func (r *stubQuotaAccountRepo) UpdateExtra(_ context.Context, id int64, updates 
 func (r *stubQuotaAccountRepo) UpdateOpenAIResetCreditSnapshotIfNewer(
 	_ context.Context,
 	id int64,
+	_ *Account,
 	_ string,
 	snapshot *OpenAIResetCreditSnapshot,
 ) (bool, error) {
@@ -483,6 +484,9 @@ func TestQueryUsageAgentIdentityUsesAssertionWithoutOAuthToken(t *testing.T) {
 	require.True(t, strings.HasPrefix(authorization, "AgentAssertion "))
 	require.Equal(t, "account-quota", accountHeader)
 	require.Equal(t, "true", fedrampHeader)
+	require.Equal(t, OAuthCredentialIdentity(account.Credentials), OAuthCredentialIdentity(usage.queryIdentity.Credentials))
+	account.Extra = buildCodexWhamWindowExtraUpdates(usage, usage.windowsObservedAt, false)
+	require.False(t, openAICodexSnapshotIdentityTrusted(account), "a missing member permits queries but cannot prove recovery")
 }
 
 func TestQueryUsageAgentIdentityRecoversInvalidTaskOnce(t *testing.T) {
@@ -644,7 +648,7 @@ func TestQueryUsageIncludesResetCreditExpirations_EndToEnd(t *testing.T) {
 		{ExpiresAt: "2026-07-03T04:05:06Z"},
 		{ExpiresAt: "2026-07-04T04:05:06Z"},
 	}, usage.RateLimitResetCredits.Credits)
-	require.NoError(t, svc.CacheResetCreditsSnapshot(ctx, 100, usage.RateLimitResetCredits))
+	require.NoError(t, svc.CacheResetCreditsSnapshot(ctx, 100, usage))
 	snapshot, ok := repo.extraUpdates[100][openaiQuotaResetCreditsKey].(*OpenAIResetCreditSnapshot)
 	require.True(t, ok)
 	require.Equal(t, 2, snapshot.AvailableCount)
@@ -706,7 +710,7 @@ func TestQueryUsageResetCreditDetails401NonFatal(t *testing.T) {
 
 	// Count-only responses remain useful and must be cached without inventing an
 	// expiration timestamp.
-	require.NoError(t, svc.CacheResetCreditsSnapshot(ctx, 100, usage.RateLimitResetCredits))
+	require.NoError(t, svc.CacheResetCreditsSnapshot(ctx, 100, usage))
 	snapshot, ok := repo.extraUpdates[100][openaiQuotaResetCreditsKey].(*OpenAIResetCreditSnapshot)
 	require.True(t, ok)
 	require.Equal(t, 1, snapshot.AvailableCount)
@@ -814,7 +818,7 @@ func TestCacheResetCreditsSnapshot(t *testing.T) {
 		svc := &OpenAIQuotaService{accountRepo: repo}
 		credits := &OpenAIRateLimitResetCredits{AvailableCount: 0}
 
-		require.NoError(t, svc.CacheResetCreditsSnapshot(ctx, 100, credits))
+		require.NoError(t, svc.CacheResetCreditsSnapshot(ctx, 100, &OpenAIQuotaUsage{RateLimitResetCredits: credits}))
 		snapshot, ok := repo.extraUpdates[100][openaiQuotaResetCreditsKey].(*OpenAIResetCreditSnapshot)
 		require.True(t, ok)
 		require.Zero(t, snapshot.AvailableCount)
@@ -826,7 +830,7 @@ func TestCacheResetCreditsSnapshot(t *testing.T) {
 		repo := &stubQuotaAccountRepo{}
 		svc := &OpenAIQuotaService{accountRepo: repo}
 
-		err := svc.CacheResetCreditsSnapshot(ctx, 100, &OpenAIRateLimitResetCredits{AvailableCount: 1})
+		err := svc.CacheResetCreditsSnapshot(ctx, 100, &OpenAIQuotaUsage{RateLimitResetCredits: &OpenAIRateLimitResetCredits{AvailableCount: 1}})
 
 		require.NoError(t, err)
 		snapshot, ok := repo.extraUpdates[100][openaiQuotaResetCreditsKey].(*OpenAIResetCreditSnapshot)
@@ -840,10 +844,10 @@ func TestCacheResetCreditsSnapshot(t *testing.T) {
 		repo := &stubQuotaAccountRepo{}
 		svc := &OpenAIQuotaService{accountRepo: repo}
 
-		err := svc.CacheResetCreditsSnapshot(ctx, 100, &OpenAIRateLimitResetCredits{
+		err := svc.CacheResetCreditsSnapshot(ctx, 100, &OpenAIQuotaUsage{RateLimitResetCredits: &OpenAIRateLimitResetCredits{
 			AvailableCount: 2,
 			Credits:        []OpenAIRateLimitResetCreditDetail{},
-		})
+		}})
 
 		require.NoError(t, err)
 		snapshot, ok := repo.extraUpdates[100][openaiQuotaResetCreditsKey].(*OpenAIResetCreditSnapshot)
@@ -864,10 +868,10 @@ func TestCacheResetCreditsSnapshot(t *testing.T) {
 		repo := &stubQuotaAccountRepo{extraUpdateErr: errors.New("database unavailable")}
 		svc := &OpenAIQuotaService{accountRepo: repo}
 
-		err := svc.CacheResetCreditsSnapshot(ctx, 100, &OpenAIRateLimitResetCredits{
+		err := svc.CacheResetCreditsSnapshot(ctx, 100, &OpenAIQuotaUsage{RateLimitResetCredits: &OpenAIRateLimitResetCredits{
 			AvailableCount: 1,
 			Credits:        []OpenAIRateLimitResetCreditDetail{{ExpiresAt: "2026-07-03T04:05:06Z"}},
-		})
+		}})
 
 		require.ErrorContains(t, err, "database unavailable")
 	})

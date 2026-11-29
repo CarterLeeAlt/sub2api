@@ -295,8 +295,7 @@ function formatCoverageDuration(seconds: number): string {
 const coverageNotice = computed(() => {
   if (!overview.value) return ''
   if (!measured.value) return t('admin.ops.noDeliveryCoverage')
-  if (!(measured.value.seconds < selectedSeconds.value)) return ''
-  return t('admin.ops.partialDeliveryCoverage', {
+  return t('admin.ops.observedDeliveryCoverage', {
     covered: formatCoverageDuration(measured.value.seconds),
     selected: formatCoverageDuration(selectedSeconds.value)
   })
@@ -412,7 +411,7 @@ const ttftMaxMs = computed(() => measured.value?.ttft.max_ms ?? null)
 
 // --- Health Score & Diagnosis (primary) ---
 
-const isSystemIdle = computed(() => {
+const isObservedIdle = computed(() => {
   const delivery = measured.value
   return !!delivery && selectedSeconds.value > 0 && delivery.seconds >= selectedSeconds.value && !delivery.missing &&
     overview.value?.request_count_total === 0 && delivery.requests === 0 &&
@@ -432,7 +431,7 @@ const healthHelp = computed(() => {
 })
 
 const healthScoreColor = computed(() => {
-  if (isSystemIdle.value) return '#9ca3af' // gray-400
+  if (isObservedIdle.value) return '#9ca3af' // gray-400
   const score = healthScoreValue.value
   if (score == null) return '#9ca3af'
   if (score >= 90) return '#10b981' // green
@@ -441,7 +440,7 @@ const healthScoreColor = computed(() => {
 })
 
 const healthScoreClass = computed(() => {
-  if (isSystemIdle.value) return 'text-gray-400'
+  if (isObservedIdle.value) return 'text-gray-400'
   const score = healthScoreValue.value
   if (score == null) return 'text-gray-400'
   if (score >= 90) return 'text-green-500'
@@ -454,7 +453,7 @@ const strokeWidth = computed(() => props.fullscreen ? 10 : 8)
 const radius = computed(() => (circleSize.value - strokeWidth.value) / 2)
 const circumference = computed(() => 2 * Math.PI * radius.value)
 const dashOffset = computed(() => {
-  if (isSystemIdle.value) return 0
+  if (isObservedIdle.value) return 0
   if (healthScoreValue.value == null) return 0
   const score = Math.max(0, Math.min(100, healthScoreValue.value))
   return circumference.value - (score / 100) * circumference.value
@@ -473,7 +472,7 @@ const diagnosisReport = computed<DiagnosisItem[]>(() => {
 
   const report: DiagnosisItem[] = []
 
-  if (isSystemIdle.value) {
+  if (isObservedIdle.value) {
     report.push({
       type: 'info',
       message: t('admin.ops.diagnosis.idle'),
@@ -986,8 +985,9 @@ function handleToolbarRefresh() {
       </div>
     </div>
 
-    <p v-if="coverageNotice" class="text-xs text-gray-600 dark:text-gray-300">
+    <p v-if="coverageNotice" data-testid="ops-observed-coverage" class="text-xs leading-relaxed text-gray-600 dark:text-gray-300">
       {{ coverageNotice }}
+      {{ t('admin.ops.deliveryObservationScope') }}
     </p>
     <div v-if="overview" class="grid grid-cols-1 gap-6 lg:grid-cols-12">
       <!-- Left: Health + Realtime -->
@@ -1076,8 +1076,8 @@ function handleToolbarRefresh() {
               </svg>
 
               <div class="absolute flex flex-col items-center">
-                <span :class="[props.fullscreen ? 'text-5xl' : 'text-3xl', 'font-black', healthScoreClass]">
-                  {{ isSystemIdle ? t('admin.ops.idleStatus') : (healthScoreValue ?? '—') }}
+                <span :class="[isObservedIdle ? (props.fullscreen ? 'text-3xl' : 'text-2xl') : (props.fullscreen ? 'text-5xl' : 'text-3xl'), 'font-black', healthScoreClass]">
+                  {{ isObservedIdle ? t('admin.ops.idleStatus') : (healthScoreValue ?? '—') }}
                 </span>
                 <span :class="[props.fullscreen ? 'text-xs' : 'text-[10px]', 'font-bold uppercase tracking-wider text-gray-400']">{{ t('admin.ops.health') }}</span>
               </div>
@@ -1090,7 +1090,7 @@ function handleToolbarRefresh() {
               </div>
               <div class="mt-1 text-xs font-bold" :class="healthScoreClass">
                 {{
-                  isSystemIdle
+                  isObservedIdle
                     ? t('admin.ops.idleStatus')
                     : healthScoreValue == null ? t('admin.ops.noMeasurement') : healthScoreValue >= 90
                       ? t('admin.ops.healthyStatus')

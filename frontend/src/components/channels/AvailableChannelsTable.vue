@@ -100,9 +100,11 @@
                     :platform="g.platform as GroupPlatform"
                     :subscription-type="(g.subscription_type || 'standard') as SubscriptionType"
                     :rate-multiplier="g.rate_multiplier"
-                    :user-rate-multiplier="userGroupRates[g.id] ?? null"
+                    :user-rate-multiplier="userGroupRates?.[g.id] ?? null"
+                    :show-rate="userGroupRates !== null"
                     always-show-rate
                   />
+                  <span v-if="userGroupRates === null" class="text-xs text-gray-500 dark:text-gray-400">{{ t('availableChannels.rateUnknown') }}</span>
                   <span
                     v-if="hasPeakRate(g)"
                     class="inline-flex items-center gap-1 rounded-md bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:bg-amber-900/20 dark:text-amber-300"
@@ -134,9 +136,11 @@
                     :platform="g.platform as GroupPlatform"
                     :subscription-type="(g.subscription_type || 'standard') as SubscriptionType"
                     :rate-multiplier="g.rate_multiplier"
-                    :user-rate-multiplier="userGroupRates[g.id] ?? null"
+                    :user-rate-multiplier="userGroupRates?.[g.id] ?? null"
+                    :show-rate="userGroupRates !== null"
                     always-show-rate
                   />
+                  <span v-if="userGroupRates === null" class="text-xs text-gray-500 dark:text-gray-400">{{ t('availableChannels.rateUnknown') }}</span>
                   <span
                     v-if="hasPeakRate(g)"
                     class="inline-flex items-center gap-1 rounded-md bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:bg-amber-900/20 dark:text-amber-300"
@@ -239,9 +243,11 @@
                         :platform="g.platform as GroupPlatform"
                         :subscription-type="(g.subscription_type || 'standard') as SubscriptionType"
                         :rate-multiplier="g.rate_multiplier"
-                        :user-rate-multiplier="userGroupRates[g.id] ?? null"
+                        :user-rate-multiplier="userGroupRates?.[g.id] ?? null"
+                        :show-rate="userGroupRates !== null"
                         always-show-rate
                       />
+                      <span v-if="userGroupRates === null" class="text-xs text-gray-500 dark:text-gray-400">{{ t('availableChannels.rateUnknown') }}</span>
                       <span
                         v-if="hasPeakRate(g)"
                         class="inline-flex items-center gap-1 rounded-md bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:bg-amber-900/20 dark:text-amber-300"
@@ -274,9 +280,11 @@
                         :platform="g.platform as GroupPlatform"
                         :subscription-type="(g.subscription_type || 'standard') as SubscriptionType"
                         :rate-multiplier="g.rate_multiplier"
-                        :user-rate-multiplier="userGroupRates[g.id] ?? null"
+                        :user-rate-multiplier="userGroupRates?.[g.id] ?? null"
+                        :show-rate="userGroupRates !== null"
                         always-show-rate
                       />
+                      <span v-if="userGroupRates === null" class="text-xs text-gray-500 dark:text-gray-400">{{ t('availableChannels.rateUnknown') }}</span>
                       <span
                         v-if="hasPeakRate(g)"
                         class="inline-flex items-center gap-1 rounded-md bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:bg-amber-900/20 dark:text-amber-300"
@@ -345,8 +353,8 @@ const props = defineProps<{
   noPricingLabel: string
   noModelsLabel: string
   emptyLabel: string
-  /** 用户专属倍率（group_id → multiplier）；无专属时由 GroupBadge 仅显示默认倍率。 */
-  userGroupRates: Record<number, number>
+  /** null 表示尚未取得倍率；成功映射中缺少分组时才使用默认倍率。 */
+  userGroupRates: Record<number, number> | null
 }>()
 
 // Suppress unused warning — props is accessed via template automatically but

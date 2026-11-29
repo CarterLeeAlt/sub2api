@@ -185,8 +185,9 @@
                   width-class="w-max max-w-sm break-all"
                   class="-ml-1"
                 >
-                  <template #trigger>
+                  <template #trigger="{ triggerAttrs }">
                     <a
+                      v-bind="triggerAttrs"
                       :href="accountHomepageUrl(row)"
                       target="_blank"
                       rel="noopener noreferrer"

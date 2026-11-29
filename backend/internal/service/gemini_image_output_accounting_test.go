@@ -134,7 +134,7 @@ func TestCountGeminiImageOutputs(t *testing.T) {
 }
 
 // 累积式 SSE 会把同一张图在后续 chunk 里整段重发，逐 chunk 累加会重复计费。
-// 计数器取单个 payload 内的最大值，正是为了挡住这一点。
+// 同一候选的相同图片数据只计一次。
 func TestObserveGeminiImageOutputs_CumulativeChunksDoNotDoubleCount(t *testing.T) {
 	c := newGeminiImageTestContext(t)
 	beginGeminiImageOutputObservation(c)
@@ -177,51 +177,20 @@ func TestBeginGeminiImageOutputObservation_ResetsPerForward(t *testing.T) {
 	require.Equal(t, 1, observedGeminiImageOutputs(c))
 }
 
-// issue #5358：自定义模型名（客户端名与上游映射名都不在白名单里）走 Gemini 原生
-// generateContent 生图，改动前 ImageCount 恒为 0，calculateRecordUsageCost 的按次
-// 计费分支整条不触发，四次生图全部记 $0。
-func TestResolveGeminiImageCount(t *testing.T) {
-	oneImage := []byte(geminiImageResponse(`{"inlineData":{"mimeType":"image/png","data":"` + geminiTestPNG + `"}}`))
-	textOnly := []byte(geminiImageResponse(`{"text":"hello"}`))
-
-	t.Run("custom model name bills by observed images", func(t *testing.T) {
-		c := newGeminiImageTestContext(t)
-		beginGeminiImageOutputObservation(c)
-		observeGeminiImageOutputs(c, oneImage)
-
-		require.False(t, isImageGenerationModel("nana-banana-2"), "前置条件：白名单判不出自定义名")
-		require.Equal(t, 1, resolveGeminiImageCount(c, "nana-banana-2", "nana-banana-2"))
-	})
-
-	t.Run("falls back to requested model name", func(t *testing.T) {
-		c := newGeminiImageTestContext(t)
-		beginGeminiImageOutputObservation(c)
-		observeGeminiImageOutputs(c, textOnly)
-
-		require.Equal(t, 1, resolveGeminiImageCount(c, "gemini-3-pro-image-preview", "gemini-3-pro-image-preview"))
-	})
-
-	t.Run("falls back to mapped upstream model name", func(t *testing.T) {
-		c := newGeminiImageTestContext(t)
-		beginGeminiImageOutputObservation(c)
-		observeGeminiImageOutputs(c, textOnly)
-
-		require.Equal(t, 1, resolveGeminiImageCount(c, "my-image-alias", "gemini-2.5-flash-image"))
-	})
-
-	t.Run("text model stays unbilled", func(t *testing.T) {
-		c := newGeminiImageTestContext(t)
-		beginGeminiImageOutputObservation(c)
-		observeGeminiImageOutputs(c, textOnly)
-
-		require.Equal(t, 0, resolveGeminiImageCount(c, "gemini-2.5-pro", "gemini-2.5-pro"))
-	})
-
-	t.Run("no counter on context degrades to name heuristic", func(t *testing.T) {
-		c := newGeminiImageTestContext(t)
-		require.Equal(t, 0, resolveGeminiImageCount(c, "nana-banana-2", "nana-banana-2"))
-		require.Equal(t, 1, resolveGeminiImageCount(c, "gemini-3-pro-image", "gemini-3-pro-image"))
-	})
+// 模型名及映射不构成图片证据。
+func TestGeminiProxyImageCountRequiresOutput(t *testing.T) {
+	for _, model := range []string{"gemini-3-pro-image", "custom-image-alias"} {
+		t.Run(model, func(t *testing.T) {
+			c := newGeminiImageTestContext(t)
+			account := geminiSignalTestAccount()
+			account.Credentials["model_mapping"] = map[string]any{model: "gemini-3-pro-image"}
+			svc := newGeminiSignalService("application/json", geminiImageResponse(`{"text":"no image generated"}`))
+			result, err := svc.ForwardGemini(t.Context(), c, account, model, "generateContent", false, geminiSignalTestRequest(), false)
+			require.NoError(t, err)
+			require.Equal(t, "gemini-3-pro-image", result.UpstreamModel)
+			require.Zero(t, result.ImageCount)
+		})
+	}
 }
 
 // 端到端守住接线：/v1beta/models/{model}:generateContent 的非流式响应体
@@ -238,7 +207,6 @@ func TestHandleNativeNonStreamingResponse_FeedsImageCounter(t *testing.T) {
 	require.Equal(t, 1, result.ImageCount)
 
 	require.Equal(t, 1, observedGeminiImageOutputs(c))
-	require.Equal(t, 1, resolveGeminiImageCount(c, "nana-banana-2", "nana-banana-2"))
 }
 
 // fileData from a custom native model must reach per-image billing without
@@ -253,7 +221,7 @@ func TestHandleNativeNonStreamingResponse_FileDataImageBilling(t *testing.T) {
 	require.Equal(t, 2, result.ImageCount)
 	const model = "gemini-nano-banana-2.1"
 	require.False(t, isImageGenerationModel(model))
-	count := resolveGeminiImageCount(c, model, model)
+	count := observedGeminiImageOutputs(c)
 	require.Equal(t, 2, count)
 	groupID := int64(128)
 	svc := &GatewayService{

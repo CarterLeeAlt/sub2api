@@ -19,7 +19,7 @@ type openAIQuotaResetWorkflowQuota interface {
 }
 
 type openAIQuotaResetWorkflowRecoverer interface {
-	RecoverAccountState(ctx context.Context, accountID int64, options AccountRecoveryOptions) (*SuccessfulTestRecoveryResult, error)
+	RecoverOpenAIQuotaReset(ctx context.Context, accountID int64, reset *OpenAIQuotaResetResult) (bool, error)
 }
 
 // OpenAIQuotaResetPostProcessResult summarizes the local recovery performed
@@ -38,6 +38,7 @@ type OpenAIQuotaResetPostProcessResult struct {
 func RunOpenAIQuotaResetPostProcess(
 	ctx context.Context,
 	accountID int64,
+	reset *OpenAIQuotaResetResult,
 	quota openAIQuotaResetWorkflowQuota,
 	recoverer openAIQuotaResetWorkflowRecoverer,
 	loadAccount func(context.Context, int64) (*Account, error),
@@ -47,7 +48,7 @@ func RunOpenAIQuotaResetPostProcess(
 		result.WarningCode = OpenAIQuotaResetWarningAccountRecoveryFailed
 		return result
 	}
-	if _, err := recoverer.RecoverAccountState(ctx, accountID, AccountRecoveryOptions{InvalidateToken: true}); err != nil {
+	if applied, err := recoverer.RecoverOpenAIQuotaReset(ctx, accountID, reset); err != nil || !applied {
 		slog.Warn("openai_quota_reset_account_recovery_failed", "account_id", accountID, "error_code", infraerrors.Reason(err))
 		result.WarningCode = OpenAIQuotaResetWarningAccountRecoveryFailed
 		return result

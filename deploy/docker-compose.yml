@@ -19,6 +19,7 @@ services:
     image: ghcr.io/carterleealt/sub2api:latest
     container_name: sub2api
     restart: unless-stopped
+    stop_grace_period: 45s
     security_opt:
       - no-new-privileges:true
     ulimits:

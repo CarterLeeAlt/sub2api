@@ -242,22 +242,14 @@ func codexDirectImagesUsage(body []byte) (OpenAIUsage, bool) {
 	if !value.Get("output_tokens_details.image_tokens").Exists() {
 		usage.ImageOutputTokens = usage.OutputTokens
 	}
-	cached := value.Get("input_tokens_details.cached_tokens_details")
-	if !value.Get("input_tokens_details.cached_tokens").Exists() && cached.IsObject() {
-		imageTokens, _ := boundedJSONNonNegativeInt(cached.Get("image_tokens"))
-		textTokens, _ := boundedJSONNonNegativeInt(cached.Get("text_tokens"))
-		usage.CacheReadInputTokens = min(imageTokens, max(usage.InputTokens, 0))
-		usage.CacheReadInputTokens += min(textTokens, max(usage.InputTokens-usage.CacheReadInputTokens, 0))
-	}
-	imageCached, _ := boundedJSONNonNegativeInt(cached.Get("image_tokens"))
-	usage.ImageCacheReadTokens = min(imageCached, max(usage.ImageInputTokens, 0), max(usage.CacheReadInputTokens, 0))
 	return usage, true
 }
 
 func (s *OpenAIGatewayService) handleCodexDirectImagesNonStreamingResponse(resp *http.Response, c *gin.Context, parsed *OpenAIImagesRequest) (OpenAIUsage, int, []string, error) {
 	capture := claimImageDelivery(resp.Body)
 	defer capture.Finish()
-	body, err := ReadUpstreamResponseBody(resp.Body, s.cfg, c, openAITooLargeError)
+	readClock := &openAIUsageTimestampReader{Reader: resp.Body, capture: capture}
+	body, err := ReadUpstreamResponseBody(readClock, s.cfg, c, openAITooLargeError)
 	if err != nil {
 		observeImageReadError(capture, err)
 		if shouldClassifyOpenAIUpstreamStreamReadError(err) {
@@ -265,7 +257,11 @@ func (s *OpenAIGatewayService) handleCodexDirectImagesNonStreamingResponse(resp 
 		}
 		return OpenAIUsage{}, 0, nil, err
 	}
-	observeDeliveryPayload(capture, capture.ReceivedAt(), body, "", "application/json")
+	receivedAt := readClock.receivedAt
+	if gjson.ValidBytes(body) {
+		markOpenAIUsageCompleted(c, receivedAt)
+	}
+	observeDeliveryPayload(capture, receivedAt, body, "", "application/json")
 	usage, _ := codexDirectImagesUsage(body)
 	results, err := parseCodexDirectImagesResponse(body)
 	if err != nil {

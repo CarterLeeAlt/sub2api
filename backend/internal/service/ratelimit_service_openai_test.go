@@ -291,6 +291,7 @@ type openAIQuota429RecoveryRepo struct {
 func (r *openAIQuota429RecoveryRepo) ClearOpenAICodexQuotaRateLimitIfSnapshotUnchanged(
 	_ context.Context,
 	_ int64,
+	_ *Account,
 	_ time.Time,
 	_ time.Time,
 	_ string,
@@ -310,7 +311,7 @@ func quota429RecoveryAccount(t *testing.T, threshold int, usedPercent float64) (
 	var state any
 	require.NoError(t, json.Unmarshal([]byte(stateJSON), &state))
 	whamGeneration := formatCodexWhamSnapshotGeneration(now)
-	return &Account{
+	account := &Account{
 		ID:               127,
 		Platform:         PlatformOpenAI,
 		Type:             AccountTypeOAuth,
@@ -328,7 +329,9 @@ func quota429RecoveryAccount(t *testing.T, threshold int, usedPercent float64) (
 			codexWham5hUsedPercentKey:         usedPercent,
 			"codex_5h_reset_at":               resetAt.Format(time.RFC3339Nano),
 		},
-	}, whamGeneration
+	}
+	setWHAMTestIdentity(account)
+	return account, whamGeneration
 }
 
 func TestReconcileOpenAICodexQuota429UsesCurrentEffectiveThreshold(t *testing.T) {
@@ -415,6 +418,7 @@ func TestOpenAICodexQuota429UnknownWindowRequiresAllWhamWindowsRecovered(t *test
 			"codex_7d_reset_at":         now.Add(24 * time.Hour).Format(time.RFC3339Nano),
 		},
 	}
+	setWHAMTestIdentity(account)
 	svc := &RateLimitService{}
 
 	require.False(t, svc.openAICodexQuota429Recovered(context.Background(), account, state, now))

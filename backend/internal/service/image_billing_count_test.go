@@ -42,7 +42,7 @@ func TestImagesBillOnlyDeliveredOutputs(t *testing.T) {
 				group := &Group{
 					ID: groupID, Platform: PlatformOpenAI, Hydrated: true, RateMultiplier: 1,
 					ImageCountBilling: byImage, ImagePrice2K: &price,
-					ModelPricing: []ChannelModelPricing{{Models: []string{model}, BillingMode: BillingModeToken, InputPrice: &price, OutputPrice: &price}},
+					ModelPricing: []ChannelModelPricing{{Models: []string{model}, BillingMode: BillingModeToken, InputPrice: &price, OutputPrice: &price, ImageOutputPrice: &price}},
 				}
 				logs := &openAIRecordUsageLogRepoStub{inserted: true}
 				debits := &openAIRecordUsageUserRepoStub{}

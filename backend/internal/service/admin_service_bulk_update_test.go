@@ -239,13 +239,13 @@ func TestAdminService_BulkUpdateAccounts_RejectsRateChangeForSyncedAccounts(t *t
 	repo := &accountRepoStubForBulkUpdate{
 		getByIDsAccounts: []*Account{
 			{
-				ID: 1,
+				ID: 1, Platform: PlatformOpenAI,
 				Extra: map[string]any{
 					UpstreamBillingProbeEnabledExtraKey:    true,
 					UpstreamBillingRateSyncEnabledExtraKey: true,
 				},
 			},
-			{ID: 2, Extra: map[string]any{}},
+			{ID: 2, Platform: PlatformOpenAI, Extra: map[string]any{}},
 		},
 	}
 	svc := &adminServiceImpl{accountRepo: repo}

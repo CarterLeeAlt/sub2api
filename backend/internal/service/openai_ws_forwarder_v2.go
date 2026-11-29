@@ -6,11 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
 
+	pkghttputil "github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/opsdelivery"
@@ -410,7 +412,9 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 	}
 
 	usage := &OpenAIUsage{}
+	var usageCompletedAt time.Time
 	imageCounter := newOpenAIImageOutputCounter()
+	observedImages := newOpenAIImageOutputCounter()
 	var firstTokenMs *int
 	responseID := ""
 	var finalResponse []byte
@@ -477,12 +481,22 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 			Stream:                        reqStream,
 			OpenAIWSMode:                  true,
 			UpstreamTerminalEvent:         upstreamTerminalEvent,
+			UsageCompletedAt:              usageCompletedAt,
+			UsageCompletionUnknown:        usageCompletedAt.IsZero(),
 			ResponseHeaders:               lease.HandshakeHeaders(),
 			Duration:                      time.Since(startTime),
 			FirstTokenMs:                  firstTokenMs,
 			ClientDisconnect:              clientDisconnected,
+			ImageOutputObserved:           observedImages.Count() > 0,
+			ImageCount:                    imageCounter.Count(),
+			ImageOutputSizes:              imageCounter.Sizes(),
 		}
 	}
+	defer func() {
+		if forwardResult == nil && (openAIUsageHasTokens(usage) || observedImages.Count() > 0) {
+			forwardResult = resultWithUsage()
+		}
+	}()
 
 	var flusher http.Flusher
 	if reqStream {
@@ -514,7 +528,10 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 				return
 			}
 		}
-		flusher.Flush()
+		if err := pkghttputil.FlushResponse(c.Writer); err != nil {
+			markClientDisconnected("downstream_flush_error")
+			return
+		}
 		pendingFlushEvents = 0
 		lastFlushAt = time.Now()
 	}
@@ -526,11 +543,21 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 		frame = append(frame, "data: "...)
 		frame = append(frame, message...)
 		frame = append(frame, '\n', '\n')
-		_, wErr := c.Writer.Write(frame)
+		n, wErr := c.Writer.Write(frame)
+		if wErr == nil && n != len(frame) {
+			wErr = io.ErrShortWrite
+		}
 		if wErr == nil {
 			wroteDownstream = true
 			pendingFlushEvents++
-			flushStreamWriter(forceFlush)
+			// A complete image is billable only after its entire SSE frame has
+			// crossed the HTTP buffer. Keep batching for ordinary token events.
+			messageImages := newOpenAIImageOutputCounter()
+			messageImages.AddSSEData(message)
+			flushStreamWriter(forceFlush || messageImages.Count() > 0)
+			if !clientDisconnected && messageImages.Count() > 0 {
+				imageCounter.AddSSEData(message)
+			}
 			return
 		}
 		markClientDisconnected("downstream_write_error")
@@ -588,8 +615,7 @@ readLoop:
 					currentReadTimeout = remaining
 				}
 			}
-			message, readErr = lease.ReadMessageWithContextTimeout(upstreamReadCtx, currentReadTimeout)
-			receivedAt = time.Now()
+			message, receivedAt, readErr = lease.ReadMessageWithReceivedAt(upstreamReadCtx, currentReadTimeout)
 			if readErr == nil {
 				if documents, repaired := openai.SplitResponseDocuments(message); repaired {
 					logOpenAIWSModeInfo(
@@ -685,6 +711,7 @@ readLoop:
 		isTerminalEvent := isOpenAIWSTerminalEvent(eventType)
 		if isTerminalEvent {
 			terminalEventCount++
+			usageCompletedAt = receivedAt
 		}
 		if firstTokenMs == nil && isTokenEvent {
 			ms := int(time.Since(startTime).Milliseconds())
@@ -718,7 +745,7 @@ readLoop:
 		if openAIWSMessageShouldParseUsage(eventType, message) {
 			parseOpenAIWSResponseUsageFromCompletedEvent(message, usage)
 		}
-		imageCounter.AddSSEData(message)
+		observedImages.AddSSEData(message)
 
 		if eventType == "error" || eventType == "response.failed" {
 			markOpenAICyberPolicyEvent(c, message, http.StatusOK, usage)
@@ -915,7 +942,20 @@ readLoop:
 			responseID = strings.TrimSpace(gjson.GetBytes(finalResponse, "id").String())
 		}
 
-		c.Data(http.StatusOK, "application/json", finalResponse)
+		c.Header("Content-Type", "application/json")
+		c.Status(http.StatusOK)
+		n, writeErr := c.Writer.Write(finalResponse)
+		if writeErr == nil && n != len(finalResponse) {
+			writeErr = io.ErrShortWrite
+		}
+		if writeErr == nil {
+			writeErr = pkghttputil.FlushResponse(c.Writer)
+		}
+		if writeErr != nil {
+			markClientDisconnected("downstream_write_error")
+			return resultWithUsage(), fmt.Errorf("write client response: %w", writeErr)
+		}
+		imageCounter.AddJSONResponse(finalResponse)
 	} else {
 		flushStreamWriter(true)
 	}
@@ -952,10 +992,7 @@ readLoop:
 		clientDisconnected,
 	)
 
-	result := resultWithUsage()
-	result.ImageCount = imageCounter.Count()
-	result.ImageOutputSizes = imageCounter.Sizes()
-	return result, nil
+	return resultWithUsage(), nil
 }
 
 // ProxyResponsesWebSocketFromClient 处理客户端入站 WebSocket（OpenAI Responses WS Mode）并转发到上游。

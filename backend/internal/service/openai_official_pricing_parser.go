@@ -19,19 +19,25 @@ var officialPriceModel = regexp.MustCompile(`^([a-z0-9][a-z0-9._-]*)(?: \((<[0-9
 // fine-tuning have different billing units and are outside this catalog's scope.
 // Reject unrecognized tables in supported sections instead of committing partial data.
 func parseOpenAIOfficialPricing(body []byte) (map[string]PlatformModelPrice, []string, error) {
-	text := string(body)
+	text := strings.ReplaceAll(string(body), "\r\n", "\n")
 	if !strings.HasPrefix(strings.TrimSpace(text), "# Pricing\n") || !strings.Contains(text, "Prices per 1M tokens.") {
 		return nil, nil, errors.New("OpenAI pricing document title or USD token unit missing")
 	}
-	boundary := officialContextBoundary.FindStringSubmatch(text)
+	boundaries := officialContextBoundary.FindAllStringSubmatch(text, -1)
 	threshold := 0
-	if len(boundary) > 0 {
+	if strings.Count(text, "Short context:") != len(boundaries) || strings.Count(text, "Long context:") != len(boundaries) {
+		return nil, nil, errors.New("unrecognized official context definition")
+	}
+	for _, boundary := range boundaries {
 		if boundary[1] != boundary[2] {
 			return nil, nil, errors.New("inconsistent official context boundary")
 		}
 		value, err := strconv.Atoi(boundary[1])
 		if err != nil || value <= 0 || value > 1000000 {
 			return nil, nil, errors.New("invalid official context boundary")
+		}
+		if threshold != 0 && threshold != value*1000 {
+			return nil, nil, errors.New("conflicting official context definitions")
 		}
 		threshold = value * 1000
 	}
@@ -87,7 +93,7 @@ func parseOpenAIOfficialPricing(body []byte) (map[string]PlatformModelPrice, []s
 				tier, period = "ultrafast", "list"
 			}
 		}
-		if strings.HasPrefix(line, "| Model |") || strings.HasPrefix(line, "| Category |") {
+		if strings.Contains(line, "|") {
 			if tier == "" {
 				return nil, nil, errors.New("official price table has no service tier")
 			}
@@ -95,12 +101,12 @@ func parseOpenAIOfficialPricing(body []byte) (map[string]PlatformModelPrice, []s
 			if err := validateOfficialPriceHeaders(headers); err != nil {
 				return nil, nil, err
 			}
-			if i+1 >= len(lines) || !strings.HasPrefix(strings.TrimSpace(lines[i+1]), "| ---") {
+			if i+1 >= len(lines) || !officialPriceTableSeparator(lines[i+1], len(headers)) {
 				return nil, nil, errors.New("missing official price table separator")
 			}
 			i += 2
 			count := 0
-			for ; i < len(lines) && strings.HasPrefix(strings.TrimSpace(lines[i]), "|"); i++ {
+			for ; i < len(lines) && strings.Contains(lines[i], "|"); i++ {
 				cells := markdownPriceCells(lines[i])
 				if len(cells) != len(headers) {
 					return nil, nil, fmt.Errorf("official price row %d has %d cells, expected %d", i+1, len(cells), len(headers))
@@ -114,6 +120,17 @@ func parseOpenAIOfficialPricing(body []byte) (map[string]PlatformModelPrice, []s
 					return nil, nil, fmt.Errorf("unrecognized official model ID %q", row["Model"])
 				}
 				name := match[1]
+				modelThreshold := threshold
+				if strings.HasPrefix(match[2], "<") {
+					value, err := strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(match[2], "<"), "K context length"))
+					if err != nil || value <= 0 || value > 1000000 {
+						return nil, nil, fmt.Errorf("invalid model context boundary %q", match[2])
+					}
+					if threshold == 0 || value*1000 != threshold {
+						return nil, nil, fmt.Errorf("model context boundary %q disagrees with official short/long definition", match[2])
+					}
+					modelThreshold = value * 1000
+				}
 				contexts := []string{"all"}
 				if _, ok := row["Short context input"]; ok {
 					contexts = []string{"short", "long"}
@@ -138,10 +155,10 @@ func parseOpenAIOfficialPricing(body []byte) (map[string]PlatformModelPrice, []s
 				for _, contextBand := range contexts {
 					rate := PlatformPriceRate{Tier: tier, Context: contextBand, Modality: "text"}
 					if contextBand != "all" {
-						if threshold == 0 {
+						if modelThreshold == 0 {
 							return nil, nil, errors.New("official long context rates have no recognized threshold")
 						}
-						rate.ContextThresholdTokens = threshold
+						rate.ContextThresholdTokens = modelThreshold
 					}
 					if row["Modality"] != "" {
 						rate.Modality = strings.ToLower(row["Modality"])
@@ -228,11 +245,25 @@ func parseOpenAIOfficialPricing(body []byte) (map[string]PlatformModelPrice, []s
 }
 
 func markdownPriceCells(line string) []string {
-	cells := strings.Split(strings.Trim(strings.TrimSpace(line), "|"), "|")
+	cells := strings.Split(strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(line), "|"), "|"), "|")
 	for i := range cells {
 		cells[i] = strings.TrimSpace(cells[i])
 	}
 	return cells
+}
+
+func officialPriceTableSeparator(line string, columns int) bool {
+	cells := markdownPriceCells(line)
+	if len(cells) != columns {
+		return false
+	}
+	for _, cell := range cells {
+		cell = strings.TrimSuffix(strings.TrimPrefix(cell, ":"), ":")
+		if len(cell) < 3 || strings.Trim(cell, "-") != "" {
+			return false
+		}
+	}
+	return true
 }
 
 func validateOfficialPriceHeaders(headers []string) error {

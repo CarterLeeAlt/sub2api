@@ -29,7 +29,7 @@ func billingInflightKeys(userID int64) (string, string) {
 //   - billing:inflight_scope:{scope}      ZSET  member=requestID score=过期时间(ms)
 //   - billing:inflight_scope_amt:{scope}  HASH  field=requestID value=预留金额(USD)
 //
-// 过期清理与释放语义与余额维度相同，不续期。
+// 过期清理、续期与释放语义与余额维度相同。
 const (
 	billingInflightScopeKeyPrefix    = "billing:inflight_scope:"
 	billingInflightScopeAmtKeyPrefix = "billing:inflight_scope_amt:"
@@ -162,6 +162,10 @@ func (c *billingCache) ReleaseInflightBalance(ctx context.Context, userID int64,
 // RenewInflightBalance 实现 service.InflightBalanceReservationRenewer。
 func (c *billingCache) RenewInflightBalance(ctx context.Context, userID int64, requestID string, ttl time.Duration) (bool, error) {
 	zkey, hkey := billingInflightKeys(userID)
+	return c.renewInflight(ctx, zkey, hkey, requestID, ttl)
+}
+
+func (c *billingCache) renewInflight(ctx context.Context, zkey, hkey, requestID string, ttl time.Duration) (bool, error) {
 	ttlMs := ttl.Milliseconds()
 	if ttlMs <= 0 {
 		ttlMs = 1
@@ -201,8 +205,16 @@ func (c *billingCache) ReleaseInflightScope(ctx context.Context, scope, requestI
 	return releaseInflightBalanceScript.Run(ctx, c.rdb, []string{zkey, hkey}, requestID).Err()
 }
 
+// RenewInflightScope shares the balance Lua contract, including no resurrection
+// after expiry/release and extending both keys' TTL without shortening either.
+func (c *billingCache) RenewInflightScope(ctx context.Context, scope, requestID string, ttl time.Duration) (bool, error) {
+	zkey, hkey := billingInflightScopeKeys(scope)
+	return c.renewInflight(ctx, zkey, hkey, requestID, ttl)
+}
+
 var (
 	_ service.InflightBalanceReservationCache   = (*billingCache)(nil)
 	_ service.InflightBalanceReservationRenewer = (*billingCache)(nil)
 	_ service.InflightScopeReservationCache     = (*billingCache)(nil)
+	_ service.InflightScopeReservationRenewer   = (*billingCache)(nil)
 )

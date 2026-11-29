@@ -617,6 +617,10 @@ func (h *ChannelHandler) GetModelDefaultPricing(c *gin.Context) {
 		return
 	}
 
+	if strings.TrimSpace(c.Query("platform")) == service.PlatformOpenAI {
+		response.Success(c, h.billingService.OpenAIDefaultPricing(model))
+		return
+	}
 	pricing, err := h.billingService.GetModelPricing(model)
 	if err != nil {
 		// 模型不在定价列表中

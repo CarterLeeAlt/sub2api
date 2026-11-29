@@ -28,14 +28,14 @@ type OpenAIOAuthHandler struct {
 
 type openAIQuotaService interface {
 	QueryUsage(ctx context.Context, accountID int64) (*service.OpenAIQuotaUsage, error)
-	CacheResetCreditsSnapshot(ctx context.Context, accountID int64, credits *service.OpenAIRateLimitResetCredits) error
+	CacheResetCreditsSnapshot(ctx context.Context, accountID int64, usage *service.OpenAIQuotaUsage) error
 	CacheCreditsSnapshot(ctx context.Context, accountID int64, usage *service.OpenAIQuotaUsage) error
 	CachePostResetSnapshot(ctx context.Context, accountID int64, usage *service.OpenAIQuotaUsage) error
 	ResetCredit(ctx context.Context, accountID int64, key string) (*service.OpenAIQuotaResetResult, error)
 }
 
 type openAIAccountStateRecoverer interface {
-	RecoverAccountState(ctx context.Context, accountID int64, options service.AccountRecoveryOptions) (*service.SuccessfulTestRecoveryResult, error)
+	RecoverOpenAIQuotaReset(ctx context.Context, accountID int64, reset *service.OpenAIQuotaResetResult) (bool, error)
 }
 
 // openAIQuotaResetPostProcessTimeout bounds the work performed AFTER the
@@ -535,7 +535,7 @@ func (h *OpenAIOAuthHandler) RefreshQuota(c *gin.Context) {
 	// A failed snapshot write leaves the previous cache intact — report it as a
 	// partial success instead of discarding the usage payload we just fetched,
 	// which would leave the card without a credit count at all.
-	if err := h.quotaService.CacheResetCreditsSnapshot(c.Request.Context(), accountID, usage.RateLimitResetCredits); err != nil {
+	if err := h.quotaService.CacheResetCreditsSnapshot(c.Request.Context(), accountID, usage); err != nil {
 		slog.Warn("openai_quota_reset_credit_cache_persist_failed", "account_id", accountID, "error", err)
 		response.Success(c, refreshResponse)
 		return
@@ -622,6 +622,7 @@ func (h *OpenAIOAuthHandler) ResetQuota(c *gin.Context) {
 	postResult := service.RunOpenAIQuotaResetPostProcess(
 		postCtx,
 		accountID,
+		result,
 		h.quotaService,
 		h.rateLimitService,
 		h.adminService.GetAccount,

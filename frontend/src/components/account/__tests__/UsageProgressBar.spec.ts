@@ -46,6 +46,31 @@ describe('UsageProgressBar', () => {
     expect(estimatedCost.attributes('title')).toBe('admin.accounts.usageWindow.estimatedTotalCostTooltip')
   })
 
+  it.each(['ready', 'collecting', 'pending', 'historical'])('官方额度展示 %s 的范围、覆盖与缺口', (status) => {
+    const priced = status === 'ready' || status === 'historical'
+    const wrapper = mount(UsageProgressBar, {
+      props: {
+        label: '7d', utilization: 60, color: 'emerald',
+        officialQuota: {
+          status, reason: status === 'pending' ? 'pending_usage' : status === 'ready' ? '' : 'insufficient_samples',
+          total_usd: priced ? 50 : undefined, lower_usd: priced ? 47.62 : undefined, upper_usd: priced ? 52.63 : undefined,
+          samples: 3, percent_delta: 20, cost_delta_usd: 10,
+          sample_from: '2026-03-16T22:00:00Z', sample_to: '2026-03-16T23:00:00Z', updated_at: '2026-03-16T23:00:00Z',
+          window_cost_usd: 10, window_requests: 12, incomplete_requests: status === 'pending' ? 1 : 0, historical: status === 'historical'
+        }
+      }
+    })
+    const text = wrapper.get('[data-test="official-quota"]').text()
+    expect(text).toContain('officialWindowCost')
+    expect(text.includes('officialCapacityRange')).toBe(priced)
+    expect(text.includes('officialCapacityHistorical')).toBe(status === 'historical')
+    expect(text.includes('pending_usage')).toBe(status === 'pending')
+    expect(text.includes('officialConsumptionIncomplete')).toBe(status === 'pending')
+    expect(text.includes('quotaObservedAt')).toBe(priced)
+    expect(wrapper.find('[data-test="estimated-total-cost"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
   it('showNowWhenIdle=true 且利用率为 0 但有未来 resetsAt 时显示倒计时', () => {
     const wrapper = mount(UsageProgressBar, {
       props: {

@@ -57,6 +57,9 @@ func shouldClearOpenAISchedulingThresholdPause(account *Account, now time.Time, 
 	if !now.Before(*account.TempUnschedulableUntil) {
 		return true
 	}
+	if !openAICodexSnapshotIdentityTrusted(account) {
+		return false
+	}
 
 	extra := account.Extra
 	// 权威新鲜度锚：WHAM 纳秒代际。缺失或不可解析时不恢复。
@@ -260,6 +263,16 @@ func openAIThresholdCandidates(account *Account, now time.Time) []*accountSchedu
 func openAICodexSnapshotIdentityTrusted(account *Account) bool {
 	if account == nil || !account.IsOpenAIOAuth() || len(account.Extra) == 0 {
 		return true
+	}
+	if codexWhamSnapshotGeneration(account.Extra) != "" {
+		workspace := firstStringValue(account.Credentials, "chatgpt_account_id", "organization_id")
+		identity := weeklyQuotaIdentity(account, workspace)
+		observed, _ := account.Extra[weeklyQuotaIdentityKey].(string)
+		if identity == "" || observed != identity ||
+			!quotaIdentityConfirmed(quotaMatchObservation(account.Extra["codex_wham_workspace_matched"])) ||
+			!quotaIdentityConfirmed(quotaMatchObservation(account.Extra["codex_wham_member_matched"])) {
+			return false
+		}
 	}
 
 	if identityValuesConflict(

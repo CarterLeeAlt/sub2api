@@ -80,23 +80,23 @@ func (item *responsesTextItem) matches(index gjson.Result, id string) bool {
 }
 
 func (b *Body) responsesPart(output gjson.Result, id string, part responsesTextPart, text, tokens gjson.Result, snapshot bool, count *Counts) {
-	if text.Type != gjson.String || text.Str == "" {
+	if text.Type != gjson.String || text.Str == "" && !snapshot {
 		return
 	}
 	state := &b.responses
 	if len(id) > 512 || len(state.byIndex)+len(state.byID) >= 2*maxResponseTextParts {
-		b.Session.Missing()
+		b.missing("text_item_limit")
 		return
 	}
 	item := state.item(output, id)
 	if item == nil {
-		b.Session.Missing()
+		b.missing("text_item_conflict")
 		return
 	}
 	prefix := item.parts[part]
 	if prefix == nil {
 		if state.parts >= maxResponseTextParts {
-			b.Session.Missing()
+			b.missing("text_part_limit")
 			return
 		}
 		if item.parts == nil {
@@ -108,12 +108,13 @@ func (b *Body) responsesPart(output gjson.Result, id string, part responsesTextP
 	}
 	if snapshot && prefix.bytes > 0 {
 		if len(text.Str) < prefix.bytes {
+			b.missing("text_snapshot_mismatch")
 			return
 		}
 		sum := fnv.New64a()
 		_, _ = io.WriteString(sum, text.Str[:prefix.bytes])
 		if sum.Sum64() != prefix.sum.Sum64() {
-			b.Session.Missing()
+			b.missing("text_snapshot_mismatch")
 			return
 		}
 		text.Str = text.Str[prefix.bytes:]

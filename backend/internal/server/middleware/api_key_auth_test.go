@@ -400,7 +400,7 @@ func TestAPIKeyAuthSetsGroupContext(t *testing.T) {
 		}
 		upstreamHeaders := http.Header{}
 		account.ApplyHeaderOverrides(c.Request.Context(), upstreamHeaders)
-		if got := upstreamHeaders["x-identity"]; len(got) != 1 || got[0] != "7/100/101" {
+		if got := upstreamHeaders["x-identity"]; len(got) != 1 || got[0] != "7/100/101" { //nolint:staticcheck // Overrides deliberately preserve lowercase wire casing.
 			c.JSON(http.StatusInternalServerError, gin.H{"ok": false, "identity": got})
 			return
 		}

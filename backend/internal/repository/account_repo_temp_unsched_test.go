@@ -92,7 +92,7 @@ func TestAccountRepository_ReconcileAccountSchedulingThresholdPauseIfSnapshotUnc
 			repo := newAccountRepositoryWithSQL(nil, exec, nil)
 
 			updated, err := repo.ReconcileAccountSchedulingThresholdPauseIfSnapshotUnchanged(
-				context.Background(), 42, "expected-old-reason", expectedGeneration, nil, "",
+				context.Background(), 42, &service.Account{ID: 42, Platform: service.PlatformOpenAI, Type: service.AccountTypeOAuth}, "expected-old-reason", expectedGeneration, nil, "",
 			)
 
 			require.NoError(t, err)
@@ -102,7 +102,7 @@ func TestAccountRepository_ReconcileAccountSchedulingThresholdPauseIfSnapshotUnc
 			require.Contains(t, normalized, "AND temp_unschedulable_reason = $4")
 			require.Contains(t, normalized, "AND extra->>'codex_wham_usage_updated_at' = $5")
 			require.Contains(t, normalized, "INSERT INTO scheduler_outbox")
-			require.Len(t, exec.execArgs[0], 6)
+			require.Len(t, exec.execArgs[0], 9)
 			require.Equal(t, expectedGeneration, exec.execArgs[0][4])
 			require.Equal(t, service.SchedulerOutboxEventAccountChanged, exec.execArgs[0][5])
 		})

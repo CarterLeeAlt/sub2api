@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest'
 import PricingEntryCard from '../PricingEntryCard.vue'
 import type { PricingFormEntry } from '../types'
 import channelsAPI from '@/api/admin/channels'
+import { reactive } from 'vue'
 
 vi.mock('@/api/admin/channels', () => ({
   default: { getModelDefaultPricing: vi.fn() },
@@ -149,8 +150,9 @@ describe('PricingEntryCard request multipliers', () => {
     vi.mocked(channelsAPI.getModelDefaultPricing).mockResolvedValue({
       found: true, input_price: 3e-6, output_price: 15e-6,
     })
+    const entry = reactive({ ...createEntry(), reasoning_effort_multipliers: { high: 0.5 } })
     const wrapper = shallowMount(PricingEntryCard, {
-      props: { entry: { ...createEntry(), reasoning_effort_multipliers: { high: 0.5 } } },
+      props: { entry, onUpdate: updated => Object.assign(entry, updated) },
     })
     wrapper.findComponent({ name: 'ModelTagInput' }).vm.$emit('update:models', ['example-model'])
     await flushPromises()

@@ -1,5 +1,19 @@
 <template>
   <div>
+    <div v-if="officialQuota" data-test="official-quota" class="mb-1 max-w-[250px] space-y-0.5 text-[10px] text-gray-600 dark:text-gray-400">
+      <p>{{ t('admin.accounts.usageWindow.officialWindowCost', { cost: officialQuota.window_cost_usd.toFixed(4), count: officialQuota.window_requests }) }}</p>
+      <details v-if="officialQuota.total_usd != null">
+        <summary class="cursor-pointer text-indigo-700 dark:text-indigo-300"><span>{{ t('admin.accounts.usageWindow.officialCapacity', { cost: officialQuota.total_usd.toFixed(2) }) }}</span><span v-if="officialQuota.historical" class="ml-1 text-amber-700 dark:text-amber-400">{{ t('admin.accounts.usageWindow.officialCapacityHistoricalBadge') }}</span></summary>
+        <p v-if="officialQuota.lower_usd != null && officialQuota.upper_usd != null">{{ t('admin.accounts.usageWindow.officialCapacityRange', { lower: officialQuota.lower_usd.toFixed(2), upper: officialQuota.upper_usd.toFixed(2) }) }}</p>
+        <p>{{ t('admin.accounts.usageWindow.officialCapacitySamples', { count: officialQuota.samples, percent: officialQuota.percent_delta.toFixed(1) }) }}</p>
+        <p v-if="officialQuota.sample_from && officialQuota.sample_to">{{ formatDateTime(officialQuota.sample_from) }} — {{ formatDateTime(officialQuota.sample_to) }}</p>
+        <p v-if="officialQuota.historical" class="text-amber-700 dark:text-amber-400">{{ t('admin.accounts.usageWindow.officialCapacityHistorical') }}</p>
+        <p>{{ t('admin.accounts.usageWindow.officialCapacityMeaning') }}</p>
+        <p v-if="officialQuota.updated_at">{{ t('admin.accounts.usageWindow.quotaObservedAt') }} {{ formatDateTime(officialQuota.updated_at) }}</p>
+      </details>
+      <p v-if="officialQuota.reason" class="text-amber-700 dark:text-amber-400">{{ t(`admin.accounts.usageWindow.quotaEstimateReasons.${officialQuota.reason}`) }}</p>
+      <p v-if="officialQuota.incomplete_requests">{{ t('admin.accounts.usageWindow.officialConsumptionIncomplete', { count: officialQuota.incomplete_requests }) }}</p>
+    </div>
     <!-- Window stats row (above progress bar) -->
     <div
       v-if="windowStats && (windowStats.requests > 0 || windowStats.tokens > 0)"
@@ -73,8 +87,8 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useIntervalFn } from '@vueuse/core'
 import { useI18n } from 'vue-i18n'
-import type { WindowStats } from '@/types'
-import { formatCompactNumber } from '@/utils/format'
+import type { OpenAIQuotaEstimate, WindowStats } from '@/types'
+import { formatCompactNumber, formatDateTime } from '@/utils/format'
 
 const props = withDefaults(
   defineProps<{
@@ -85,6 +99,7 @@ const props = withDefaults(
     color: 'indigo' | 'emerald' | 'purple' | 'amber'
     windowStats?: WindowStats | null
     estimatedTotalCost?: number | null
+    officialQuota?: OpenAIQuotaEstimate
     showNowWhenIdle?: boolean
     remainingCapacity?: boolean
     displayRemaining?: boolean

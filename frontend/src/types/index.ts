@@ -1347,6 +1347,24 @@ export interface WindowStats {
   user_cost?: number
 }
 
+export interface OpenAIQuotaEstimate {
+  status: string
+  reason: string
+  total_usd?: number
+  lower_usd?: number
+  upper_usd?: number
+  samples: number
+  percent_delta: number
+  cost_delta_usd: number
+  sample_from?: string
+  sample_to?: string
+  updated_at?: string
+  window_cost_usd: number
+  window_requests: number
+  incomplete_requests: number
+  historical?: boolean
+}
+
 export interface UsageProgress {
   utilization: number // Percentage (0-100+, 100 = 100%)
   utilization_unknown?: boolean
@@ -1355,6 +1373,7 @@ export interface UsageProgress {
   window_stats?: WindowStats | null // 窗口期统计（从窗口开始到当前的使用量）
   used_requests?: number
   limit_requests?: number
+  official_quota?: OpenAIQuotaEstimate
 }
 
 // Antigravity 单个模型的配额信息
@@ -1420,6 +1439,14 @@ export interface GrokBillingSummary {
 }
 
 export interface AccountUsageInfo {
+  openai_consumption?: {
+    cost_usd: number
+    requests: number
+    incomplete_requests: number
+    first_completed_at: string | null
+    last_completed_at: string | null
+    error?: string
+  } | null
   source?: 'passive' | 'active'
   updated_at: string | null
   five_hour: UsageProgress | null

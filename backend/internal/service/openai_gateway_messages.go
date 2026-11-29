@@ -32,7 +32,12 @@ func (s *OpenAIGatewayService) ForwardAsAnthropic(
 	body []byte,
 	promptCacheKey string,
 	defaultMappedModel string,
-) (*OpenAIForwardResult, error) {
+) (forwardResult *OpenAIForwardResult, forwardErr error) {
+	finishUsage, captureErr := s.captureOpenAIUsage(ctx, c, account)
+	if captureErr != nil {
+		return nil, captureErr
+	}
+	defer func() { finishUsage(forwardResult) }()
 	// 工具 Schema 清洗必须先于所有分流：下游每条路径（原生 Anthropic 直通、
 	// Chat Completions 转换、Responses 转换）都会把 tools 原样带给上游，而
 	// xAI / Moonshot 等严格校验方会因 input_schema 里的 required:null 或
@@ -452,7 +457,7 @@ func (s *OpenAIGatewayService) ForwardAsAnthropic(
 		if account.Platform != PlatformGrok || attempt > 0 || resp.StatusCode != http.StatusBadRequest {
 			break
 		}
-		respBody := s.readUpstreamErrorBody(resp)
+		respBody := s.readUpstreamErrorBody(resp, c)
 		if resp.Body != nil {
 			_ = resp.Body.Close()
 		}
@@ -485,6 +490,13 @@ func (s *OpenAIGatewayService) ForwardAsAnthropic(
 	// 8. Handle error response with failover
 	if resp.StatusCode >= 400 {
 		respBody, upstreamMsg := s.readOpenAIUpstreamError(resp)
+		if metered := meteredOpenAIHTTPFailure(account, resp, respBody, upstreamModel); metered != nil {
+			metered.UsageCompletedAt = observedOpenAIUsageCompleted(c)
+			metered.UsageCompletionUnknown = metered.UsageCompletedAt.IsZero()
+			metered.ServiceTier = extractOpenAIServiceTierFromBody(body)
+			_, failure := s.handleAnthropicErrorResponse(resp, c, account, upstreamModel)
+			return metered, failure
+		}
 		if !agentIdentityTaskRecoveryWasTried(ctx) && s.isAgentIdentityAccount(ctx, account) && isAgentIdentityTaskInvalidHTTPResponse(resp.StatusCode, respBody) {
 			expectedTaskID := account.GetCredential("task_id")
 			if err := s.recoverAgentIdentityTask(ctx, account, expectedTaskID); err != nil {
@@ -626,10 +638,15 @@ func (s *OpenAIGatewayService) handleAnthropicBufferedStreamingResponse(
 	billingModel string,
 	upstreamModel string,
 	startTime time.Time,
-) (*OpenAIForwardResult, error) {
+) (forwardResult *OpenAIForwardResult, forwardErr error) {
 	requestID := resp.Header.Get("x-request-id")
 
 	finalResponse, usage, acc, prior, err := s.readOpenAICompatBufferedTerminal(resp, c, account, "openai messages buffered", requestID)
+	defer func() {
+		if account.IsOpenAI() && forwardErr != nil && forwardResult == nil && openAIUsageHasTokens(&usage) {
+			forwardResult = &OpenAIForwardResult{RequestID: requestID, Model: originalModel, UpstreamModel: upstreamModel, BillingModel: billingModel, Usage: usage, Duration: time.Since(startTime), UpstreamTerminalEvent: "response.failed"}
+		}
+	}()
 	if err != nil {
 		var readErr *openAICompatBufferedReadError
 		if errors.As(err, &readErr) && readErr != nil {
@@ -863,8 +880,9 @@ func (s *OpenAIGatewayService) readOpenAICompatBufferedTerminal(
 		return nil, usage, acc, openAICompatPriorModelAudit{}, errors.New("upstream response body is nil")
 	}
 	prior := newOpenAICompatPriorModelAudit(account)
+	readTracker := &openAIUsageReadTracker{Reader: resp.Body}
 	if strings.EqualFold(strings.TrimSpace(strings.SplitN(resp.Header.Get("Content-Type"), ";", 2)[0]), "application/json") {
-		body, err := readUpstreamResponseBodyLimited(resp.Body, resolveUpstreamResponseReadLimit(s.cfg))
+		body, err := readUpstreamResponseBodyLimited(readTracker, resolveUpstreamResponseReadLimit(s.cfg))
 		if err != nil {
 			return nil, usage, acc, prior, &openAICompatBufferedReadError{cause: err}
 		}
@@ -873,6 +891,7 @@ func (s *OpenAIGatewayService) readOpenAICompatBufferedTerminal(
 		if err := json.Unmarshal(body, &response); err != nil || !isOpenAICompatResponsesTerminalEvent("response."+response.Status) {
 			return nil, usage, acc, prior, nil
 		}
+		markOpenAIUsageCompleted(c, readTracker.receivedAt)
 		usage, _ = extractOpenAIUsageFromJSONBytes(body)
 		for _, counter := range imageCounters {
 			counter.AddJSONResponse(body)
@@ -883,7 +902,7 @@ func (s *OpenAIGatewayService) readOpenAICompatBufferedTerminal(
 		prior.record(event)
 	}
 
-	scanner := s.newUpstreamSSEScanner(resp.Body)
+	scanner := s.newUpstreamSSEScanner(readTracker)
 
 	streamInterval := time.Duration(0)
 	if s.cfg != nil && s.cfg.Gateway.StreamDataIntervalTimeout > 0 {
@@ -923,8 +942,9 @@ func (s *OpenAIGatewayService) readOpenAICompatBufferedTerminal(
 	defer stopTimeout()
 
 	type scanEvent struct {
-		line string
-		err  error
+		line       string
+		err        error
+		receivedAt time.Time
 	}
 	events := make(chan scanEvent, 16)
 	done := make(chan struct{})
@@ -936,7 +956,7 @@ func (s *OpenAIGatewayService) readOpenAICompatBufferedTerminal(
 				return
 			}
 			select {
-			case events <- scanEvent{line: scanner.Text()}:
+			case events <- scanEvent{line: scanner.Text(), receivedAt: readTracker.receivedAt}:
 			case <-done:
 				queueBudget.release(len(scanner.Bytes()))
 				return
@@ -952,6 +972,7 @@ func (s *OpenAIGatewayService) readOpenAICompatBufferedTerminal(
 	defer close(done)
 
 	var parser openAICompatSSEFrameParser
+	var receivedAt time.Time
 	for {
 		select {
 		case ev, ok := <-events:
@@ -970,6 +991,7 @@ func (s *OpenAIGatewayService) readOpenAICompatBufferedTerminal(
 						feedOpenAIImageOutputCounters(imageCounters, payload)
 						recordPrior(&event)
 						if response := openAICompatTerminalResponse(&event, []byte(payload)); isOpenAICompatResponsesTerminalEvent(event.Type) && response != nil {
+							markOpenAIUsageTerminal(c, payload, event.Type, receivedAt)
 							if event.Usage != nil && response.Usage == nil {
 								response.Usage = event.Usage
 							}
@@ -997,6 +1019,7 @@ func (s *OpenAIGatewayService) readOpenAICompatBufferedTerminal(
 			if isOpenAICompatDoneSentinelLine(ev.line) {
 				return nil, usage, acc, prior, nil
 			}
+			receivedAt = ev.receivedAt
 			frame, ok := parser.AddLine(ev.line)
 			if !ok {
 				continue
@@ -1020,6 +1043,7 @@ func (s *OpenAIGatewayService) readOpenAICompatBufferedTerminal(
 			recordPrior(&event)
 
 			if response := openAICompatTerminalResponse(&event, []byte(payload)); isOpenAICompatResponsesTerminalEvent(event.Type) && response != nil {
+				markOpenAIUsageTerminal(c, payload, event.Type, receivedAt)
 				if event.Usage != nil && response.Usage == nil {
 					response.Usage = event.Usage
 				}
@@ -1077,7 +1101,9 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 	streamSearchSeen := make(map[string]struct{})
 	countSearch := account != nil && account.IsGrok()
 
-	scanner := s.newUpstreamSSEScanner(resp.Body)
+	readTracker := &openAIUsageReadTracker{Reader: resp.Body}
+	scanner := s.newUpstreamSSEScanner(readTracker)
+	var receivedAt time.Time
 
 	streamInterval := time.Duration(0)
 	if s.cfg != nil && s.cfg.Gateway.StreamDataIntervalTimeout > 0 {
@@ -1176,6 +1202,7 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 		isBareErrorEvent := eventType == "error"
 		isTerminalEvent := isOpenAICompatResponsesTerminalEvent(eventType) || isBareErrorEvent
 		if isTerminalEvent {
+			markOpenAIUsageTerminal(c, payload, eventType, receivedAt)
 			terminalEventType = eventType
 			if event.Usage != nil {
 				usage = copyOpenAIUsageFromResponsesUsage(event.Usage)
@@ -1359,6 +1386,7 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 	if streamInterval <= 0 && keepaliveInterval <= 0 {
 		var parser openAICompatSSEFrameParser
 		for scanner.Scan() {
+			receivedAt = readTracker.receivedAt
 			line := scanner.Text()
 			if isOpenAICompatDoneSentinelLine(line) {
 				return missingTerminalErr()
@@ -1387,8 +1415,9 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 
 	// ── With keepalive: goroutine + channel + select ──
 	type scanEvent struct {
-		line string
-		err  error
+		line       string
+		err        error
+		receivedAt time.Time
 	}
 	events := make(chan scanEvent, 16)
 	done := make(chan struct{})
@@ -1411,7 +1440,7 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 		defer close(events)
 		for scanner.Scan() {
 			atomic.StoreInt64(&lastReadAt, time.Now().UnixNano())
-			if !sendEvent(scanEvent{line: scanner.Text()}) {
+			if !sendEvent(scanEvent{line: scanner.Text(), receivedAt: readTracker.receivedAt}) {
 				return
 			}
 		}
@@ -1455,6 +1484,7 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 				return handleScanErr(ev.err)
 			}
 			lastDataAt = time.Now()
+			receivedAt = ev.receivedAt
 			line := ev.line
 			if isOpenAICompatDoneSentinelLine(line) {
 				return missingTerminalErr()

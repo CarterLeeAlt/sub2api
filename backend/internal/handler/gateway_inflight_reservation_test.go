@@ -205,7 +205,6 @@ func TestWebSearch_RejectsWhenInflightExceedsBalance(t *testing.T) {
 }
 
 func TestAlphaSearchUsesPerCallPriceForAdmission(t *testing.T) {
-	const groupID int64 = 7
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/alpha/search" {
 			t.Errorf("unexpected search route %s", r.URL.Path)

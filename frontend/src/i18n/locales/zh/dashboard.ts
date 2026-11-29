@@ -1,6 +1,13 @@
 export default {
   dashboard: {
     statsLoadFailed: '账户统计加载失败',
+    statsRefreshFailed: '账户统计刷新失败，当前显示上次成功的数据，可能已过期。',
+    quotasLoadFailed: '平台额度尚未取得，请刷新重试。',
+    quotasRefreshFailed: '平台额度刷新失败，当前显示上次成功的数据，可能已过期。',
+    chartsLoadFailed: '图表数据尚未取得，请刷新重试。',
+    chartsRefreshFailed: '图表刷新失败，当前显示上次成功的数据，可能已过期。',
+    chartSnapshot: '图表数据：{start} 至 {end}（{granularity}）',
+    chartDifferentQuery: '当前图表属于上方标注的日期和粒度，与所选条件不同；所选条件的数据尚未取得。',
     title: '仪表盘',
     welcomeMessage: '欢迎回来！这是您账户的概览。',
     balance: '余额',
@@ -595,6 +602,11 @@ export default {
 
   // Available Channels (user-facing)
   availableChannels: {
+    loadFailed: '渠道列表尚未取得，请刷新重试。',
+    refreshFailed: '渠道列表刷新失败，当前显示上次成功的数据，可能已过期。',
+    ratesLoadFailed: '专属倍率尚未取得，实际价格未知，请刷新重试。',
+    ratesRefreshFailed: '专属倍率刷新失败，当前显示上次成功的倍率，可能已过期。',
+    rateUnknown: '倍率未知',
     title: '可用渠道',
     description: '查看您可访问的渠道与其支持的模型、定价',
     searchPlaceholder: '搜索渠道或模型...',

@@ -487,6 +487,12 @@ func (s *RateLimitService) reconcileAccountSchedulingThresholdPolicy(
 	if !IsAccountSchedulingThresholdReason(account.TempUnschedulableReason) {
 		return nil
 	}
+	if expectedWhamUpdatedAt == "" && account.IsOpenAIOAuth() {
+		expectedWhamUpdatedAt = codexWhamSnapshotGeneration(account.Extra)
+	}
+	if expectedWhamUpdatedAt != "" && (!openAICodexSnapshotIdentityTrusted(account) || codexWhamSnapshotGeneration(account.Extra) != expectedWhamUpdatedAt) {
+		return nil
+	}
 
 	now := time.Now().UTC()
 	decision := EvaluateAccountSchedulingThreshold(account, s.settingService.GetAccountSchedulingThresholds(ctx), now)
@@ -521,6 +527,7 @@ func (s *RateLimitService) reconcileAccountSchedulingThresholdPolicy(
 		updated, err = repo.ReconcileAccountSchedulingThresholdPauseIfSnapshotUnchanged(
 			ctx,
 			account.ID,
+			account,
 			expectedReason,
 			expectedWhamUpdatedAt,
 			nextUntil,
@@ -663,6 +670,7 @@ func (s *RateLimitService) ReconcileOpenAICodexQuotaRateLimitIfSnapshotUnchanged
 	cleared, err := repo.ClearOpenAICodexQuotaRateLimitIfSnapshotUnchanged(
 		ctx,
 		canonical.ID,
+		canonical,
 		*canonical.RateLimitedAt,
 		*canonical.RateLimitResetAt,
 		stateJSON,

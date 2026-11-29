@@ -386,6 +386,9 @@ func (s *AccountTestService) TestAccountConnection(c *gin.Context, accountID int
 	if err != nil {
 		return s.sendErrorAndEnd(c, "Account not found")
 	}
+	if err := ValidateAccountPlatform(account.Platform); err != nil {
+		return s.sendErrorAndEnd(c, err.Error())
+	}
 	bindAccountTestPlatform(c, account)
 
 	// Synthetic UI load-test accounts exercise the real SSE parsing and modal
@@ -2408,18 +2411,8 @@ func (s *AccountTestService) reconcileOpenAI429State(ctx context.Context, accoun
 func (s *AccountTestService) testAntigravityGeminiProxyConnection(c *gin.Context, account *Account, modelID string, prompt string) error {
 	ctx := c.Request.Context()
 
-	// Determine the model to use
-	testModelID := modelID
-
-	// For static upstream credentials with model mapping, map the model
-	if account.Type == AccountTypeAPIKey {
-		mapping := account.GetModelMapping()
-		if len(mapping) > 0 {
-			if mappedModel, exists := mapping[testModelID]; exists {
-				testModelID = mappedModel
-			}
-		}
-	}
+	// Apply the same exact/wildcard mapping as native relay forwarding.
+	testModelID := account.GetMappedModel(modelID)
 
 	// Set SSE headers
 	c.Writer.Header().Set("Content-Type", "text/event-stream")
@@ -2464,7 +2457,12 @@ func (s *AccountTestService) testAntigravityGeminiProxyConnection(c *gin.Context
 // APIKey 类型走原生协议（与 gateway_handler 路由一致），OAuth/Upstream 走 CRS 中转。
 func (s *AccountTestService) routeAntigravityTest(c *gin.Context, account *Account, modelID string, prompt string) error {
 	if account.Type == AccountTypeAPIKey {
-		if strings.HasPrefix(modelID, "gemini-") {
+		modelID = antigravityConnectionTestModel(modelID)
+		mappedModel := mapAntigravityModel(account, modelID)
+		if mappedModel == "" {
+			return s.sendErrorAndEnd(c, "Model is not supported by this account")
+		}
+		if shouldUseAntigravityGeminiTestRequest(modelID, mappedModel) {
 			return s.testAntigravityGeminiProxyConnection(c, account, modelID, prompt)
 		}
 		return s.testClaudeAccountConnection(c, account, modelID)

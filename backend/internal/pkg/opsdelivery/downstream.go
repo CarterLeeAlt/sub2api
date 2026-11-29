@@ -19,7 +19,6 @@ type OutputObservation struct {
 // counters only after its own successful HTTP Flush.
 type OutputCapture struct {
 	body    Body
-	missing bool
 	observe func(OutputObservation)
 	close   func()
 }
@@ -48,7 +47,7 @@ func (c *OutputCapture) Done() {
 }
 func (c *OutputCapture) Invalid() {
 	if c != nil {
-		c.missing = true
+		c.body.missing("invalid_json")
 	}
 }
 
@@ -56,10 +55,10 @@ func (c *OutputCapture) Commit() {
 	if c == nil || c.observe == nil {
 		return
 	}
-	c.observe(OutputObservation{counts: c.body.pending, content: c.body.pendingContent, done: c.body.done, failed: c.body.failed, imageGeneration: c.body.imageGeneration, missing: c.missing})
+	c.observe(OutputObservation{counts: c.body.pending, content: c.body.pendingContent, done: c.body.done, failed: c.body.failed, imageGeneration: c.body.imageGeneration, missing: c.body.measurementMissing})
 	c.body.pending = Counts{}
 	c.body.pendingContent = contentEvent{}
-	c.missing = false
+	c.body.measurementMissing = false
 }
 
 // Close discards uncommitted observations, including a failed attempt's spool.

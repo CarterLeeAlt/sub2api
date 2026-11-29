@@ -5,17 +5,20 @@ import (
 	"time"
 )
 
-// DeliveryWindow describes only intervals for which the gateway published measurements.
+// DeliveryWindow summarizes received observations. Published time buckets do not
+// establish collection completeness across gateway instances.
 type DeliveryWindow struct {
-	Seconds          int64          `json:"seconds"`
-	From             *time.Time     `json:"from"`
-	To               *time.Time     `json:"to"`
-	Unit             string         `json:"unit"`
-	Output           int64          `json:"output"`
-	TokenCoverage    *float64       `json:"token_coverage"`
-	Requests         int64          `json:"requests"`
-	QPS              OpsRateSummary `json:"qps"`
-	Rate             OpsRateSummary `json:"rate"`
+	// Seconds counts observed buckets; From and To bound them and may contain gaps.
+	Seconds       int64          `json:"seconds"`
+	From          *time.Time     `json:"from"`
+	To            *time.Time     `json:"to"`
+	Unit          string         `json:"unit"`
+	Output        int64          `json:"output"`
+	TokenCoverage *float64       `json:"token_coverage"`
+	Requests      int64          `json:"requests"`
+	QPS           OpsRateSummary `json:"qps"`
+	Rate          OpsRateSummary `json:"rate"`
+	// CurrentAvailable means the latest completed time bucket has an observation.
 	CurrentAvailable bool           `json:"current_available"`
 	Complete         int64          `json:"completed"`
 	Failed           int64          `json:"failed"`

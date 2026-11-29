@@ -64,6 +64,7 @@ func (r *thresholdPauseReconcileRepoStub) ReconcileAccountSchedulingThresholdPau
 func (r *thresholdPauseReconcileRepoStub) ReconcileAccountSchedulingThresholdPauseIfSnapshotUnchanged(
 	_ context.Context,
 	_ int64,
+	_ *Account,
 	expectedReason string,
 	expectedWhamUpdatedAt string,
 	until *time.Time,
@@ -651,10 +652,12 @@ func TestRateLimitService_ReconcileAccountSchedulingThresholdPolicyIfSnapshotUnc
 		Platform: PlatformOpenAI, Window: "5h", ThresholdPercent: 97, UsedPercent: 99, Until: until, Now: time.Now().UTC(),
 	})
 	account := &Account{
-		ID: 4101, Platform: PlatformOpenAI, Status: StatusActive, Schedulable: true,
+		ID: 4101, Platform: PlatformOpenAI, Type: AccountTypeOAuth, Status: StatusActive, Schedulable: true,
 		Credentials:            map[string]any{accountSchedulingThresholdCredentialKey: 100},
 		TempUnschedulableUntil: &until, TempUnschedulableReason: oldReason,
+		Extra: map[string]any{codexWhamUsageUpdatedAtKey: "2026-08-17T07:00:00.123456789Z"},
 	}
+	setWHAMTestIdentity(account)
 	repo := &thresholdPauseReconcileRepoStub{updated: false}
 	cache := &thresholdPauseCacheRecorder{}
 	rl := NewRateLimitService(repo, nil, &config.Config{}, cache)

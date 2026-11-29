@@ -153,7 +153,8 @@ func TestGPTImage25UsagePreservesImageInputTokens(t *testing.T) {
 	svc := &OpenAIGatewayService{}
 	var usage OpenAIUsage
 	svc.parseOpenAIImagesSSEUsageBytes([]byte(`{"type":"response.completed","response":{"tool_usage":{"image_gen":{"input_tokens":1550,"input_tokens_details":{"image_tokens":1521,"text_tokens":29},"output_tokens":515,"output_tokens_details":{"image_tokens":515}}}}}`), &usage)
-	require.Equal(t, 1550, usage.InputTokens)
-	require.Equal(t, 1521, usage.ImageInputTokens)
-	require.Equal(t, 515, usage.ImageOutputTokens)
+	require.NotNil(t, usage.ImageTool)
+	require.Equal(t, 1550, usage.ImageTool.InputTokens)
+	require.Equal(t, 1521, usage.ImageTool.ImageInputTokens)
+	require.Equal(t, 515, usage.ImageTool.ImageOutputTokens)
 }

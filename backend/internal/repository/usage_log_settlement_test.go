@@ -12,6 +12,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/migrations"
 	"github.com/stretchr/testify/require"
 )
 
@@ -43,6 +44,14 @@ func TestUsageLogSettlementAfterFailedDebit(t *testing.T) {
 		CREATE TABLE usage_logs(id bigserial PRIMARY KEY, ` + strings.Join(columns, ", ") + `, UNIQUE(request_id,api_key_id))`)
 	require.NoError(t, err)
 	logs := newUsageLogRepositoryWithSQL(nil, db)
+	consumptionDDL, err := migrations.FS.ReadFile("264_openai_consumption.sql")
+	require.NoError(t, err)
+	_, err = db.Exec(string(consumptionDDL))
+	require.NoError(t, err)
+	quotaDDL, err := migrations.FS.ReadFile("265_openai_quota_observations.sql")
+	require.NoError(t, err)
+	_, err = db.Exec(string(quotaDDL))
+	require.NoError(t, err)
 	billing := NewUsageBillingRepository(nil, db)
 	cfg := &config.Config{RunMode: config.RunModeStandard}
 	gateway := service.NewOpenAIGatewayService(nil, logs, billing, nil, nil, nil, nil, cfg, nil, nil, service.NewBillingService(cfg, nil), nil, nil, nil, &service.DeferredService{}, nil, nil, nil, nil, nil, nil, nil)

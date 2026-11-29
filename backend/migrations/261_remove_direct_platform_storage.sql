@@ -3,7 +3,31 @@ DO $$
 DECLARE
     retired_table text;
     has_records boolean;
+    invalid_ids text;
 BEGIN
+    -- 未删除的配置仍可被启用或复制；历史账单、审计和软删除记录保留。
+    SELECT string_agg(id::text, ', ' ORDER BY id) INTO invalid_ids
+    FROM (SELECT id FROM accounts WHERE deleted_at IS NULL
+          AND platform NOT IN ('anthropic','openai','antigravity','grok','zhipu','deepseek')
+          ORDER BY id LIMIT 20) invalid;
+    IF invalid_ids IS NOT NULL THEN
+        RAISE EXCEPTION 'Remove or migrate unsupported account configurations before upgrading; account IDs: %', invalid_ids;
+    END IF;
+    SELECT string_agg(id::text, ', ' ORDER BY id) INTO invalid_ids
+    FROM (SELECT id FROM groups WHERE deleted_at IS NULL
+          AND platform NOT IN ('anthropic','openai','antigravity','grok','zhipu','deepseek','composite')
+          ORDER BY id LIMIT 20) invalid;
+    IF invalid_ids IS NOT NULL THEN
+        RAISE EXCEPTION 'Remove or migrate unsupported group configurations before upgrading; group IDs: %', invalid_ids;
+    END IF;
+    SELECT string_agg(id::text, ', ' ORDER BY id) INTO invalid_ids
+    FROM (SELECT r.id FROM composite_model_routes r JOIN groups g ON g.id=r.group_id
+          WHERE r.deleted_at IS NULL AND r.enabled AND g.deleted_at IS NULL
+          AND r.target_platform NOT IN ('anthropic','openai','antigravity','grok','zhipu','deepseek')
+          ORDER BY r.id LIMIT 20) invalid;
+    IF invalid_ids IS NOT NULL THEN
+        RAISE EXCEPTION 'Remove or migrate unsupported composite route configurations before upgrading; route IDs: %', invalid_ids;
+    END IF;
     IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='users' AND column_name='frozen_balance') THEN
         EXECUTE 'SELECT EXISTS (SELECT 1 FROM users WHERE frozen_balance <> 0)' INTO has_records;
         IF has_records THEN

@@ -41,7 +41,7 @@ func (r *deliveryFlushRecorder) FlushError() error {
 	if r.flushes == r.failAt {
 		return io.ErrClosedPipe
 	}
-	r.ResponseRecorder.Flush()
+	r.Flush()
 	return nil
 }
 
@@ -135,8 +135,8 @@ func TestOpsDeliveryHTTPFirstContentMatchesClientReceive(t *testing.T) {
 	t.Cleanup(server.Close)
 	client := &http.Client{Timeout: 5 * time.Second}
 	uploadReader, uploadWriter := io.Pipe()
-	defer uploadReader.Close()
-	defer uploadWriter.Close()
+	defer func() { _ = uploadReader.Close() }()
+	defer func() { _ = uploadWriter.Close() }()
 	var uploadReleased, schedulingReleased time.Time
 	go func() {
 		<-entered
@@ -152,7 +152,7 @@ func TestOpsDeliveryHTTPFirstContentMatchesClientReceive(t *testing.T) {
 	response, err := client.Post(server.URL+"/v1/responses", "application/json", uploadReader)
 	require.NoError(t, err)
 	<-prepared
-	defer response.Body.Close()
+	defer func() { _ = response.Body.Close() }()
 	reader := bufio.NewReader(response.Body)
 	line, err := reader.ReadString('\n')
 	require.NoError(t, err)
@@ -295,16 +295,7 @@ func TestEstimateOpsErrorLogJobBytesIncludesVariablePayloads(t *testing.T) {
 func resetOpsErrorLoggerStateForTest(t *testing.T) {
 	t.Helper()
 
-	opsErrorLogMu.Lock()
-	ch := opsErrorLogQueue
-	opsErrorLogQueue = nil
-	opsErrorLogStopping = true
-	opsErrorLogMu.Unlock()
-
-	if ch != nil {
-		close(ch)
-	}
-	opsErrorLogWorkersWg.Wait()
+	require.True(t, StopOpsErrorLogWorkers(), "previous workers must finish before resetting global state")
 
 	opsErrorLogOnce = sync.Once{}
 	opsErrorLogStopOnce = sync.Once{}
@@ -313,6 +304,7 @@ func resetOpsErrorLoggerStateForTest(t *testing.T) {
 	opsErrorLogStopping = false
 
 	opsErrorLogQueueLen.Store(0)
+	opsErrorLogQueueBytes.Store(0)
 	opsErrorLogEnqueued.Store(0)
 	opsErrorLogDropped.Store(0)
 	opsErrorLogProcessed.Store(0)
@@ -321,6 +313,7 @@ func resetOpsErrorLoggerStateForTest(t *testing.T) {
 
 	opsErrorLogShutdownCh = make(chan struct{})
 	opsErrorLogShutdownOnce = sync.Once{}
+	opsErrorLogDone = make(chan struct{})
 	opsErrorLogDrained.Store(false)
 }
 

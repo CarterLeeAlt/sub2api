@@ -29,6 +29,16 @@ var (
 	ErrImageTaskUnavailable = infraerrors.New(http.StatusServiceUnavailable, "IMAGE_TASK_UNAVAILABLE", "image task storage is unavailable")
 )
 
+// ImageTaskCommitError retains the already priced failure outcome when a commit
+// acknowledgement is uncertain. Reconciliation must not calculate new prices.
+type ImageTaskCommitError struct {
+	Cause  error
+	Failed *ImageTaskCompletion
+}
+
+func (e *ImageTaskCommitError) Error() string { return e.Cause.Error() }
+func (e *ImageTaskCommitError) Unwrap() error { return e.Cause }
+
 // ImageTaskRecord is the private Redis representation of an asynchronous image
 // request. Ownership fields are intentionally omitted from the public view.
 type ImageTaskRecord struct {
@@ -80,11 +90,26 @@ type ImageStorageResolver func() (uploader *ImageResultUploader, enabled bool)
 
 type ImageTaskService struct {
 	store            ImageTaskStore
+	completions      ImageTaskCompletionRepository
 	uploader         *ImageResultUploader
 	enabled          bool
 	resolve          ImageStorageResolver
 	ttl              time.Duration
 	executionTimeout time.Duration
+}
+
+func (s *ImageTaskService) SetCompletionRepository(repo ImageTaskCompletionRepository) {
+	s.completions = repo
+}
+
+func (s *ImageTaskService) getRecord(ctx context.Context, id string) (*ImageTaskRecord, error) {
+	if s.completions != nil {
+		task, err := s.completions.Get(ctx, id)
+		if err != nil || task != nil {
+			return task, err
+		}
+	}
+	return s.store.Get(ctx, id)
 }
 
 func NewImageTaskService(store ImageTaskStore) *ImageTaskService {
@@ -182,7 +207,7 @@ func (s *ImageTaskService) Get(ctx context.Context, owner ImageTaskOwner, id str
 	if s == nil || s.store == nil {
 		return nil, ErrImageTaskUnavailable
 	}
-	task, err := s.store.Get(ctx, strings.TrimSpace(id))
+	task, err := s.getRecord(ctx, strings.TrimSpace(id))
 	if err != nil {
 		if errors.Is(err, ErrImageTaskNotFound) {
 			return nil, ErrImageTaskNotFound
@@ -215,15 +240,27 @@ func (s *ImageTaskService) deadline(task *ImageTaskRecord) time.Time {
 
 // Deliver returns true only when the stored terminal result is available to the caller.
 func (s *ImageTaskService) Deliver(ctx context.Context, id string, statusCode int, result json.RawMessage, uploader *ImageResultUploader) (bool, error) {
-	task, err := s.store.Get(ctx, id)
+	return s.DeliverWithUsage(ctx, id, statusCode, result, uploader, nil)
+}
+
+// DeliverWithUsage freezes both the delivery outcome and charge before either
+// becomes observable. Failed delivery retains reported-token billing semantics.
+func (s *ImageTaskService) DeliverWithUsage(ctx context.Context, id string, statusCode int, result json.RawMessage, uploader *ImageResultUploader, prepare func(context.Context, bool) (*ImageTaskUsage, error)) (bool, error) {
+	readCtx, readCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	task, err := s.getRecord(readCtx, id)
+	readCancel()
 	if err != nil {
 		return false, err
 	}
-	if task.Status != ImageTaskStatusProcessing {
+	if task.Status != ImageTaskStatusProcessing && prepare == nil {
 		return task.Status == ImageTaskStatusCompleted, nil
 	}
 	var taskErr json.RawMessage
-	if !time.Now().Before(s.deadline(task)) {
+	if ctx.Err() != nil {
+		taskErr = imageTaskErrorJSON("interrupted_error", "image generation was interrupted")
+	} else if task.Status == ImageTaskStatusFailed {
+		taskErr = task.Error
+	} else if !time.Now().Before(s.deadline(task)) {
 		taskErr = imageTaskErrorJSON("timeout_error", "image task timed out")
 	} else if !json.Valid(result) {
 		taskErr = imageTaskErrorJSON("api_error", "upstream returned a non-JSON image response")
@@ -243,7 +280,23 @@ func (s *ImageTaskService) Deliver(ctx context.Context, id string, statusCode in
 	if taskErr != nil {
 		status, statusCode, result = ImageTaskStatusFailed, http.StatusBadGateway, nil
 	}
-	winner, err := s.finish(ctx, task, status, statusCode, result, taskErr)
+	persistCtx, persistCancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer persistCancel()
+	var usage, failedUsage *ImageTaskUsage
+	if prepare != nil {
+		failedUsage, err = prepare(persistCtx, false)
+		if err != nil {
+			return false, err
+		}
+		usage = failedUsage
+		if status == ImageTaskStatusCompleted {
+			usage, err = prepare(persistCtx, true)
+			if err != nil {
+				return false, err
+			}
+		}
+	}
+	winner, err := s.finishWithUsage(persistCtx, task, status, statusCode, result, taskErr, usage, failedUsage)
 	return err == nil && winner.Status == ImageTaskStatusCompleted, err
 }
 
@@ -251,7 +304,7 @@ func (s *ImageTaskService) Fail(ctx context.Context, id string, statusCode int, 
 	if !json.Valid(taskErr) {
 		taskErr = imageTaskErrorJSON("api_error", "image generation failed")
 	}
-	task, err := s.store.Get(ctx, id)
+	task, err := s.getRecord(ctx, id)
 	if err != nil {
 		return err
 	}
@@ -260,6 +313,16 @@ func (s *ImageTaskService) Fail(ctx context.Context, id string, statusCode int, 
 }
 
 func (s *ImageTaskService) finish(ctx context.Context, task *ImageTaskRecord, status string, statusCode int, result, taskErr json.RawMessage) (*ImageTaskRecord, error) {
+	return s.finishWithUsage(ctx, task, status, statusCode, result, taskErr, nil, nil)
+}
+
+func (s *ImageTaskService) finishWithUsage(ctx context.Context, task *ImageTaskRecord, status string, statusCode int, result, taskErr json.RawMessage, usage, failedUsage *ImageTaskUsage) (*ImageTaskRecord, error) {
+	if task.Status != ImageTaskStatusProcessing && usage == nil {
+		return task, nil
+	}
+	copyTask := *task
+	task = &copyTask
+	task.DeadlineMS = s.deadline(task).UnixMilli()
 	now := time.Now().UTC()
 	completedAt := now.Unix()
 	task.Status = status
@@ -271,6 +334,20 @@ func (s *ImageTaskService) finish(ctx context.Context, task *ImageTaskRecord, st
 	timeout := *task
 	timeout.Status, timeout.HTTPStatus, timeout.Result = ImageTaskStatusFailed, http.StatusGatewayTimeout, nil
 	timeout.Error = imageTaskErrorJSON("timeout_error", "image task timed out")
+	if s.completions != nil {
+		failed := &ImageTaskCompletion{Task: &timeout, Usage: failedUsage}
+		winner, err := s.completions.Commit(ctx, &ImageTaskCompletion{Task: task, Usage: usage}, failed)
+		if err != nil && usage != nil {
+			failureTask := timeout
+			failureTask.HTTPStatus = http.StatusServiceUnavailable
+			failureTask.Error = imageTaskErrorJSON("api_error", "failed to confirm image result persistence")
+			return nil, &ImageTaskCommitError{Cause: err, Failed: &ImageTaskCompletion{Task: &failureTask, Usage: failedUsage}}
+		}
+		return winner, err
+	}
+	if usage != nil {
+		return nil, errors.New("durable image settlement storage is unavailable")
+	}
 	return s.store.FinishProcessing(ctx, task, &timeout, s.deadline(task), s.ttl)
 }
 

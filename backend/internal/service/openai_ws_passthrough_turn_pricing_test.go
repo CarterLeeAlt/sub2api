@@ -60,6 +60,32 @@ func startPassthroughHookRecordingServer(
 	return server, serverErr
 }
 
+func requirePassthroughTurnCompleted(t *testing.T, completed <-chan int, wantTurn int) {
+	t.Helper()
+	// Receiving the terminal frame only proves delivery. AfterTurn runs after
+	// that write, so its own completion event is the settlement barrier.
+	select {
+	case turn := <-completed:
+		require.Equal(t, wantTurn, turn)
+	case <-time.After(3 * time.Second):
+		t.Fatalf("turn %d AfterTurn callback did not complete", wantTurn)
+	}
+}
+
+func closePassthroughHookRecordingSession(t *testing.T, clientConn *coderws.Conn, cancelControl context.CancelCauseFunc, serverErr <-chan error) {
+	t.Helper()
+	_ = clientConn.CloseNow()
+	cancelControl(context.Canceled)
+	select {
+	case err := <-serverErr:
+		if err != nil && !errors.Is(err, context.Canceled) && !isOpenAIWSClientDisconnectError(err) {
+			t.Fatalf("unexpected passthrough exit after closing client: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("passthrough ingress did not exit")
+	}
+}
+
 func TestPassthroughIngressFollowUpCallsBeforeTurnAfterBeforeRequest(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	controlCtx, cancelControl := context.WithCancelCause(context.Background())
@@ -71,6 +97,7 @@ func TestPassthroughIngressFollowUpCallsBeforeTurnAfterBeforeRequest(t *testing.
 	var hooksMu sync.Mutex
 	var callbacks []string
 	afterTurnCalls := 0
+	turnCompleted := make(chan int, 2)
 	hooks := &OpenAIWSIngressHooks{
 		BeforeRequest: func(int, []byte, string) error {
 			hooksMu.Lock()
@@ -84,14 +111,15 @@ func TestPassthroughIngressFollowUpCallsBeforeTurnAfterBeforeRequest(t *testing.
 			hooksMu.Unlock()
 			return nil
 		},
-		AfterTurn: func(int, *OpenAIForwardResult, error) {
+		AfterTurn: func(turn int, _ *OpenAIForwardResult, _ error) {
 			hooksMu.Lock()
 			afterTurnCalls++
 			hooksMu.Unlock()
+			turnCompleted <- turn
 		},
 	}
 
-	server, _ := startPassthroughHookRecordingServer(
+	server, serverErr := startPassthroughHookRecordingServer(
 		t,
 		controlCtx,
 		newPassthroughLifecycleService(passthroughLifecycleConfig(), upstream),
@@ -100,7 +128,10 @@ func TestPassthroughIngressFollowUpCallsBeforeTurnAfterBeforeRequest(t *testing.
 	)
 	defer server.Close()
 	clientConn := dialPassthroughLifecycleClient(t, server)
-	defer func() { _ = clientConn.CloseNow() }()
+	finishSession := sync.OnceFunc(func() {
+		closePassthroughHookRecordingSession(t, clientConn, cancelControl, serverErr)
+	})
+	defer finishSession()
 	require.Equal(t, "response.create", gjson.GetBytes(requirePassthroughUpstreamWrite(t, upstream, time.Second), "type").String())
 
 	event, err := readPassthroughLifecycleFrame(t, clientConn, 3*time.Second)
@@ -116,6 +147,10 @@ func TestPassthroughIngressFollowUpCallsBeforeTurnAfterBeforeRequest(t *testing.
 	event, err = readPassthroughLifecycleFrame(t, clientConn, 3*time.Second)
 	require.NoError(t, err)
 	require.Equal(t, "response.completed", gjson.GetBytes(event, "type").String())
+
+	requirePassthroughTurnCompleted(t, turnCompleted, 1)
+	requirePassthroughTurnCompleted(t, turnCompleted, 2)
+	finishSession()
 
 	hooksMu.Lock()
 	gotCallbacks := append([]string(nil), callbacks...)
@@ -168,15 +203,15 @@ func TestPassthroughIngressBeforeTurnRejectionDoesNotForwardFollowUp(t *testing.
 	cancelWrite()
 	require.NoError(t, err)
 	select {
-	case payload := <-upstream.writes:
-		t.Fatalf("rejected response.create was forwarded upstream: %s", payload)
-	case <-time.After(100 * time.Millisecond):
-	}
-	select {
 	case err = <-serverErr:
 		require.ErrorIs(t, err, rejection)
 	case <-time.After(3 * time.Second):
 		t.Fatal("passthrough ingress did not exit after BeforeTurn rejection")
+	}
+	select {
+	case payload := <-upstream.writes:
+		t.Fatalf("rejected response.create was forwarded upstream: %s", payload)
+	default:
 	}
 
 	hooksMu.Lock()
@@ -209,12 +244,17 @@ func testPassthroughIngressFreezesSubsequentTurnBeforeRequestPolicy(t *testing.T
 		startedAt time.Time
 	}
 	turnStarts := make(chan turnStart, 2)
+	turnCompleted := make(chan int, 2)
 	beforeRequestEntered := make(chan time.Time, 1)
 	releaseBeforeRequest := make(chan struct{})
+	releasePolicy := sync.OnceFunc(func() { close(releaseBeforeRequest) })
 	hooks := &OpenAIWSIngressHooks{
 		InitialTurnStartedAt: time.Now(),
 		TurnStarted: func(turn int, startedAt time.Time) {
 			turnStarts <- turnStart{turn: turn, startedAt: startedAt}
+		},
+		AfterTurn: func(turn int, _ *OpenAIForwardResult, _ error) {
+			turnCompleted <- turn
 		},
 		BeforeRequest: func(turn int, _ []byte, _ string) error {
 			if turn == 2 {
@@ -234,7 +274,11 @@ func testPassthroughIngressFreezesSubsequentTurnBeforeRequestPolicy(t *testing.T
 	)
 	defer server.Close()
 	clientConn := dialPassthroughLifecycleClient(t, server)
-	defer func() { _ = clientConn.CloseNow() }()
+	finishSession := sync.OnceFunc(func() {
+		closePassthroughHookRecordingSession(t, clientConn, cancelControl, serverErr)
+	})
+	defer finishSession()
+	defer releasePolicy()
 
 	require.Equal(t, "response.create", gjson.GetBytes(requirePassthroughUpstreamWrite(t, upstream, 3*time.Second), "type").String())
 	firstCompleted, err := readPassthroughLifecycleFrame(t, clientConn, 3*time.Second)
@@ -258,7 +302,7 @@ func testPassthroughIngressFreezesSubsequentTurnBeforeRequestPolicy(t *testing.T
 	case <-time.After(time.Second):
 		t.Fatal("second turn did not enter BeforeRequest")
 	}
-	close(releaseBeforeRequest)
+	releasePolicy()
 	require.Equal(t, "response.create", gjson.GetBytes(requirePassthroughUpstreamWrite(t, upstream, 3*time.Second), "type").String())
 	upstream.Send(`{"type":"response.completed","response":{"id":"resp_second","model":"gpt-5.1","usage":{"input_tokens":1,"output_tokens":1}}}`)
 	secondCompleted, err := readPassthroughLifecycleFrame(t, clientConn, 3*time.Second)
@@ -273,14 +317,8 @@ func testPassthroughIngressFreezesSubsequentTurnBeforeRequestPolicy(t *testing.T
 		t.Fatal("second turn start was not reported")
 	}
 
-	_ = clientConn.CloseNow()
-	cancelControl(context.Canceled)
-	select {
-	case err := <-serverErr:
-		if err != nil && !errors.Is(err, context.Canceled) && !isOpenAIWSClientDisconnectError(err) {
-			t.Fatalf("unexpected passthrough exit after closing client: %v", err)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("passthrough ingress did not exit")
-	}
+	requirePassthroughTurnCompleted(t, turnCompleted, 1)
+	requirePassthroughTurnCompleted(t, turnCompleted, 2)
+	finishSession()
+	require.Empty(t, turnCompleted, "each started turn must be finalized exactly once")
 }

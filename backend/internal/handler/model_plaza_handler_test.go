@@ -124,17 +124,19 @@ func TestToModelPlazaGroupDTO_UserRateAndFieldWhitelist(t *testing.T) {
 		_, exists := decoded[key]
 		require.Truef(t, exists, "plaza group DTO must expose %q", key)
 	}
-	require.InDelta(t, 0.5, decoded["user_rate_multiplier"].(float64), 1e-9)
+	userRateMultiplier, ok := decoded["user_rate_multiplier"].(float64)
+	require.True(t, ok)
+	require.InDelta(t, 0.5, userRateMultiplier, 1e-9)
 	require.Equal(t, true, decoded["video_rate_independent"])
 	require.Equal(t, 0.7, decoded["video_rate_multiplier"])
 
 	// 模型条目:pricing + official_pricing 并存;official 缺失字段输出 null 而非省略
-	models := decoded["models"].([]any)
+	models := requireArray(t, decoded["models"])
 	require.Len(t, models, 1)
-	model := models[0].(map[string]any)
+	model := requireObject(t, models[0])
 	require.Contains(t, model, "pricing")
 	require.Contains(t, model, "official_pricing")
-	official := model["official_pricing"].(map[string]any)
+	official := requireObject(t, model["official_pricing"])
 	require.Contains(t, official, "input_price")
 	require.Contains(t, official, "cache_read_price")
 	_, has1h := official["cache_write_1h_price"]
@@ -193,20 +195,24 @@ func TestToModelPlazaGroupDTO_LongContextTiersAndBasis(t *testing.T) {
 	require.NoError(t, json.Unmarshal(raw, &decoded))
 	require.Equal(t, true, decoded["long_context_pricing_enabled"])
 
-	model := decoded["models"].([]any)[0].(map[string]any)
+	models := requireArray(t, decoded["models"])
+	require.Len(t, models, 1)
+	model := requireObject(t, models[0])
 	require.Equal(t, "whole_request", model["long_context_basis"])
 
-	pricing := model["pricing"].(map[string]any)
-	paidTiers := pricing["intervals"].([]any)
+	pricing := requireObject(t, model["pricing"])
+	paidTiers := requireArray(t, pricing["intervals"])
 	require.Len(t, paidTiers, 2)
-	require.Equal(t, ">272K", paidTiers[1].(map[string]any)["tier_label"])
+	require.Equal(t, ">272K", requireObject(t, paidTiers[1])["tier_label"])
 
-	official := model["official_pricing"].(map[string]any)
-	officialTiers := official["intervals"].([]any)
+	official := requireObject(t, model["official_pricing"])
+	officialTiers := requireArray(t, official["intervals"])
 	require.Len(t, officialTiers, 2)
-	first := officialTiers[0].(map[string]any)
+	first := requireObject(t, officialTiers[0])
 	require.Equal(t, "≤272K", first["tier_label"])
-	require.InDelta(t, 272000, first["max_tokens"].(float64), 0)
+	actualMaxTokens, ok := first["max_tokens"].(float64)
+	require.True(t, ok)
+	require.InDelta(t, 272000, actualMaxTokens, 0)
 	require.Contains(t, first, "cache_write_price", "区间 DTO 字段齐全（nil 输出 null）")
 }
 
@@ -235,20 +241,24 @@ func TestToModelPlazaGroupDTO_TimePricing(t *testing.T) {
 	require.NoError(t, err)
 	var decoded map[string]any
 	require.NoError(t, json.Unmarshal(raw, &decoded))
-	model := decoded["models"].([]any)[0].(map[string]any)
-	tp := model["time_pricing"].(map[string]any)
+	models := requireArray(t, decoded["models"])
+	require.Len(t, models, 2)
+	model := requireObject(t, models[0])
+	tp := requireObject(t, model["time_pricing"])
 	require.Equal(t, "Asia/Shanghai", tp["timezone"])
 	_, hasWeekdaysOnly := tp["weekdays_only"]
 	require.False(t, hasWeekdaysOnly, "未开启仅工作日时字段省略")
-	periods := tp["periods"].([]any)
+	periods := requireArray(t, tp["periods"])
 	require.Len(t, periods, 1)
-	first := periods[0].(map[string]any)
+	first := requireObject(t, periods[0])
 	require.Equal(t, "00:30", first["start_time"])
 	require.Equal(t, "08:30", first["end_time"])
-	require.InDelta(t, 0.5, first["multiplier"].(float64), 1e-12)
+	multiplier, ok := first["multiplier"].(float64)
+	require.True(t, ok)
+	require.InDelta(t, 0.5, multiplier, 1e-12)
 
-	weekdaysModel := decoded["models"].([]any)[1].(map[string]any)
-	weekdaysTP := weekdaysModel["time_pricing"].(map[string]any)
+	weekdaysModel := requireObject(t, models[1])
+	weekdaysTP := requireObject(t, weekdaysModel["time_pricing"])
 	require.Equal(t, true, weekdaysTP["weekdays_only"])
 }
 
