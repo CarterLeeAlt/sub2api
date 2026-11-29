@@ -16,8 +16,8 @@ describe('subscription expiry calendar labels', () => {
     [new Date(2026, 8, 25, 12), 'daysRemaining'],
   ])('labels %s as %s', async (expires, label) => {
     store.activeSubscriptions = [{ id: 1, group_id: 1, expires_at: expires.toISOString(), group: { name: 'Plan' } }]
-    const w = mount(SubscriptionProgressMini, { global: { stubs: { Icon: true, RouterLink: true } } })
+    const w = mount(SubscriptionProgressMini, { attachTo: document.body, global: { stubs: { Icon: true, RouterLink: true } } })
     await w.get('button').trigger('click')
-    expect(w.text()).toContain('subscriptionProgress.' + label)
+    expect(document.querySelector('[role="tooltip"]')?.textContent).toContain('subscriptionProgress.' + label)
   })
 })

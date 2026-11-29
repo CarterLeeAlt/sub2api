@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import HelpTooltip from '@/components/common/HelpTooltip.vue'
@@ -12,8 +12,10 @@ function getTooltipElement(): HTMLDivElement {
 }
 
 describe('HelpTooltip', () => {
+  beforeEach(() => vi.useFakeTimers())
   afterEach(() => {
     document.body.innerHTML = ''
+    vi.useRealTimers()
   })
 
   it('keeps the existing hover interaction by default', async () => {
@@ -34,6 +36,7 @@ describe('HelpTooltip', () => {
     expect(tooltip.style.display).not.toBe('none')
 
     await trigger.trigger('mouseleave')
+    await vi.runAllTimersAsync()
     await nextTick()
     expect(tooltip.style.display).toBe('none')
 
@@ -64,6 +67,7 @@ describe('HelpTooltip', () => {
     expect(tooltip.style.display).not.toBe('none')
 
     tooltip.dispatchEvent(new MouseEvent('mouseleave', { relatedTarget: null }))
+    await vi.runAllTimersAsync()
     await nextTick()
     expect(tooltip.style.display).toBe('none')
 
@@ -95,6 +99,7 @@ describe('HelpTooltip', () => {
     }
     closeButton.click()
     await nextTick()
+    await vi.runAllTimersAsync()
     expect(tooltip.style.display).toBe('none')
 
     await trigger.trigger('click')
@@ -103,6 +108,7 @@ describe('HelpTooltip', () => {
 
     document.body.dispatchEvent(new MouseEvent('click', { bubbles: true }))
     await nextTick()
+    await vi.runAllTimersAsync()
     expect(tooltip.style.display).toBe('none')
 
     wrapper.unmount()

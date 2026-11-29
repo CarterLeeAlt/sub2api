@@ -21,18 +21,14 @@
           d="M9.879 7.519c1.171-1.025 3.071-1.025 4.242 0 1.172 1.025 1.172 2.687 0 3.712-.203.179-.43.326-.67.442-.745.361-1.45.999-1.45 1.827v.75M21 12a9 9 0 11-18 0 9 9 0 0118 0zm-9 5.25h.008v.008H12v-.008z"
         />
       </svg>
-      <!-- Tooltip - 向下显示 -->
-      <div
-        class="invisible absolute right-0 top-full z-[100] mt-1.5 w-64 max-w-[calc(100vw-3rem)] rounded-lg bg-gray-800 px-3 py-2 text-xs text-white opacity-0 shadow-xl transition-all duration-200 group-hover/error:visible group-hover/error:opacity-100 dark:bg-gray-900"
+      <FloatingTooltip
+        placement="bottom" arrow
+        class="w-64 rounded-lg bg-gray-800 px-3 py-2 text-xs text-white shadow-xl dark:bg-gray-900"
       >
         <div class="whitespace-pre-wrap break-words leading-relaxed text-gray-300">
           {{ account.error_message }}
         </div>
-        <!-- 上方小三角 -->
-        <div
-            class="absolute bottom-full right-1 border-[6px] border-transparent border-b-gray-800 dark:border-b-gray-900"
-        ></div>
-      </div>
+      </FloatingTooltip>
     </div>
 
     <!-- Rate Limit Indicator (429) -->
@@ -44,14 +40,11 @@
         429
       </span>
       <!-- Tooltip -->
-      <div
-        class="pointer-events-none absolute bottom-full left-1/2 z-50 mb-2 w-56 -translate-x-1/2 whitespace-normal rounded bg-gray-900 px-3 py-2 text-center text-xs leading-relaxed text-white opacity-0 transition-opacity group-hover:opacity-100 dark:bg-gray-700"
+      <FloatingTooltip
+        arrow class="w-56 rounded bg-gray-900 px-3 py-2 text-center text-xs leading-relaxed text-white dark:bg-gray-700"
       >
         {{ t('admin.accounts.status.rateLimitedUntil', { time: formatDateTime(account.rate_limit_reset_at) }) }}
-        <div
-          class="absolute left-1/2 top-full -translate-x-1/2 border-4 border-transparent border-t-gray-900 dark:border-t-gray-700"
-        ></div>
-      </div>
+      </FloatingTooltip>
     </div>
 
     <!-- Overload Indicator (529) -->
@@ -63,14 +56,11 @@
         529
       </span>
       <!-- Tooltip -->
-      <div
-        class="pointer-events-none absolute bottom-full left-1/2 z-50 mb-2 w-56 -translate-x-1/2 whitespace-normal rounded bg-gray-900 px-3 py-2 text-center text-xs leading-relaxed text-white opacity-0 transition-opacity group-hover:opacity-100 dark:bg-gray-700"
+      <FloatingTooltip
+        arrow class="w-56 rounded bg-gray-900 px-3 py-2 text-center text-xs leading-relaxed text-white dark:bg-gray-700"
       >
         {{ t('admin.accounts.status.overloadedUntil', { time: formatTime(account.overload_until) }) }}
-        <div
-          class="absolute left-1/2 top-full -translate-x-1/2 border-4 border-transparent border-t-gray-900 dark:border-t-gray-700"
-        ></div>
-      </div>
+      </FloatingTooltip>
     </div>
 
     <!-- Model Status Indicators (普通限流 / 超量请求中) -->
@@ -104,8 +94,8 @@
           <span class="text-[10px] opacity-70">{{ formatCountdown(item.reset_at) }}</span>
         </span>
         <!-- Tooltip -->
-        <div
-          class="pointer-events-none absolute bottom-full left-1/2 z-50 mb-2 w-max max-w-[320px] -translate-x-1/2 whitespace-nowrap rounded bg-gray-900 px-3 py-2 text-center text-xs leading-relaxed text-white opacity-0 transition-opacity group-hover:opacity-100 dark:bg-gray-700"
+        <FloatingTooltip
+          arrow class="w-80 rounded bg-gray-900 px-3 py-2 text-center text-xs leading-relaxed text-white dark:bg-gray-700"
         >
           {{
             item.kind === 'credits_exhausted'
@@ -114,10 +104,7 @@
                 ? t('admin.accounts.status.modelCreditOveragesUntil', { model: formatScopeName(item.model), time: formatDateTimeToMinute(item.reset_at) })
                 : t('admin.accounts.status.modelRateLimitedUntil', { model: formatScopeName(item.model), time: formatDateTimeToMinute(item.reset_at) })
           }}
-          <div
-            class="absolute left-1/2 top-full -translate-x-1/2 border-4 border-transparent border-t-gray-900 dark:border-t-gray-700"
-          ></div>
-        </div>
+        </FloatingTooltip>
       </div>
     </div>
 
@@ -156,6 +143,7 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Icon from '@/components/icons/Icon.vue'
+import FloatingTooltip from '@/components/common/FloatingTooltip.vue'
 import type { Account } from '@/types'
 import { accountModelCatalog, supportsAutomaticModelCatalog } from './modelCatalog'
 import { openAIHealth } from './openaiHealth'

@@ -15,9 +15,10 @@
       <span class="font-medium text-gray-900 dark:text-white">${{ total.toFixed(4) }}</span>
     </div>
 
-    <div
+    <FloatingTooltip
       v-if="hasBreakdown"
-      class="pointer-events-none absolute left-full top-0 z-50 ml-2 min-w-[220px] whitespace-nowrap rounded-md bg-gray-900 px-3 py-2 text-xs text-white opacity-0 shadow-xl transition-opacity duration-100 group-hover/usage:opacity-100 dark:bg-dark-600"
+      placement="right"
+      class="w-max rounded-md bg-gray-900 px-3 py-2 text-xs text-white shadow-xl dark:bg-dark-600"
     >
       <div class="mb-1.5 flex items-center justify-between gap-3 border-b border-white/10 pb-1 text-[11px] opacity-80">
         <span>{{ t('admin.users.platformBreakdown') }}</span>
@@ -38,12 +39,13 @@
           ${{ item.total_actual_cost.toFixed(4) }}
         </span>
       </div>
-    </div>
+    </FloatingTooltip>
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed } from 'vue'
+import FloatingTooltip from '@/components/common/FloatingTooltip.vue'
 import { useI18n } from 'vue-i18n'
 import Icon from '@/components/icons/Icon.vue'
 import type { PlatformUsage } from '@/api/admin/dashboard'

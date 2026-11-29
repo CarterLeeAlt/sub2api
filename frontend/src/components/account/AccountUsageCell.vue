@@ -251,11 +251,12 @@
               clip-rule="evenodd"
             />
           </svg>
-          <span
-            class="pointer-events-none absolute left-0 top-full z-50 mt-1 w-80 whitespace-normal break-words rounded bg-gray-900 px-3 py-2 text-xs leading-relaxed text-white opacity-0 shadow-lg transition-opacity group-hover:opacity-100 dark:bg-gray-700"
+          <FloatingTooltip
+            placement="bottom"
+            class="w-80 rounded bg-gray-900 px-3 py-2 text-xs leading-relaxed text-white shadow-lg dark:bg-gray-700"
           >
             {{ t('admin.accounts.ineligibleWarning') }}
-          </span>
+          </FloatingTooltip>
         </span>
       </div>
 
@@ -771,6 +772,7 @@
 </template>
 
 <script setup lang="ts">
+import FloatingTooltip from '@/components/common/FloatingTooltip.vue'
 import { ref, computed, onMounted, onBeforeUnmount, onUnmounted, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { adminAPI } from '@/api/admin'

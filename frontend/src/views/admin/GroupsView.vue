@@ -534,20 +534,9 @@
                 :stroke-width="2"
                 class="cursor-help text-gray-400 transition-colors hover:text-primary-500 dark:text-gray-500 dark:hover:text-primary-400"
               />
-              <div
-                class="pointer-events-none absolute bottom-full left-0 z-50 mb-2 w-72 opacity-0 transition-all duration-200 group-hover:pointer-events-auto group-hover:opacity-100"
-              >
-                <div
-                  class="rounded-lg bg-gray-900 p-3 text-white shadow-lg dark:bg-gray-800"
-                >
-                  <p class="text-xs leading-relaxed text-gray-300">
-                    {{ t("admin.groups.copyAccounts.tooltip") }}
-                  </p>
-                  <div
-                    class="absolute -bottom-1.5 left-3 h-3 w-3 rotate-45 bg-gray-900 dark:bg-gray-800"
-                  ></div>
-                </div>
-              </div>
+              <FloatingTooltip arrow class="w-72 rounded-lg bg-gray-900 p-3 text-xs leading-relaxed text-gray-300 shadow-lg dark:bg-gray-800">
+                {{ t("admin.groups.copyAccounts.tooltip") }}
+              </FloatingTooltip>
             </div>
           </div>
           <!-- 已选分组标签 -->
@@ -664,9 +653,7 @@
                 class="cursor-help text-gray-400 transition-colors hover:text-primary-500 dark:text-gray-500 dark:hover:text-primary-400"
               />
               <!-- Tooltip Popover -->
-              <div
-                class="pointer-events-none absolute bottom-full left-0 z-50 mb-2 w-72 opacity-0 transition-all duration-200 group-hover:pointer-events-auto group-hover:opacity-100"
-              >
+              <FloatingTooltip arrow class="w-72 rounded-lg bg-gray-900 text-white shadow-lg dark:bg-gray-800">
                 <div
                   class="rounded-lg bg-gray-900 p-3 text-white shadow-lg dark:bg-gray-800"
                 >
@@ -686,12 +673,8 @@
                       {{ t("admin.groups.exclusiveTooltip.exampleContent") }}
                     </p>
                   </div>
-                  <!-- Arrow -->
-                  <div
-                    class="absolute -bottom-1.5 left-3 h-3 w-3 rotate-45 bg-gray-900 dark:bg-gray-800"
-                  ></div>
                 </div>
-              </div>
+              </FloatingTooltip>
             </div>
           </div>
           <div class="flex items-center gap-3">
@@ -1297,20 +1280,9 @@
                 :stroke-width="2"
                 class="cursor-help text-gray-400 transition-colors hover:text-primary-500 dark:text-gray-500 dark:hover:text-primary-400"
               />
-              <div
-                class="pointer-events-none absolute bottom-full left-0 z-50 mb-2 w-72 opacity-0 transition-all duration-200 group-hover:pointer-events-auto group-hover:opacity-100"
-              >
-                <div
-                  class="rounded-lg bg-gray-900 p-3 text-white shadow-lg dark:bg-gray-800"
-                >
-                  <p class="text-xs leading-relaxed text-gray-300">
-                    {{ t("admin.groups.supportedScopes.tooltip") }}
-                  </p>
-                  <div
-                    class="absolute -bottom-1.5 left-3 h-3 w-3 rotate-45 bg-gray-900 dark:bg-gray-800"
-                  ></div>
-                </div>
-              </div>
+              <FloatingTooltip arrow class="w-72 rounded-lg bg-gray-900 p-3 text-xs leading-relaxed text-gray-300 shadow-lg dark:bg-gray-800">
+                {{ t("admin.groups.supportedScopes.tooltip") }}
+              </FloatingTooltip>
             </div>
           </div>
           <div class="space-y-2">
@@ -1370,20 +1342,9 @@
                 :stroke-width="2"
                 class="cursor-help text-gray-400 transition-colors hover:text-primary-500 dark:text-gray-500 dark:hover:text-primary-400"
               />
-              <div
-                class="pointer-events-none absolute bottom-full left-0 z-50 mb-2 w-72 opacity-0 transition-all duration-200 group-hover:pointer-events-auto group-hover:opacity-100"
-              >
-                <div
-                  class="rounded-lg bg-gray-900 p-3 text-white shadow-lg dark:bg-gray-800"
-                >
-                  <p class="text-xs leading-relaxed text-gray-300">
-                    {{ t("admin.groups.mcpXml.tooltip") }}
-                  </p>
-                  <div
-                    class="absolute -bottom-1.5 left-3 h-3 w-3 rotate-45 bg-gray-900 dark:bg-gray-800"
-                  ></div>
-                </div>
-              </div>
+              <FloatingTooltip arrow class="w-72 rounded-lg bg-gray-900 p-3 text-xs leading-relaxed text-gray-300 shadow-lg dark:bg-gray-800">
+                {{ t("admin.groups.mcpXml.tooltip") }}
+              </FloatingTooltip>
             </div>
           </div>
           <div class="flex items-center gap-3">
@@ -1412,20 +1373,9 @@
                 :stroke-width="2"
                 class="cursor-help text-gray-400 transition-colors hover:text-primary-500 dark:text-gray-500 dark:hover:text-primary-400"
               />
-              <div
-                class="pointer-events-none absolute bottom-full left-0 z-50 mb-2 w-72 opacity-0 transition-all duration-200 group-hover:pointer-events-auto group-hover:opacity-100"
-              >
-                <div
-                  class="rounded-lg bg-gray-900 p-3 text-white shadow-lg dark:bg-gray-800"
-                >
-                  <p class="text-xs leading-relaxed text-gray-300">
-                    {{ t("admin.groups.claudeCode.tooltip") }}
-                  </p>
-                  <div
-                    class="absolute -bottom-1.5 left-3 h-3 w-3 rotate-45 bg-gray-900 dark:bg-gray-800"
-                  ></div>
-                </div>
-              </div>
+              <FloatingTooltip arrow class="w-72 rounded-lg bg-gray-900 p-3 text-xs leading-relaxed text-gray-300 shadow-lg dark:bg-gray-800">
+                {{ t("admin.groups.claudeCode.tooltip") }}
+              </FloatingTooltip>
             </div>
           </div>
           <div class="flex items-center gap-3">
@@ -1937,20 +1887,9 @@
                 :stroke-width="2"
                 class="cursor-help text-gray-400 transition-colors hover:text-primary-500 dark:text-gray-500 dark:hover:text-primary-400"
               />
-              <div
-                class="pointer-events-none absolute bottom-full left-0 z-50 mb-2 w-80 opacity-0 transition-all duration-200 group-hover:pointer-events-auto group-hover:opacity-100"
-              >
-                <div
-                  class="rounded-lg bg-gray-900 p-3 text-white shadow-lg dark:bg-gray-800"
-                >
-                  <p class="text-xs leading-relaxed text-gray-300">
-                    {{ t("admin.groups.modelRouting.tooltip") }}
-                  </p>
-                  <div
-                    class="absolute -bottom-1.5 left-3 h-3 w-3 rotate-45 bg-gray-900 dark:bg-gray-800"
-                  ></div>
-                </div>
-              </div>
+              <FloatingTooltip arrow class="w-80 rounded-lg bg-gray-900 p-3 text-xs leading-relaxed text-gray-300 shadow-lg dark:bg-gray-800">
+                {{ t("admin.groups.modelRouting.tooltip") }}
+              </FloatingTooltip>
             </div>
           </div>
           <!-- 启用开关 -->
@@ -2199,20 +2138,9 @@
                 :stroke-width="2"
                 class="cursor-help text-gray-400 transition-colors hover:text-primary-500 dark:text-gray-500 dark:hover:text-primary-400"
               />
-              <div
-                class="pointer-events-none absolute bottom-full left-0 z-50 mb-2 w-72 opacity-0 transition-all duration-200 group-hover:pointer-events-auto group-hover:opacity-100"
-              >
-                <div
-                  class="rounded-lg bg-gray-900 p-3 text-white shadow-lg dark:bg-gray-800"
-                >
-                  <p class="text-xs leading-relaxed text-gray-300">
-                    {{ t("admin.groups.copyAccounts.tooltipEdit") }}
-                  </p>
-                  <div
-                    class="absolute -bottom-1.5 left-3 h-3 w-3 rotate-45 bg-gray-900 dark:bg-gray-800"
-                  ></div>
-                </div>
-              </div>
+              <FloatingTooltip arrow class="w-72 rounded-lg bg-gray-900 p-3 text-xs leading-relaxed text-gray-300 shadow-lg dark:bg-gray-800">
+                {{ t("admin.groups.copyAccounts.tooltipEdit") }}
+              </FloatingTooltip>
             </div>
           </div>
           <!-- 已选分组标签 -->
@@ -2326,9 +2254,7 @@
                 class="cursor-help text-gray-400 transition-colors hover:text-primary-500 dark:text-gray-500 dark:hover:text-primary-400"
               />
               <!-- Tooltip Popover -->
-              <div
-                class="pointer-events-none absolute bottom-full left-0 z-50 mb-2 w-72 opacity-0 transition-all duration-200 group-hover:pointer-events-auto group-hover:opacity-100"
-              >
+              <FloatingTooltip arrow class="w-72 rounded-lg bg-gray-900 text-white shadow-lg dark:bg-gray-800">
                 <div
                   class="rounded-lg bg-gray-900 p-3 text-white shadow-lg dark:bg-gray-800"
                 >
@@ -2348,12 +2274,8 @@
                       {{ t("admin.groups.exclusiveTooltip.exampleContent") }}
                     </p>
                   </div>
-                  <!-- Arrow -->
-                  <div
-                    class="absolute -bottom-1.5 left-3 h-3 w-3 rotate-45 bg-gray-900 dark:bg-gray-800"
-                  ></div>
                 </div>
-              </div>
+              </FloatingTooltip>
             </div>
           </div>
           <div class="flex items-center gap-3">
@@ -2964,20 +2886,9 @@
                 :stroke-width="2"
                 class="cursor-help text-gray-400 transition-colors hover:text-primary-500 dark:text-gray-500 dark:hover:text-primary-400"
               />
-              <div
-                class="pointer-events-none absolute bottom-full left-0 z-50 mb-2 w-72 opacity-0 transition-all duration-200 group-hover:pointer-events-auto group-hover:opacity-100"
-              >
-                <div
-                  class="rounded-lg bg-gray-900 p-3 text-white shadow-lg dark:bg-gray-800"
-                >
-                  <p class="text-xs leading-relaxed text-gray-300">
-                    {{ t("admin.groups.supportedScopes.tooltip") }}
-                  </p>
-                  <div
-                    class="absolute -bottom-1.5 left-3 h-3 w-3 rotate-45 bg-gray-900 dark:bg-gray-800"
-                  ></div>
-                </div>
-              </div>
+              <FloatingTooltip arrow class="w-72 rounded-lg bg-gray-900 p-3 text-xs leading-relaxed text-gray-300 shadow-lg dark:bg-gray-800">
+                {{ t("admin.groups.supportedScopes.tooltip") }}
+              </FloatingTooltip>
             </div>
           </div>
           <div class="space-y-2">
@@ -3037,20 +2948,9 @@
                 :stroke-width="2"
                 class="cursor-help text-gray-400 transition-colors hover:text-primary-500 dark:text-gray-500 dark:hover:text-primary-400"
               />
-              <div
-                class="pointer-events-none absolute bottom-full left-0 z-50 mb-2 w-72 opacity-0 transition-all duration-200 group-hover:pointer-events-auto group-hover:opacity-100"
-              >
-                <div
-                  class="rounded-lg bg-gray-900 p-3 text-white shadow-lg dark:bg-gray-800"
-                >
-                  <p class="text-xs leading-relaxed text-gray-300">
-                    {{ t("admin.groups.mcpXml.tooltip") }}
-                  </p>
-                  <div
-                    class="absolute -bottom-1.5 left-3 h-3 w-3 rotate-45 bg-gray-900 dark:bg-gray-800"
-                  ></div>
-                </div>
-              </div>
+              <FloatingTooltip arrow class="w-72 rounded-lg bg-gray-900 p-3 text-xs leading-relaxed text-gray-300 shadow-lg dark:bg-gray-800">
+                {{ t("admin.groups.mcpXml.tooltip") }}
+              </FloatingTooltip>
             </div>
           </div>
           <div class="flex items-center gap-3">
@@ -3079,20 +2979,9 @@
                 :stroke-width="2"
                 class="cursor-help text-gray-400 transition-colors hover:text-primary-500 dark:text-gray-500 dark:hover:text-primary-400"
               />
-              <div
-                class="pointer-events-none absolute bottom-full left-0 z-50 mb-2 w-72 opacity-0 transition-all duration-200 group-hover:pointer-events-auto group-hover:opacity-100"
-              >
-                <div
-                  class="rounded-lg bg-gray-900 p-3 text-white shadow-lg dark:bg-gray-800"
-                >
-                  <p class="text-xs leading-relaxed text-gray-300">
-                    {{ t("admin.groups.claudeCode.tooltip") }}
-                  </p>
-                  <div
-                    class="absolute -bottom-1.5 left-3 h-3 w-3 rotate-45 bg-gray-900 dark:bg-gray-800"
-                  ></div>
-                </div>
-              </div>
+              <FloatingTooltip arrow class="w-72 rounded-lg bg-gray-900 p-3 text-xs leading-relaxed text-gray-300 shadow-lg dark:bg-gray-800">
+                {{ t("admin.groups.claudeCode.tooltip") }}
+              </FloatingTooltip>
             </div>
           </div>
           <div class="flex items-center gap-3">
@@ -3613,20 +3502,9 @@
                 :stroke-width="2"
                 class="cursor-help text-gray-400 transition-colors hover:text-primary-500 dark:text-gray-500 dark:hover:text-primary-400"
               />
-              <div
-                class="pointer-events-none absolute bottom-full left-0 z-50 mb-2 w-80 opacity-0 transition-all duration-200 group-hover:pointer-events-auto group-hover:opacity-100"
-              >
-                <div
-                  class="rounded-lg bg-gray-900 p-3 text-white shadow-lg dark:bg-gray-800"
-                >
-                  <p class="text-xs leading-relaxed text-gray-300">
-                    {{ t("admin.groups.modelRouting.tooltip") }}
-                  </p>
-                  <div
-                    class="absolute -bottom-1.5 left-3 h-3 w-3 rotate-45 bg-gray-900 dark:bg-gray-800"
-                  ></div>
-                </div>
-              </div>
+              <FloatingTooltip arrow class="w-80 rounded-lg bg-gray-900 p-3 text-xs leading-relaxed text-gray-300 shadow-lg dark:bg-gray-800">
+                {{ t("admin.groups.modelRouting.tooltip") }}
+              </FloatingTooltip>
             </div>
           </div>
           <!-- 启用开关 -->
@@ -4319,6 +4197,7 @@
 </template>
 
 <script setup lang="ts">
+import FloatingTooltip from '@/components/common/FloatingTooltip.vue';
 import { usePageVisible } from "@/composables/usePageVisible";
 import { ref, reactive, computed, onMounted, onUnmounted, watch } from "vue";
 import { useI18n } from "vue-i18n";

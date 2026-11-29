@@ -96,9 +96,7 @@
                 :aria-label="slot.bucket ? bucketTooltip(slot.bucket) : t('channelMonitorV2.matrix.noTrafficAt', { time: formatBucketRange(slot.start) })"
                 @mouseenter="showTooltip($event, slot)"
                 @mousemove="moveTooltip($event)"
-                @mouseleave="hideTooltip"
                 @focus="showTooltip($event, slot)"
-                @blur="hideTooltip"
               >
                 <span class="pulse-tooltip" role="tooltip">
                   <template v-if="slot.bucket">
@@ -144,12 +142,11 @@
       </div>
     </div>
 
-    <Teleport to="body">
-      <div
-        v-if="floatingTooltip.visible"
+      <FloatingTooltip
+        v-model:open="floatingTooltip.visible"
+        :anchor="tooltipAnchor"
+        :offset="tooltipOffset"
         class="matrix-floating-tooltip"
-        :style="{ left: `${floatingTooltip.x}px`, top: `${floatingTooltip.y}px` }"
-        role="tooltip"
       >
         <span
           v-for="(line, index) in floatingTooltip.lines"
@@ -159,8 +156,7 @@
         >
           {{ line }}
         </span>
-      </div>
-    </Teleport>
+      </FloatingTooltip>
   </section>
 </template>
 
@@ -177,6 +173,7 @@ import type {
 } from '@/api/channelMonitorV2'
 import EmptyState from '@/components/common/EmptyState.vue'
 import Icon from '@/components/icons/Icon.vue'
+import FloatingTooltip from '@/components/common/FloatingTooltip.vue'
 import {
   formatLatencyPrivacy,
   formatMonitorMs,
@@ -215,10 +212,10 @@ type AlignedSlot = { start: string; bucket?: MonitorMatrixBucket }
 
 const floatingTooltip = reactive({
   visible: false,
-  x: 0,
-  y: 0,
   lines: [] as string[],
 })
+const tooltipAnchor = ref<HTMLElement | null>(null)
+const tooltipOffset = ref<{ x: number; y: number }>()
 
 const scrollRef = ref<HTMLElement | null>(null)
 const zoom = ref<ZoomState>(resetZoom())
@@ -413,21 +410,11 @@ function moveTooltip(event: MouseEvent) {
   positionTooltip(event)
 }
 
-function hideTooltip() {
-  floatingTooltip.visible = false
-}
-
 function positionTooltip(event: MouseEvent | FocusEvent) {
-  if ('clientX' in event) {
-    floatingTooltip.x = Math.min(window.innerWidth - 12, Math.max(12, event.clientX))
-    floatingTooltip.y = Math.min(window.innerHeight - 12, Math.max(12, event.clientY)) - 12
-    return
-  }
-  const target = event.target as HTMLElement | null
-  const rect = target?.getBoundingClientRect()
-  if (!rect) return
-  floatingTooltip.x = rect.left + rect.width / 2
-  floatingTooltip.y = rect.top - 10
+  const target = event.currentTarget as HTMLElement
+  tooltipAnchor.value = target
+  const rect = target.getBoundingClientRect()
+  tooltipOffset.value = 'clientX' in event ? { x: event.clientX - rect.left, y: event.clientY - rect.top } : undefined
 }
 
 function latencyPrivacy(metric: LatencyMetric) {
@@ -557,76 +544,20 @@ function formatBucketRange(value: string) {
   z-index: 5;
 }
 
-/* CSS-only hover tooltip — no click modal, no absolute request counts.
-   Native title is also provided so dense/scrolling layouts can always show the
-   full content even when a browser clips transformed children. */
-.pulse-tooltip {
-  pointer-events: none;
-  position: absolute;
-  bottom: calc(100% + 8px);
-  left: 50%;
-  z-index: 40;
-  min-width: 11.5rem;
-  max-width: 16rem;
-  transform: translateX(-50%) translateY(4px);
-  border-radius: 0.75rem;
-  border: 1px solid rgb(229 231 235);
-  background: rgb(255 255 255);
-  padding: 0.5rem 0.625rem;
-  box-shadow: 0 10px 25px -5px rgb(0 0 0 / 0.15);
-  opacity: 0;
-  visibility: hidden;
-  transition: opacity 0.12s ease, transform 0.12s ease, visibility 0.12s;
-  white-space: nowrap;
-}
-:global(.dark) .pulse-tooltip {
-  border-color: rgb(55 65 81);
-  background: rgb(17 24 39);
-  color: rgb(229 231 235);
-}
-.pulse-tooltip-line {
-  display: block;
-  font-size: 11px;
-  line-height: 1.45;
-  color: rgb(75 85 99);
-}
-:global(.dark) .pulse-tooltip-line {
-  color: rgb(209 213 219);
-}
-.pulse-tooltip-title {
-  margin-bottom: 0.2rem;
-  font-weight: 600;
-  color: rgb(17 24 39);
-}
-:global(.dark) .pulse-tooltip-title {
-  color: rgb(243 244 246);
-}
-.pulse-cell:hover .pulse-tooltip,
-.pulse-cell:focus-visible .pulse-tooltip {
-  opacity: 1;
-  visibility: visible;
-  transform: translateX(-50%) translateY(0);
-}
-/* Keep semantic/test text in-cell, but render the visible tooltip through body
-   Teleport so it cannot be clipped by the matrix viewport. */
+/* The cell retains its text alternative; FloatingTooltip renders the visible panel. */
 .pulse-tooltip {
   display: none;
 }
-.matrix-floating-tooltip {
-  pointer-events: none;
-  position: fixed;
-  z-index: 9999;
-  min-width: 11.5rem;
-  max-width: min(18rem, calc(100vw - 1.5rem));
-  transform: translate(-50%, -100%);
+:global(.matrix-floating-tooltip) {
+  width: max-content;
+  max-width: 18rem;
   border-radius: 0.75rem;
   border: 1px solid rgb(229 231 235);
   background: rgb(255 255 255);
   padding: 0.5rem 0.625rem;
   box-shadow: 0 18px 40px -12px rgb(0 0 0 / 0.28);
-  white-space: nowrap;
 }
-:global(.dark) .matrix-floating-tooltip {
+:global(.dark .matrix-floating-tooltip) {
   border-color: rgb(55 65 81);
   background: rgb(17 24 39);
   color: rgb(229 231 235);

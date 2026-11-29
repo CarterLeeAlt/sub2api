@@ -1,5 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { flushPromises, mount } from '@vue/test-utils'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 
 const copyToClipboard = vi.fn().mockResolvedValue(true)
 
@@ -25,14 +25,16 @@ vi.mock('@/composables/useClipboard', () => ({
 }))
 
 import EndpointPopover from '../EndpointPopover.vue'
+enableAutoUnmount(afterEach)
 
 describe('EndpointPopover', () => {
   beforeEach(() => {
     vi.clearAllMocks()
   })
 
-  it('将说明提示渲染到 URL 上方而不是旧的 title 图标上', () => {
+  it('悬停端点后通过页面顶层浮层显示说明', async () => {
     const wrapper = mount(EndpointPopover, {
+      attachTo: document.body,
       props: {
         apiBaseUrl: 'https://default.example.com/v1',
         customEndpoints: [
@@ -45,14 +47,18 @@ describe('EndpointPopover', () => {
       },
     })
 
-    expect(wrapper.text()).toContain('自定义说明')
-    expect(wrapper.text()).toContain('点击可复制此端点')
+    wrapper.findAll('[role="button"]')[1].element.parentElement!.dispatchEvent(new MouseEvent('mouseenter'))
+    await flushPromises()
+    const tooltip = Array.from(document.querySelectorAll('[role="tooltip"]')).find(el => el.textContent?.includes('自定义说明')) as HTMLElement
+    expect(tooltip.style.display).not.toBe('none')
+    expect(tooltip.textContent).toContain('点击可复制此端点')
     expect(wrapper.find('[role="button"]').attributes('title')).toBeUndefined()
     expect(wrapper.find('[title="自定义说明"]').exists()).toBe(false)
   })
 
   it('点击 URL 后会复制并切换为已复制提示', async () => {
     const wrapper = mount(EndpointPopover, {
+      attachTo: document.body,
       props: {
         apiBaseUrl: 'https://default.example.com/v1',
         customEndpoints: [],
@@ -63,7 +69,7 @@ describe('EndpointPopover', () => {
     await flushPromises()
 
     expect(copyToClipboard).toHaveBeenCalledWith('https://default.example.com/v1', '已复制')
-    expect(wrapper.text()).toContain('已复制到剪贴板')
+    expect(document.querySelector('[role="tooltip"]')?.textContent).toContain('已复制到剪贴板')
     expect(wrapper.find('button[aria-label="已复制到剪贴板"]').exists()).toBe(true)
   })
 })
