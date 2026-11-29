@@ -356,11 +356,11 @@ func bufferedParityStreamedText(sse, path, kind string) string {
 			continue
 		}
 		if path == "/v1/chat/completions" {
-			text.WriteString(gjson.Get(data, "choices.0.delta."+map[string]string{"text": "content", "thinking": "reasoning_content", "refusal": "refusal"}[kind]).String())
+			_, _ = text.WriteString(gjson.Get(data, "choices.0.delta."+map[string]string{"text": "content", "thinking": "reasoning_content", "refusal": "refusal"}[kind]).String())
 			continue
 		}
 		if delta := gjson.Get(data, "delta"); delta.Get("type").String() == kind+"_delta" {
-			text.WriteString(delta.Get(kind).String())
+			_, _ = text.WriteString(delta.Get(kind).String())
 		}
 	}
 	return text.String()

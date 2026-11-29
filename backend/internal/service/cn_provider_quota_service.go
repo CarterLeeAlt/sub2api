@@ -64,7 +64,6 @@ type CNProviderQuotaProbeResult struct {
 	FetchedAt       int64         `json:"fetched_at"`
 	Persisted       bool          `json:"persisted"`
 	Error           string        `json:"error,omitempty"`
-
 }
 
 // CNProviderQuotaService 探测智谱 Coding Plan 的滚动窗口用量。

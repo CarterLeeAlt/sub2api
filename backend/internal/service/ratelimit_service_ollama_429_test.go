@@ -587,7 +587,7 @@ func (r *ollama429LinkRepo) UpdateOllamaCloudUsageSnapshot(ctx context.Context, 
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if a, ok := r.upstreamBillingProbeAccountRepo.accounts[expected.ID]; ok {
+	if a, ok := r.accounts[expected.ID]; ok {
 		r.bump(a)
 	}
 	return nil
@@ -596,7 +596,7 @@ func (r *ollama429LinkRepo) UpdateOllamaCloudUsageSnapshot(ctx context.Context, 
 func (r *ollama429LinkRepo) SetRateLimitedIfLater(_ context.Context, id int64, resetAt time.Time) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	a := r.upstreamBillingProbeAccountRepo.accounts[id]
+	a := r.accounts[id]
 	if a == nil {
 		return nil
 	}
@@ -619,7 +619,7 @@ func (r *ollama429LinkRepo) SetRateLimitedIfUnchanged(
 ) (bool, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	a := r.upstreamBillingProbeAccountRepo.accounts[id]
+	a := r.accounts[id]
 	if a == nil {
 		return false, nil
 	}
@@ -638,7 +638,7 @@ func (r *ollama429LinkRepo) SetRateLimitedIfUnchanged(
 func (r *ollama429LinkRepo) currentReset(id int64) *time.Time {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	a := r.upstreamBillingProbeAccountRepo.accounts[id]
+	a := r.accounts[id]
 	if a == nil || a.RateLimitResetAt == nil {
 		return nil
 	}

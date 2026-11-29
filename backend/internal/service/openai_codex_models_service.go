@@ -1950,7 +1950,7 @@ func (s *OpenAIGatewayService) refreshCachedOpenAIModels(refreshCtx context.Cont
 			ifNoneMatch = cached.upstreamETag
 		}
 		manifest, err := fetch(ctx, ifNoneMatch)
-		err = recordOpenAIModelFetch(ctx, request, err)
+		recordOpenAIModelFetch(ctx, request, err)
 		if err != nil {
 			return nil, err
 		}

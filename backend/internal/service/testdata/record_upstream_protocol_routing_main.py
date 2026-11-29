@@ -37,6 +37,24 @@ def main():
         recording_driver = root / "backend/internal/service/upstream_protocol_routing_matrix_test.go"
         recording_driver.write_text(source + r'''
 
+func captureRoutingMatrixGolden() routingMatrixGolden {
+    cases := routingMatrixCases()
+    golden := routingMatrixGolden{SourceRevision: routingMatrixMainRevision, CaseCount: len(cases), CaseKeysSHA256: routingMatrixCaseDigest(cases)}
+    indexByObservation := make(map[string]int)
+    for _, tc := range cases {
+        obs := observeRouting(tc)
+        key := obs.String()
+        index, ok := indexByObservation[key]
+        if !ok {
+            index = len(golden.Observations)
+            golden.Observations = append(golden.Observations, obs)
+            indexByObservation[key] = index
+        }
+        golden.Results = append(golden.Results, index)
+    }
+    return golden
+}
+
 func TestRecordUpstreamProtocolRoutingMainGolden(t *testing.T) {
     gin.SetMode(gin.TestMode)
     data, err := json.MarshalIndent(captureRoutingMatrixGolden(), "", "  ")

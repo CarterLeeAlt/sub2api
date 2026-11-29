@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	testassert "github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
+
 	"github.com/Wei-Shaw/sub2api/internal/pkg/antigravity"
 	"github.com/stretchr/testify/require"
 )
@@ -65,9 +67,9 @@ func TestUsageInfo_QuotaGroupsJSON(t *testing.T) {
 	require.NoError(t, json.Unmarshal(raw, &decoded))
 	groups, ok := decoded["antigravity_quota_groups"].([]any)
 	require.True(t, ok, "antigravity_quota_groups must be in the JSON: %s", raw)
-	first := groups[0].(map[string]any)
+	first := testassert.RequireType[map[string]any](t, groups[0])
 	require.Equal(t, "gemini", first["key"])
-	window := first["windows"].([]any)[0].(map[string]any)
+	window := testassert.RequireType[map[string]any](t, testassert.RequireType[[]any](t, first["windows"])[0])
 	require.Equal(t, "5h", window["window"])
 	require.Contains(t, window, "resets_at")
 	require.Contains(t, window, "utilization")

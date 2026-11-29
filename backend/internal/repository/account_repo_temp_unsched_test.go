@@ -542,8 +542,8 @@ type captureQuerySQL struct {
 	args     *[]any
 }
 
-func (c captureQuerySQL) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
-	return c.db.ExecContext(ctx, query, args...)
+func (c captureQuerySQL) ExecContext(context.Context, string, ...any) (sql.Result, error) {
+	return nil, errors.New("unexpected ExecContext in query-only SQL capture")
 }
 
 func (c captureQuerySQL) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {

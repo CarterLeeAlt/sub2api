@@ -118,7 +118,7 @@ func TestCompatibleImagesForwardGemini(t *testing.T) {
 				require.Equal(t, "preserved", r.FormValue("custom_field"))
 				file, header, err := r.FormFile("image")
 				require.NoError(t, err)
-				defer file.Close()
+				defer func() { require.NoError(t, file.Close()) }()
 				require.Equal(t, "input.png", header.Filename)
 				require.Equal(t, "image/png", header.Header.Get("Content-Type"))
 				data, err := io.ReadAll(file)

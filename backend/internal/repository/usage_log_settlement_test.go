@@ -22,14 +22,17 @@ func TestUsageLogSettlementAfterFailedDebit(t *testing.T) {
 	}
 	base, err := sql.Open("postgres", dsn)
 	require.NoError(t, err)
-	defer base.Close()
+	defer func() { require.NoError(t, base.Close()) }()
 	name := fmt.Sprintf("receipt_retry_%d", time.Now().UnixNano())
 	_, err = base.Exec("CREATE SCHEMA " + name)
 	require.NoError(t, err)
-	defer base.Exec("DROP SCHEMA " + name + " CASCADE")
+	defer func() {
+		_, err := base.Exec("DROP SCHEMA " + name + " CASCADE")
+		require.NoError(t, err)
+	}()
 	db, err := sql.Open("postgres", dsn+" search_path="+name)
 	require.NoError(t, err)
-	defer db.Close()
+	defer func() { require.NoError(t, db.Close()) }()
 	columns := strings.Split(strings.TrimPrefix(usageLogSelectColumns, "id, "), ", ")
 	for i := range columns {
 		columns[i] += " " + usageLogInsertArgTypes[i]

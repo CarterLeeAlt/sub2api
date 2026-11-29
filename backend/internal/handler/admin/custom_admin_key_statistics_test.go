@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	testassert "github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
+
 	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/xai"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -71,7 +73,7 @@ func TestScopedAdminUsageProjectionKeepsPlatformQuotaAndHidesCosts(t *testing.T)
 	a := &service.Account{ID: 1, Platform: "openai", Type: "oauth", GroupIDs: []int64{1}}
 	u := &service.UsageInfo{FiveHour: &service.UsageProgress{Utilization: 25, WindowStats: &service.WindowStats{Cost: 123}}, SevenDaySonnet: &service.UsageProgress{Utilization: 30}, AntigravityQuota: map[string]*service.AntigravityModelQuota{"model": {Utilization: 50}}, Error: "TOKEN_SECRET", ValidationURL: "URL_SECRET", ForbiddenReason: "IDENTITY_SECRET"}
 	out := scopedUsageDTO(u, statisticsPolicy("accounts.usage.read"), a)
-	require.Nil(t, out["five_hour"].(*service.UsageProgress).WindowStats)
+	require.Nil(t, testassert.RequireType[*service.UsageProgress](t, out["five_hour"]).WindowStats)
 	require.NotNil(t, out["seven_day_sonnet"])
 	require.NotNil(t, out["antigravity_quota"])
 	raw, err := json.Marshal(out)

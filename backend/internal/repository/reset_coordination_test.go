@@ -145,7 +145,7 @@ func TestResetCoordinationPostgresRedis(t *testing.T) {
 		ok, err := locks2.TryAcquireLeaderLock(ctx, key, "new", time.Minute)
 		return err == nil && ok
 	}, time.Second, 10*time.Millisecond)
-	defer locks2.ReleaseLeaderLock(context.Background(), key, "new")
+	defer func() { require.NoError(t, locks2.ReleaseLeaderLock(context.Background(), key, "new")) }()
 	require.NoError(t, locks1.ReleaseLeaderLock(ctx, key, "old"))
 	ok, err = locks1.RenewLeaderLock(ctx, key, "old", time.Minute)
 	require.NoError(t, err)

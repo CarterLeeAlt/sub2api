@@ -54,7 +54,7 @@ func chatObservationResponse(t *testing.T, stream bool, model string, conflict, 
 				"data: [DONE]\n\n"
 		}
 	}
-	var body io.ReadCloser = io.NopCloser(strings.NewReader(wire))
+	var body = io.NopCloser(strings.NewReader(wire))
 	if readError {
 		body = &errTailReader{data: []byte(wire), err: io.ErrUnexpectedEOF}
 	}

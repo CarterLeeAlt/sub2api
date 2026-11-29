@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	testassert "github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
+
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
 	"github.com/gin-gonic/gin"
@@ -178,9 +180,10 @@ func TestCacheTTLOverrideForwardBillingBoundary(t *testing.T) {
 						require.Equal(t, test.ttl1h, result.Usage.CacheCreation1hTokens)
 					}
 					want5m, want1h, wantCost := test.ttl5m, test.ttl1h, test.rawCost
-					if target == "5m" {
+					switch target {
+					case "5m":
 						want5m, want1h, wantCost = test.aggregate, 0, float64(test.aggregate)*0.002
-					} else if target == "1h" {
+					case "1h":
 						want5m, want1h, wantCost = 0, test.aggregate, float64(test.aggregate)*0.004
 					}
 					if target != "" && route == "standard" {
@@ -257,9 +260,10 @@ func TestNativeCacheTTLOverridePreservesRawBillingBoundary(t *testing.T) {
 						service := &OpenAIGatewayService{cfg: rawChatCompletionsTestConfig(), httpUpstream: upstream, settingService: settings}
 						body := []byte(`{"model":"k3","max_tokens":32,"messages":[{"role":"user","content":"hi"}],"stream":` + strconv.FormatBool(stream) + `}`)
 						path := "/v1/messages"
-						if route == "chat" {
+						switch route {
+						case "chat":
 							path = "/v1/chat/completions"
-						} else if route == "responses" {
+						case "responses":
 							path = "/v1/responses"
 							body = []byte(`{"model":"k3","input":"hi","stream":` + strconv.FormatBool(stream) + `}`)
 						}
@@ -306,15 +310,15 @@ func TestRewriteCacheCreationJSONAuthoritativeTotal(t *testing.T) {
 				}
 				require.NoError(t, json.Unmarshal([]byte(cacheTTLOverrideBoundaryResponse(test, false, 0)), &response))
 				aggregate, present := response.Usage["cache_creation_input_tokens"]
-				originalDetails := response.Usage["cache_creation"].(map[string]any)
-				original5m := int(originalDetails["ephemeral_5m_input_tokens"].(float64))
-				original1h := int(originalDetails["ephemeral_1h_input_tokens"].(float64))
+				originalDetails := testassert.RequireType[map[string]any](t, response.Usage["cache_creation"])
+				original5m := int(testassert.RequireType[float64](t, originalDetails["ephemeral_5m_input_tokens"]))
+				original1h := int(testassert.RequireType[float64](t, originalDetails["ephemeral_1h_input_tokens"]))
 				want5m, want1h := 0, test.aggregate
 				if target == "5m" {
 					want5m, want1h = test.aggregate, 0
 				}
 				require.Equal(t, original5m != want5m || original1h != want1h, rewriteCacheCreationJSON(response.Usage, target))
-				details := response.Usage["cache_creation"].(map[string]any)
+				details := testassert.RequireType[map[string]any](t, response.Usage["cache_creation"])
 				require.EqualValues(t, want5m, details["ephemeral_5m_input_tokens"])
 				require.EqualValues(t, want1h, details["ephemeral_1h_input_tokens"])
 				require.False(t, rewriteCacheCreationJSON(response.Usage, target))

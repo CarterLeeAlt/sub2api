@@ -41,22 +41,20 @@ func (p webhookProviderTestDouble) Refund(context.Context, payment.RefundRequest
 	panic("unexpected call")
 }
 
-func encryptWebhookProviderConfig(t *testing.T, config map[string]string) string {
+func encodeWebhookProviderConfig(t *testing.T, config map[string]string) string {
 	t.Helper()
 
 	data, err := json.Marshal(config)
 	require.NoError(t, err)
 
-	encrypted, err := payment.Encrypt(string(data), []byte(webhookProviderTestEncryptionKey))
-	require.NoError(t, err)
-	return encrypted
+	return string(data)
 }
 
 func newWebhookProviderTestLoadBalancer(client *dbent.Client) payment.LoadBalancer {
 	return payment.NewDefaultLoadBalancer(client, []byte(webhookProviderTestEncryptionKey))
 }
 
-func encryptValidWebhookWxpayConfig(t *testing.T, suffix string) string {
+func encodeValidWebhookWxpayConfig(t *testing.T, suffix string) string {
 	t.Helper()
 
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
@@ -67,7 +65,7 @@ func encryptValidWebhookWxpayConfig(t *testing.T, suffix string) string {
 	pubDER, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
 	require.NoError(t, err)
 
-	return encryptWebhookProviderConfig(t, map[string]string{
+	return encodeWebhookProviderConfig(t, map[string]string{
 		"appId":       "wx-app-" + suffix,
 		"mchId":       "mch-" + suffix,
 		"privateKey":  string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: privDER})),
@@ -84,7 +82,7 @@ func TestGetOrderProviderInstanceResolvesUniqueLegacyProviderKey(t *testing.T) {
 	inst, err := client.PaymentProviderInstance.Create().
 		SetProviderKey(payment.TypeStripe).
 		SetName("stripe-a").
-		SetConfig(encryptWebhookProviderConfig(t, map[string]string{"secretKey": "sk_test_legacy_provider_key"})).
+		SetConfig(encodeWebhookProviderConfig(t, map[string]string{"secretKey": "sk_test_legacy_provider_key"})).
 		SetSupportedTypes("stripe").
 		SetEnabled(true).
 		Save(ctx)
@@ -238,7 +236,7 @@ func TestGetOrderProviderInstanceUsesProviderSnapshotWhenPinnedColumnMissing(t *
 	inst, err := client.PaymentProviderInstance.Create().
 		SetProviderKey(payment.TypeStripe).
 		SetName("stripe-snapshot").
-		SetConfig(encryptWebhookProviderConfig(t, map[string]string{"secretKey": "sk_snapshot"})).
+		SetConfig(encodeWebhookProviderConfig(t, map[string]string{"secretKey": "sk_snapshot"})).
 		SetSupportedTypes("stripe").
 		SetEnabled(true).
 		Save(ctx)
@@ -271,7 +269,7 @@ func TestGetOrderProviderInstanceRejectsMissingSnapshotInstanceWithoutLegacyFall
 	_, err := client.PaymentProviderInstance.Create().
 		SetProviderKey(payment.TypeStripe).
 		SetName("stripe-legacy-fallback").
-		SetConfig(encryptWebhookProviderConfig(t, map[string]string{"secretKey": "sk_legacy"})).
+		SetConfig(encodeWebhookProviderConfig(t, map[string]string{"secretKey": "sk_legacy"})).
 		SetSupportedTypes("stripe").
 		SetEnabled(true).
 		Save(ctx)
@@ -301,8 +299,8 @@ func TestGetOrderProviderInstanceRejectsMissingSnapshotInstanceWithoutLegacyFall
 func TestGetWebhookProviderRejectsAmbiguousRegistryFallback(t *testing.T) {
 	ctx := context.Background()
 	client := newPaymentConfigServiceTestClient(t)
-	wxpayConfigA := encryptValidWebhookWxpayConfig(t, "a")
-	wxpayConfigB := encryptValidWebhookWxpayConfig(t, "b")
+	wxpayConfigA := encodeValidWebhookWxpayConfig(t, "a")
+	wxpayConfigB := encodeValidWebhookWxpayConfig(t, "b")
 	_, err := client.PaymentProviderInstance.Create().
 		SetProviderKey(payment.TypeWxpay).
 		SetName("wxpay-a").
@@ -452,8 +450,8 @@ func TestGetWebhookProviderUsesProviderSnapshotBeforeWxpayFallback(t *testing.T)
 		Save(ctx)
 	require.NoError(t, err)
 
-	wxpayConfigA := encryptValidWebhookWxpayConfig(t, "snapshot-a")
-	wxpayConfigB := encryptValidWebhookWxpayConfig(t, "snapshot-b")
+	wxpayConfigA := encodeValidWebhookWxpayConfig(t, "snapshot-a")
+	wxpayConfigB := encodeValidWebhookWxpayConfig(t, "snapshot-b")
 	instA, err := client.PaymentProviderInstance.Create().
 		SetProviderKey(payment.TypeWxpay).
 		SetName("wxpay-snapshot-a").

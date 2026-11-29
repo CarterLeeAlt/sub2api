@@ -100,6 +100,52 @@ func TestOfficialImageCatalogHTTP(t *testing.T) {
 	require.Equal(t, first, got)
 }
 
+type imageSpecCloseErrorTransport struct {
+	io.Reader
+	status   int
+	closeErr error
+	closed   bool
+}
+
+func (transport *imageSpecCloseErrorTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	return &http.Response{StatusCode: transport.status, Header: http.Header{}, Body: transport}, nil
+}
+
+func (transport *imageSpecCloseErrorTransport) Close() error {
+	transport.closed = true
+	return transport.closeErr
+}
+
+func TestOfficialImageCatalogResponseCloseFailureRetainsSnapshot(t *testing.T) {
+	previous := imageSpecSnapshot{
+		Models: map[string]imageEndpointSupport{"cached": {Generate: true}},
+		ETag:   "cached", Checked: time.Unix(100, 0), Updated: time.Unix(100, 0),
+	}
+	closeErr := errors.New("response close failed")
+	for _, test := range []struct {
+		name   string
+		status int
+		body   string
+		cause  string
+	}{
+		{"new document", http.StatusOK, fixtureImageSpec, ""},
+		{"not modified", http.StatusNotModified, "", ""},
+		{"invalid document", http.StatusOK, "{}", "model enum is empty"},
+		{"upstream failure", http.StatusBadGateway, "", "HTTP 502"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			transport := &imageSpecCloseErrorTransport{Reader: strings.NewReader(test.body), status: test.status, closeErr: closeErr}
+			got, err := fetchOfficialImageSpec(t.Context(), &http.Client{Transport: transport}, "https://example.test/openapi.json", previous, time.Unix(200, 0))
+			require.ErrorIs(t, err, closeErr)
+			if test.cause != "" {
+				require.ErrorContains(t, err, test.cause)
+			}
+			require.True(t, transport.closed)
+			require.Equal(t, previous, got)
+		})
+	}
+}
+
 func TestOAuthImageSyncFiltersDeprecationsAndDefaultSnapshots(t *testing.T) {
 	active := []string{"gpt-image-2.5-flare", "gpt-image-2.5-sunburst", "gpt-image-2.6-flare", "gpt-image-2.6-sunburst"}
 	imageIDs := append(append([]string{}, active...), "gpt-image-2.5-flare-2026-09-08", "gpt-image-2.5-sunburst-2026-09-08",

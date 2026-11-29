@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	testassert "github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
+
 	"github.com/Wei-Shaw/sub2api/internal/pkg/xai"
 	"github.com/stretchr/testify/require"
 )
@@ -131,6 +133,6 @@ func TestNewGrokOAuthClient_UnvalidatedTokenURLFallsBackToDefault(t *testing.T) 
 	t.Setenv(xai.EnvAllowUnsafeURLOverrides, "")
 	t.Setenv(xai.EnvTokenURL, "https://evil.example/oauth/token")
 
-	client := NewGrokOAuthClient().(*grokOAuthClient)
+	client := testassert.RequireType[*grokOAuthClient](t, NewGrokOAuthClient())
 	require.Equal(t, xai.DefaultTokenURL, client.tokenURL)
 }

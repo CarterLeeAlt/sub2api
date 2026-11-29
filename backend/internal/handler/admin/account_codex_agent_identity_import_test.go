@@ -8,6 +8,8 @@ import (
 	"encoding/base64"
 	"testing"
 
+	testassert "github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
+
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/stretchr/testify/require"
 )
@@ -125,7 +127,7 @@ func TestImportCodexSessionsMergesAgentIdentityRuntimesForSameTeam(t *testing.T)
 	require.Len(t, svc.updatedAccounts, 1)
 	require.Equal(t, "runtime-b", svc.updatedAccounts[0].input.Credentials["agent_runtime_id"])
 	require.Equal(t, "task-b", svc.updatedAccounts[0].input.Credentials["task_id"])
-	second["agent_identity"].(map[string]any)["task_id"] = ""
+	testassert.RequireType[map[string]any](t, second["agent_identity"])["task_id"] = ""
 	svc = newCodexImportMemoryAdminService([]service.Account{existing})
 	handler.adminService = svc
 	result, err = handler.importCodexSessions(t.Context(), CodexSessionImportRequest{SkipDefaultGroupBind: boolPtr(true)}, []codexImportEntry{{Index: 1, Value: second}})

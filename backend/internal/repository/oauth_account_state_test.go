@@ -101,7 +101,11 @@ func TestOAuthStatePostgresConcurrentReauthorization(t *testing.T) {
 				require.NoError(t, err)
 				tx, err := db.BeginTx(ctx, nil)
 				require.NoError(t, err)
-				defer tx.Rollback()
+				defer func() {
+					if err := tx.Rollback(); err != nil && err != sql.ErrTxDone {
+						t.Errorf("rollback account state transaction: %v", err)
+					}
+				}()
 				_, err = tx.ExecContext(ctx, `UPDATE accounts SET credentials=credentials || '{"access_token":"reauthorized","refresh_token":"reauthorized-refresh"}'::jsonb WHERE id=$1`, a.ID)
 				require.NoError(t, err)
 				type result struct {
@@ -112,15 +116,16 @@ func TestOAuthStatePostgresConcurrentReauthorization(t *testing.T) {
 				go func() {
 					var applied bool
 					var err error
-					if operation == "rotate" {
+					switch operation {
+					case "rotate":
 						if platform == service.PlatformOpenAI {
 							applied, err = repo.UpdateOpenAIOAuthCredentialsIfUnchanged(ctx, old.ID, old.Credentials, old.ProxyID, map[string]any{"access_token": "late", "refresh_token": "late-refresh"})
 						} else {
 							applied, err = repo.UpdateOAuthCredentialsIfUnchanged(ctx, old, map[string]any{"access_token": "late", "refresh_token": "late-refresh"})
 						}
-					} else if operation == "reset-recovery" {
+					case "reset-recovery":
 						applied, err = repo.RecoverClaudeReset(ctx, old, service.ClaudeResetRecovery{ClearGlobal: true, Cleared: []string{"five_hour", "seven_day"}})
-					} else {
+					default:
 						applied, err = repo.SaveOAuthAuthenticationState(ctx, old, service.OpenAIUpstreamHealth{Kind: "auth_invalid", Message: "late rejection"}, time.Time{})
 					}
 					done <- result{applied, err}

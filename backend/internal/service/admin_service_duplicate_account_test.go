@@ -11,6 +11,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	testassert "github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
+
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/stretchr/testify/require"
@@ -53,7 +55,7 @@ func (s *duplicateAccountRepoStub) CreateWithAccountGroups(ctx context.Context, 
 	}
 	stored := *account
 	s.accounts[account.ID] = &stored
-	s.accountRepositoryStub.accountsByID[account.ID] = &stored
+	s.accountsByID[account.ID] = &stored
 	return nil
 }
 
@@ -190,14 +192,14 @@ func TestDuplicateAccountCopiesConfigurationAndResetsRuntimeState(t *testing.T) 
 	require.Nil(t, duplicate.SessionWindowEnd)
 	require.Empty(t, duplicate.SessionWindowStatus)
 
-	duplicate.Credentials["nested"].(map[string]any)["token"] = "changed"
-	duplicate.Extra["config"].(map[string]any)["region"] = "changed"
-	duplicate.Extra["items"].([]any)[0].(map[string]any)["enabled"] = false
+	testassert.RequireType[map[string]any](t, duplicate.Credentials["nested"])["token"] = "changed"
+	testassert.RequireType[map[string]any](t, duplicate.Extra["config"])["region"] = "changed"
+	testassert.RequireType[map[string]any](t, testassert.RequireType[[]any](t, duplicate.Extra["items"])[0])["enabled"] = false
 	storedSource, getErr := repo.GetByID(ctx, source.ID)
 	require.NoError(t, getErr)
-	require.Equal(t, "source-token", storedSource.Credentials["nested"].(map[string]any)["token"])
-	require.Equal(t, "us-east-1", storedSource.Extra["config"].(map[string]any)["region"])
-	require.Equal(t, true, storedSource.Extra["items"].([]any)[0].(map[string]any)["enabled"])
+	require.Equal(t, "source-token", testassert.RequireType[map[string]any](t, storedSource.Credentials["nested"])["token"])
+	require.Equal(t, "us-east-1", testassert.RequireType[map[string]any](t, storedSource.Extra["config"])["region"])
+	require.Equal(t, true, testassert.RequireType[map[string]any](t, testassert.RequireType[[]any](t, storedSource.Extra["items"])[0])["enabled"])
 	require.Equal(t, "remote-42", storedSource.Extra["crs_account_id"])
 }
 

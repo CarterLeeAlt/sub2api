@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/opsdelivery"
@@ -60,13 +61,13 @@ const deliveryTTFTSample = `r.stream AND NOT ` + deliveryImageTask + ` AND ` + d
 const deliveryTTFTReason = `CASE WHEN r.timing IS NULL THEN 'not_collected' WHEN ` + deliveryImageTask + ` THEN 'image_generation' WHEN NOT r.stream THEN 'non_stream' WHEN coalesce(r.timing->>'content_missing','')<>'' OR ` + deliveryTTFTValue + ` < 0 THEN 'incomplete' WHEN ` + deliveryTTFTValue + ` IS NOT NULL THEN 'included' WHEN (r.timing->'kinds'->>'media')::boolean THEN 'media_only' ELSE 'no_content' END`
 const deliverySpeedSample = deliveryTextSample + ` AND r.body_batches >= 2 AND r.stream AND r.outcome = 'completed' AND r.span_ms >= 1000 AND r.chars > r.first_chars`
 
-func (r *opsRepository) addDeliveryTrend(ctx context.Context, f *service.OpsDashboardFilter, seconds int, points []*service.OpsThroughputTrendPoint) error {
+func (r *opsRepository) addDeliveryTrend(ctx context.Context, f *service.OpsDashboardFilter, seconds int, points []*service.OpsThroughputTrendPoint) (err error) {
 	const query = deliverySeries + ` SELECT date_bin(make_interval(secs=>$5),bucket,timestamptz 'epoch'),avg(n)/5.0,CASE WHEN NOT bool_or(missing) THEN avg(CASE WHEN exact THEN tokens ELSE chars END)/5.0 END,bool_or(exact) FROM totals GROUP BY 1 ORDER BY 1`
 	rows, err := r.db.QueryContext(ctx, query, f.StartTime.UTC().Truncate(opsdelivery.Window), f.EndTime.UTC().Truncate(opsdelivery.Window), f.Platform, f.GroupID, seconds)
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
+	defer func() { err = errors.Join(err, rows.Close()) }()
 	byTime := make(map[int64]*service.OpsThroughputTrendPoint, len(points))
 	for _, p := range points {
 		byTime[p.BucketStart.Unix()] = p

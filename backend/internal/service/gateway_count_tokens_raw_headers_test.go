@@ -61,9 +61,9 @@ func TestCountTokensPassthroughSendsOneContentTypeAndVersion(t *testing.T) {
 			require.NoError(t, err)
 
 			require.Equal(t, []string{"content-type"}, headerKeysFold(req.Header, "content-type"))
-			require.Equal(t, []string{tt.wantType}, req.Header["content-type"])
+			require.Equal(t, []string{tt.wantType}, map[string][]string(req.Header)["content-type"])
 			require.Equal(t, []string{"anthropic-version"}, headerKeysFold(req.Header, "anthropic-version"))
-			require.Equal(t, []string{tt.wantVersion}, req.Header["anthropic-version"])
+			require.Equal(t, []string{tt.wantVersion}, map[string][]string(req.Header)["anthropic-version"])
 		})
 	}
 }

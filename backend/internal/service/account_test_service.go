@@ -2530,7 +2530,7 @@ func (s *AccountTestService) buildAntigravityGeminiProxyRequest(ctx context.Cont
 
 	baseURL := account.GetCredential("base_url")
 	if baseURL == "" {
-		return nil, errors.New("Antigravity relay requires base_url")
+		return nil, errors.New("antigravity relay requires base_url")
 	}
 	baseURL = strings.TrimRight(baseURL, "/") + "/antigravity"
 	normalizedBaseURL, err := s.validateUpstreamBaseURL(baseURL)
@@ -3111,7 +3111,7 @@ func (s *AccountTestService) runOAuthImageTest(ctx context.Context, account, cre
 	if credentialAccount.IsOpenAIAgentIdentity() {
 		authHeaders, authErr := buildAgentIdentityAuthenticationHeaders(ctx, s.accountRepo, s.agentIdentityWS, &s.agentIdentityTaskMu, credentialAccount)
 		if authErr != nil {
-			return nil, errors.New("Failed to build Agent Identity authentication")
+			return nil, errors.New("failed to build Agent Identity authentication")
 		}
 		for key, values := range authHeaders {
 			for _, value := range values {
@@ -3191,9 +3191,9 @@ func (s *AccountTestService) runOAuthImageTest(ctx context.Context, account, cre
 			return nil, errors.New(textErr.clientMessage())
 		}
 		if direct {
-			return nil, errors.New("No images returned from Codex Images API")
+			return nil, errors.New("no images returned from Codex Images API")
 		}
-		return nil, errors.New("No images returned from Codex Responses API")
+		return nil, errors.New("no images returned from Codex Responses API")
 	}
 
 	return results, nil

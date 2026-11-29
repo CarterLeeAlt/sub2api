@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	testassert "github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
+
 	"entgo.io/ent/dialect"
 	entsql "entgo.io/ent/dialect/sql"
 	"entgo.io/ent/dialect/sql/schema"
@@ -45,7 +47,7 @@ func TestScopedAdminReviewGroupPriorityAndStatus(t *testing.T) {
 	repo := NewAdminAccountRepository(client, db, cache)
 	groups := NewAdminGroupRepository(client, db)
 	admin := service.NewAdminService(nil, nil, groups, repo, nil, nil, nil, nil, nil, nil, nil, nil, nil, client, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
-	scoped := admin.(service.ScopedAdminAccounts)
+	scoped := testassert.RequireType[service.ScopedAdminAccounts](t, admin)
 	ctx := context.Background()
 	a, err := client.Group.Create().SetName("授权组").Save(ctx)
 	require.NoError(t, err)

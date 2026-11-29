@@ -95,7 +95,11 @@ func TestOpsDeliveryWebSocketClientReceiveAndTurns(t *testing.T) {
 			finished <- err
 			return
 		}
-		defer conn.CloseNow()
+		defer func() {
+			if err := conn.CloseNow(); err != nil {
+				t.Errorf("close server websocket: %v", err)
+			}
+		}()
 		client := &openAIWSClientFrameConn{conn: conn, controlCtx: ctx}
 		for turn := range 2 {
 			if _, _, err = client.ReadFrame(ctx); err != nil {
@@ -140,7 +144,7 @@ func TestOpsDeliveryWebSocketClientReceiveAndTurns(t *testing.T) {
 	t.Cleanup(server.Close)
 	client, _, err := coderws.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http"), nil)
 	require.NoError(t, err)
-	defer client.CloseNow()
+	defer func() { require.NoError(t, client.CloseNow()) }()
 	var sentAt, receivedAt []time.Time
 	for i := range 2 {
 		sentAt = append(sentAt, time.Now())

@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	testassert "github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
+
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/tlsfingerprint"
 	"github.com/gin-gonic/gin"
@@ -85,7 +87,7 @@ func TestHandleOpenAIUpstreamTransportError_DNSCooldownConfig(t *testing.T) {
 					require.True(t, exists)
 					var events []*OpsUpstreamErrorEvent
 					require.IsType(t, events, rawEvents)
-					events = rawEvents.([]*OpsUpstreamErrorEvent)
+					events = testassert.RequireType[[]*OpsUpstreamErrorEvent](t, rawEvents)
 					require.Len(t, events, 1)
 					require.Equal(t, account.ID, events[0].AccountID)
 					require.Equal(t, account.Name, events[0].AccountName)
@@ -104,7 +106,7 @@ func TestHandleOpenAIUpstreamTransportError_DNSCooldownConfig(t *testing.T) {
 					} else {
 						blockUntil, exists := svc.openaiAccountRuntimeBlockUntil.Load(account.ID)
 						require.True(t, exists)
-						require.WithinRange(t, blockUntil.(time.Time), before.Add(10*time.Minute), after.Add(10*time.Minute))
+						require.WithinRange(t, testassert.RequireType[time.Time](t, blockUntil), before.Add(10*time.Minute), after.Add(10*time.Minute))
 					}
 					if withRepo && !testCase.disabled {
 						require.Len(t, repo.tempUnschedCalls, 1)

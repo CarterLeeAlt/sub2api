@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	testassert "github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
+
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai_compat"
 	"github.com/gin-gonic/gin"
@@ -736,7 +738,7 @@ func TestForwardAsRawChatCompletions_TruncatedStreamAfterOutputFailsRequest(t *t
 
 	rawEvents, ok := c.Get(OpsUpstreamErrorsKey)
 	require.True(t, ok)
-	events := rawEvents.([]*OpsUpstreamErrorEvent)
+	events := testassert.RequireType[[]*OpsUpstreamErrorEvent](t, rawEvents)
 	require.Len(t, events, 1)
 	require.Equal(t, "http_error", events[0].Kind)
 	require.Nil(t, events[0].ProxyID)
@@ -771,7 +773,7 @@ func TestForwardAsRawChatCompletions_TruncationFailoverAttributesManagedProxy(t 
 
 	rawEvents, ok := c.Get(OpsUpstreamErrorsKey)
 	require.True(t, ok)
-	events := rawEvents.([]*OpsUpstreamErrorEvent)
+	events := testassert.RequireType[[]*OpsUpstreamErrorEvent](t, rawEvents)
 	require.Len(t, events, 1)
 	require.Equal(t, "failover", events[0].Kind)
 	require.NotNil(t, events[0].ProxyID)

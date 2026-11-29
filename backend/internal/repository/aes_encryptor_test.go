@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	testassert "github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
+
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -37,7 +39,7 @@ func aesEncryptor(t *testing.T) *AESEncryptor {
 	enc, err := NewAESEncryptor(aesTestCfg(aesHexKey(32, 0x42)))
 	require.NoError(t, err)
 	require.NotNil(t, enc)
-	return enc.(*AESEncryptor)
+	return testassert.RequireType[*AESEncryptor](t, enc)
 }
 
 // ── NewAESEncryptor ──────────────────────────────────────────────────────────

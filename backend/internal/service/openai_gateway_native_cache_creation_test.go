@@ -84,10 +84,11 @@ func TestNativeAnthropicCacheCreationRouteBillingBoundary(t *testing.T) {
 						svc := &OpenAIGatewayService{cfg: rawChatCompletionsTestConfig(), httpUpstream: upstream}
 						body := []byte(fmt.Sprintf(`{"model":"k3","max_tokens":32,"messages":[{"role":"user","content":"hi"}],"stream":%t}`, stream))
 						path := "/v1/messages"
-						if route == "responses" {
+						switch route {
+						case "responses":
 							path = "/v1/responses"
 							body = []byte(fmt.Sprintf(`{"model":"k3","input":"hi","stream":%t}`, stream))
-						} else if route == "chat" {
+						case "chat":
 							path = "/v1/chat/completions"
 						}
 						recorder := httptest.NewRecorder()

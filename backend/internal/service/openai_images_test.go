@@ -149,7 +149,7 @@ func TestOpenAIImagesMultipartUploadFormatsForModerationAndForwarding(t *testing
 			forwarded.Header.Set("Content-Type", forwardedType)
 			upload, header, err := forwarded.FormFile("image[0]")
 			require.NoError(t, err)
-			defer upload.Close()
+			defer func() { require.NoError(t, upload.Close()) }()
 			require.Equal(t, fixture.contentType, header.Header.Get("Content-Type"))
 			forwardedBytes, err := io.ReadAll(upload)
 			require.NoError(t, err)

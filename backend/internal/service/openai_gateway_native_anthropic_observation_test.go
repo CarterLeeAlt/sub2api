@@ -54,7 +54,7 @@ func nativeObservationResponse(t *testing.T, stream bool, model, speed string, c
 				"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
 		}
 	}
-	var body io.ReadCloser = io.NopCloser(strings.NewReader(wire))
+	var body = io.NopCloser(strings.NewReader(wire))
 	if readError {
 		body = &streamReadCloser{payload: []byte(wire), err: io.ErrUnexpectedEOF}
 	}

@@ -50,23 +50,23 @@ func RecordOpenAIModelsUpstreamError(c *gin.Context, event OpsUpstreamErrorEvent
 	appendOpsUpstreamError(c, event)
 }
 
-func recordOpenAIModelFetch(ctx context.Context, request openAIModelsRequest, err error) error {
+func recordOpenAIModelFetch(ctx context.Context, request openAIModelsRequest, err error) {
 	observe, _ := ctx.Value(openAIModelsObserverKey{}).(func(*OpsUpstreamErrorEvent, string))
 	endpoint, parseErr := url.Parse(request.url)
 	if parseErr != nil {
-		return err
+		return
 	}
 	var failure *codexModelsManifestUpstreamError
 	if !errors.As(err, &failure) {
 		if err == nil && observe != nil {
 			observe(nil, endpoint.EscapedPath())
 		}
-		return err
+		return
 	}
 	failure.accountID = request.accountID
 	failure.endpoint = endpoint.EscapedPath()
 	if observe == nil {
-		return err
+		return
 	}
 	event := OpsUpstreamErrorEvent{
 		AtUnixMs: time.Now().UnixMilli(), Platform: PlatformOpenAI, AccountID: request.accountID,
@@ -81,7 +81,6 @@ func recordOpenAIModelFetch(ctx context.Context, request openAIModelsRequest, er
 		event.Stage = string(GatewayFailureStageAccountAuth)
 	}
 	observe(&event, failure.endpoint)
-	return err
 }
 
 // OpenAIModelsErrorAttribution identifies the fetch that produced the final error.

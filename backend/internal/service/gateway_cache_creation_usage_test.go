@@ -413,7 +413,7 @@ func TestAnthropicCacheCreationMarshaledSSEBoundary(t *testing.T) {
 				for _, event := range events {
 					encoded, err := apicompat.ResponsesAnthropicEventToSSE(event)
 					require.NoError(t, err)
-					stream.WriteString(encoded)
+					_, _ = stream.WriteString(encoded)
 				}
 				recorder := httptest.NewRecorder()
 				ctx, _ := gin.CreateTestContext(recorder)

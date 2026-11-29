@@ -4,26 +4,15 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
-	"reflect"
 	"strings"
 	"sync"
 	"testing"
 	"time"
-	"unsafe"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/servertiming"
 	"github.com/imroc/req/v3"
 	"github.com/stretchr/testify/require"
 )
-
-func forceHTTPVersion(t *testing.T, client *req.Client) string {
-	t.Helper()
-	transport := client.GetTransport()
-	field := reflect.ValueOf(transport).Elem().FieldByName("forceHttpVersion")
-	require.True(t, field.IsValid(), "forceHttpVersion field not found")
-	require.True(t, field.CanAddr(), "forceHttpVersion field not addressable")
-	return reflect.NewAt(field.Type(), unsafe.Pointer(field.UnsafeAddr())).Elem().String()
-}
 
 func TestGetSharedReqClient_ForceHTTP2SeparatesCache(t *testing.T) {
 	sharedReqClients = sync.Map{}

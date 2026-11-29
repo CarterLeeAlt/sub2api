@@ -38,7 +38,7 @@ const (
 func bufferedItemsSSE(events ...string) string {
 	var b strings.Builder
 	for _, event := range events {
-		b.WriteString("data: " + event + "\n\n")
+		_, _ = b.WriteString("data: " + event + "\n\n")
 	}
 	return b.String()
 }
@@ -468,7 +468,7 @@ func bufferedPartsVisible(out, path, kind string) string {
 	var text strings.Builder
 	for _, block := range gjson.Get(out, "content").Array() {
 		if block.Get("type").String() == kind {
-			text.WriteString(block.Get(kind).String())
+			_, _ = text.WriteString(block.Get(kind).String())
 		}
 	}
 	return text.String()

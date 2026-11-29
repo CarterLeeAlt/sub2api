@@ -104,24 +104,24 @@ func geminiAccountScoped401Rule() map[string]any {
 // geminiSingleCheckForwarders 覆盖流式与非流式请求的错误策略。
 var geminiSingleCheckForwarders = []struct {
 	name    string
-	forward func(t *testing.T, svc *AntigravityGatewayService, account *Account) (error, *gin.Context)
+	forward func(t *testing.T, svc *AntigravityGatewayService, account *Account) (*gin.Context, error)
 }{
 	{
 		name: "native",
-		forward: func(t *testing.T, svc *AntigravityGatewayService, account *Account) (error, *gin.Context) {
+		forward: func(t *testing.T, svc *AntigravityGatewayService, account *Account) (*gin.Context, error) {
 			c, _ := newGeminiNativeTestContext(t)
 			_, err := svc.ForwardGemini(context.Background(), c, account, "gemini-2.5-flash", "generateContent", false,
 				[]byte(`{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`), false)
-			return err, c
+			return c, err
 		},
 	},
 	{
 		name: "stream",
-		forward: func(t *testing.T, svc *AntigravityGatewayService, account *Account) (error, *gin.Context) {
+		forward: func(t *testing.T, svc *AntigravityGatewayService, account *Account) (*gin.Context, error) {
 			c, _ := newGeminiNativeTestContext(t)
 			_, err := svc.ForwardGemini(context.Background(), c, account, "gemini-2.5-flash", "streamGenerateContent", true,
 				[]byte(`{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`), false)
-			return err, c
+			return c, err
 		},
 	},
 }
@@ -132,7 +132,7 @@ func TestGeminiForward_First401RuleHitOnlyTempUnschedules(t *testing.T) {
 		t.Run(fw.name, func(t *testing.T) {
 			svc, upstream, repo := newGeminiSingleCheckService(geminiSequenceUpstreamResponse{status: http.StatusUnauthorized, body: geminiSingleCheck401Body})
 
-			err, _ := fw.forward(t, svc, geminiAPIKeyAccountWithTempRule(geminiAccountScoped401Rule()))
+			_, err := fw.forward(t, svc, geminiAPIKeyAccountWithTempRule(geminiAccountScoped401Rule()))
 
 			var failoverErr *UpstreamFailoverError
 			require.True(t, errors.As(err, &failoverErr), "规则命中应换号，got %T: %v", err, err)
@@ -176,7 +176,7 @@ func TestGeminiForward_RetriedFinalResponseChecksPolicy(t *testing.T) {
 		"duration_minutes": float64(30),
 		"scope":            TempUnschedScopeAccount,
 	})
-	err, _ := geminiSingleCheckForwarders[0].forward(t, svc, account)
+	_, err := geminiSingleCheckForwarders[0].forward(t, svc, account)
 
 	var failoverErr *UpstreamFailoverError
 	require.True(t, errors.As(err, &failoverErr), "400 规则命中应换号，got %T: %v", err, err)

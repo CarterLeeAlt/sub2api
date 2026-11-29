@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"testing"
 
+	testassert "github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
+
 	"github.com/stretchr/testify/require"
 )
 
@@ -56,9 +58,9 @@ func TestAntigravityBuildGeminiTestRequestWithPrompt_ImageModel(t *testing.T) {
 	contents, ok := inner["contents"].([]any)
 	require.True(t, ok)
 	require.Len(t, contents, 1)
-	firstContent := contents[0].(map[string]any)
-	parts := firstContent["parts"].([]any)
-	require.Equal(t, "a cute cat", parts[0].(map[string]any)["text"])
+	firstContent := testassert.RequireType[map[string]any](t, contents[0])
+	parts := testassert.RequireType[[]any](t, firstContent["parts"])
+	require.Equal(t, "a cute cat", testassert.RequireType[map[string]any](t, parts[0])["text"])
 }
 
 func TestExtractContentFromSSEResponse_ExtractsTextAndInlineImages(t *testing.T) {
@@ -94,10 +96,10 @@ func TestAntigravityBuildGeminiTestRequest_UsesPromptAndRoomToAnswer(t *testing.
 		require.NoError(t, err)
 		var v1Req map[string]any
 		require.NoError(t, json.Unmarshal(raw, &v1Req))
-		inner := v1Req["request"].(map[string]any)
-		parts := inner["contents"].([]any)[0].(map[string]any)["parts"].([]any)
-		require.Equal(t, tc.want, parts[0].(map[string]any)["text"], "prompt %q", tc.prompt)
-		genCfg := inner["generationConfig"].(map[string]any)
+		inner := testassert.RequireType[map[string]any](t, v1Req["request"])
+		parts := testassert.RequireType[[]any](t, testassert.RequireType[map[string]any](t, testassert.RequireType[[]any](t, inner["contents"])[0])["parts"])
+		require.Equal(t, tc.want, testassert.RequireType[map[string]any](t, parts[0])["text"], "prompt %q", tc.prompt)
+		genCfg := testassert.RequireType[map[string]any](t, inner["generationConfig"])
 		require.EqualValues(t, antigravityTestMaxOutputTokens, genCfg["maxOutputTokens"])
 		require.GreaterOrEqual(t, antigravityTestMaxOutputTokens, 128, "a thinking model needs room to answer")
 	}

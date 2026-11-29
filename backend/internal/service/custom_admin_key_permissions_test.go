@@ -75,7 +75,7 @@ func TestScopedAdminPermissionCreateAuthorizesEveryField(t *testing.T) {
 		t.Run(missing, func(t *testing.T) {
 			db, mock, err := sqlmock.New()
 			require.NoError(t, err)
-			defer db.Close()
+			defer func() { mock.ExpectClose(); require.NoError(t, db.Close()) }()
 			if missing == "" {
 				mock.ExpectBegin()
 				mock.ExpectCommit()
@@ -126,7 +126,7 @@ func TestScopedAdminPrivacyCompatibilityIgnoresCallerStateBeforeCreate(t *testin
 		t.Run(mode, func(t *testing.T) {
 			db, mock, err := sqlmock.New()
 			require.NoError(t, err)
-			defer db.Close()
+			defer func() { mock.ExpectClose(); require.NoError(t, db.Close()) }()
 			mock.ExpectBegin()
 			mock.ExpectCommit()
 			repo := &scopedPrivacyCreationRepo{}

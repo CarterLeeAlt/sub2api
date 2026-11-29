@@ -177,7 +177,14 @@ func TestServerTimingConnectorRecordsDriverCallsWithoutRowLifetime(t *testing.T)
 	}
 
 	// Application work between row reads must remain app time.
+	beforeGap := collector.HeaderValue(time.Now(), "bypass")
+	gapStartedAt := time.Now()
 	time.Sleep(30 * time.Millisecond)
+	processingGap := time.Since(gapStartedAt)
+	afterGap := collector.HeaderValue(time.Now(), "bypass")
+	if before, after := metricDuration(t, beforeGap, "db"), metricDuration(t, afterGap, "db"); before != after {
+		t.Fatalf("DB time changed without a driver call: before=%.1fms after=%.1fms", before, after)
+	}
 	if err := rows.Next(values); err != io.EOF {
 		t.Fatalf("rows.Next() = %v, want EOF", err)
 	}
@@ -192,8 +199,11 @@ func TestServerTimingConnectorRecordsDriverCallsWithoutRowLifetime(t *testing.T)
 	if strings.Contains(header, "sensitive") {
 		t.Fatalf("SQL text leaked into header: %q", header)
 	}
-	if app, db := metricDuration(t, header, "app"), metricDuration(t, header, "db"); app <= db {
-		t.Fatalf("row processing gap was counted as DB time: app=%.1fms db=%.1fms header=%q", app, db, header)
+	// Header durations have 0.1ms precision. Compare against the measured app
+	// interval; driver scheduling delays are independent of application work.
+	minimumAppMs := float64(processingGap.Truncate(100*time.Microsecond)) / float64(time.Millisecond)
+	if app := metricDuration(t, header, "app"); app < minimumAppMs {
+		t.Fatalf("row processing gap was counted as DB time: app=%.1fms gap=%.1fms header=%q", app, minimumAppMs, header)
 	}
 }
 

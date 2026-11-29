@@ -39,20 +39,20 @@ func grokSSEFrame(eventType, payload string) string {
 // answer. terminalOutput is the output array of the terminal event.
 func grokCustomToolCallStream(items []string, terminalOutput string) string {
 	var sb strings.Builder
-	sb.WriteString(grokSSEFrame("response.created", `"response":{"id":"resp_1","model":"grok-4.7"}`))
+	_, _ = sb.WriteString(grokSSEFrame("response.created", `"response":{"id":"resp_1","model":"grok-4.7"}`))
 	for index, item := range items {
 		callID := gjson.Get(item, "call_id").String()
 		name := gjson.Get(item, "name").String()
 		input := gjson.Get(item, "input").String()
-		sb.WriteString(grokSSEFrame("response.output_item.added", fmt.Sprintf(`"output_index":%d,"item":{"type":"custom_tool_call","id":"ctc_%d","call_id":%q,"name":%q,"input":""}`, index, index, callID, name)))
-		sb.WriteString(grokSSEFrame("response.custom_tool_call_input.delta", fmt.Sprintf(`"output_index":%d,"item_id":"ctc_%d","delta":%q`, index, index, input)))
-		sb.WriteString(grokSSEFrame("response.custom_tool_call_input.done", fmt.Sprintf(`"output_index":%d,"item_id":"ctc_%d","input":%q`, index, index, input)))
-		sb.WriteString(grokSSEFrame("response.output_item.done", fmt.Sprintf(`"output_index":%d,"item":%s`, index, item)))
+		_, _ = sb.WriteString(grokSSEFrame("response.output_item.added", fmt.Sprintf(`"output_index":%d,"item":{"type":"custom_tool_call","id":"ctc_%d","call_id":%q,"name":%q,"input":""}`, index, index, callID, name)))
+		_, _ = sb.WriteString(grokSSEFrame("response.custom_tool_call_input.delta", fmt.Sprintf(`"output_index":%d,"item_id":"ctc_%d","delta":%q`, index, index, input)))
+		_, _ = sb.WriteString(grokSSEFrame("response.custom_tool_call_input.done", fmt.Sprintf(`"output_index":%d,"item_id":"ctc_%d","input":%q`, index, index, input)))
+		_, _ = sb.WriteString(grokSSEFrame("response.output_item.done", fmt.Sprintf(`"output_index":%d,"item":%s`, index, item)))
 	}
 	textIndex := len(items)
-	sb.WriteString(grokSSEFrame("response.output_text.delta", fmt.Sprintf(`"output_index":%d,"delta":"found it"`, textIndex)))
-	sb.WriteString(grokSSEFrame("response.output_item.done", fmt.Sprintf(`"output_index":%d,"item":%s`, textIndex, grokMessageItemJSON)))
-	sb.WriteString(grokSSEFrame("response.completed", `"response":{"id":"resp_1","status":"completed","output":`+terminalOutput+`,"usage":{"input_tokens":5,"output_tokens":2,"total_tokens":7}}`))
+	_, _ = sb.WriteString(grokSSEFrame("response.output_text.delta", fmt.Sprintf(`"output_index":%d,"delta":"found it"`, textIndex)))
+	_, _ = sb.WriteString(grokSSEFrame("response.output_item.done", fmt.Sprintf(`"output_index":%d,"item":%s`, textIndex, grokMessageItemJSON)))
+	_, _ = sb.WriteString(grokSSEFrame("response.completed", `"response":{"id":"resp_1","status":"completed","output":`+terminalOutput+`,"usage":{"input_tokens":5,"output_tokens":2,"total_tokens":7}}`))
 	return sb.String()
 }
 

@@ -51,7 +51,7 @@ func TestMCPOAuthRepositoryConsumptionCommitsReplayRevocation(t *testing.T) {
 		t.Run(map[bool]string{false: "code", true: "refresh"}[rotating], func(t *testing.T) {
 			db, mock, err := sqlmock.New()
 			require.NoError(t, err)
-			defer db.Close()
+			defer func() { mock.ExpectClose(); require.NoError(t, db.Close()) }()
 			repo := NewMCPOAuthRepository(nil, db)
 			now := time.Now().UTC()
 			used := now.Add(-time.Minute)
@@ -85,7 +85,7 @@ func TestMCPOAuthRepositoryConsumptionAndIssuanceAreOneTransaction(t *testing.T)
 			t.Run(map[bool]string{false: "code", true: "refresh"}[rotating]+map[bool]string{false: "/commit", true: "/rollback"}[failInsert], func(t *testing.T) {
 				db, mock, err := sqlmock.New()
 				require.NoError(t, err)
-				defer db.Close()
+				defer func() { mock.ExpectClose(); require.NoError(t, db.Close()) }()
 				repo := NewMCPOAuthRepository(nil, db)
 				now := time.Now().UTC()
 				access := &service.MCPOAuthCredential{Hash: "access-digest", GrantID: "grant", Kind: "access", ExpiresAt: now.Add(10 * time.Minute)}
@@ -153,7 +153,7 @@ func TestMCPOAuthRepositoryAuthorizationSerializesLimit(t *testing.T) {
 		t.Run(map[bool]string{false: "create", true: "at limit"}[atLimit], func(t *testing.T) {
 			db, mock, err := sqlmock.New()
 			require.NoError(t, err)
-			defer db.Close()
+			defer func() { mock.ExpectClose(); require.NoError(t, db.Close()) }()
 			repo := NewMCPOAuthRepository(nil, db)
 			now := time.Now().UTC()
 			grant := &service.MCPOAuthGrant{ID: "grant", ClientID: "client", ClientName: "Client", UserID: 7, TokenVersion: 42, Resource: "https://example.com/mcp", Scope: "user", ReadOnly: true, CreatedAt: now, ExpiresAt: now.Add(time.Hour)}
@@ -184,7 +184,7 @@ func TestMCPOAuthRepositoryAuthorizationSerializesLimit(t *testing.T) {
 func TestMCPOAuthRepositoryOwnerAndRevocationBoundaries(t *testing.T) {
 	db, mock, err := sqlmock.New()
 	require.NoError(t, err)
-	defer db.Close()
+	defer func() { mock.ExpectClose(); require.NoError(t, db.Close()) }()
 	repo := NewMCPOAuthRepository(nil, db)
 	now := time.Now().UTC()
 	mock.ExpectExec(`UPDATE mcp_oauth_grants SET revoked_at=COALESCE\(revoked_at,\$3\) WHERE id=\$1 AND user_id=\$2`).WithArgs("grant", int64(8), now).WillReturnResult(sqlmock.NewResult(0, 0))
@@ -197,7 +197,7 @@ func TestMCPOAuthRepositoryOwnerAndRevocationBoundaries(t *testing.T) {
 func TestMCPOAuthRepositoryRevokeUserGrantsCoversEveryActiveGrant(t *testing.T) {
 	db, mock, err := sqlmock.New()
 	require.NoError(t, err)
-	defer db.Close()
+	defer func() { mock.ExpectClose(); require.NoError(t, db.Close()) }()
 	repo := NewMCPOAuthRepository(nil, db)
 	now := time.Now().UTC()
 	mock.ExpectExec(`UPDATE mcp_oauth_grants SET revoked_at=\$2 WHERE user_id=\$1 AND revoked_at IS NULL$`).WithArgs(int64(8), now).WillReturnResult(sqlmock.NewResult(0, 0))

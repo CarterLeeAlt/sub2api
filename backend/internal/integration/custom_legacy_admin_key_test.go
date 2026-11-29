@@ -1,6 +1,6 @@
 //go:build unit
 
-package admin
+package integration
 
 import (
 	"context"
@@ -11,6 +11,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	adminhandler "github.com/Wei-Shaw/sub2api/internal/handler/admin"
 
 	"entgo.io/ent/dialect"
 	entsql "entgo.io/ent/dialect/sql"
@@ -40,9 +42,13 @@ func (r *legacyKeyReadBarrier) GetValue(ctx context.Context, key string) (string
 }
 
 func (r *legacyKeyReadBarrier) ReplaceExistingAdminAPIKey(ctx context.Context, value string) (bool, error) {
-	return r.SettingRepository.(interface {
+	replacer, ok := r.SettingRepository.(interface {
 		ReplaceExistingAdminAPIKey(context.Context, string) (bool, error)
-	}).ReplaceExistingAdminAPIKey(ctx, value)
+	})
+	if !ok {
+		return false, fmt.Errorf("setting repository %T does not support key replacement", r.SettingRepository)
+	}
+	return replacer.ReplaceExistingAdminAPIKey(ctx, value)
 }
 
 func legacyKeyRequest(handler gin.HandlerFunc) *httptest.ResponseRecorder {
@@ -73,7 +79,7 @@ func TestLegacyAdminKeyRotationPostgres(t *testing.T) {
 	require.NoError(t, err)
 	repo := repository.NewSettingRepository(client)
 	settings := service.NewSettingService(repo, nil)
-	h := &SettingHandler{settingService: settings}
+	h := adminhandler.NewSettingHandler(settings, nil, nil, nil, nil, nil, nil)
 	ctx := context.Background()
 
 	t.Run("删除先完成不得被轮换重建", func(t *testing.T) {
@@ -82,7 +88,7 @@ func TestLegacyAdminKeyRotationPostgres(t *testing.T) {
 		var release sync.Once
 		unblock := func() { release.Do(func() { close(barrier.resume) }) }
 		defer unblock()
-		rotating := &SettingHandler{settingService: service.NewSettingService(barrier, nil)}
+		rotating := adminhandler.NewSettingHandler(service.NewSettingService(barrier, nil), nil, nil, nil, nil, nil, nil)
 		done := make(chan *httptest.ResponseRecorder, 1)
 		go func() { done <- legacyKeyRequest(rotating.RegenerateAdminAPIKey) }()
 		select {

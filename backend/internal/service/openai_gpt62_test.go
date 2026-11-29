@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	testassert "github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
+
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
@@ -273,19 +275,19 @@ func TestGPT62SubscriptionUltrafastInManifestAndForcedRequests(t *testing.T) {
 			require.NoError(t, err)
 			models := decodeCodexManifestModels(t, body)
 			require.Len(t, models, 1)
-			tiers := models[0]["service_tiers"].([]any)
-			require.Equal(t, "priority", tiers[0].(map[string]any)["id"])
+			tiers := testassert.RequireType[[]any](t, models[0]["service_tiers"])
+			require.Equal(t, "priority", testassert.RequireType[map[string]any](t, tiers[0])["id"])
 			if tc.snapshot == fastOnly {
-				require.Equal(t, "account Fast", tiers[0].(map[string]any)["description"])
+				require.Equal(t, "account Fast", testassert.RequireType[map[string]any](t, tiers[0])["description"])
 			}
 			ctx := context.WithValue(context.Background(), ctxkey.Group, group)
 			forced := openAIGroupForcedServiceTier(ctx, &account, account.GetMappedModel("public")+"-max")
 			if tc.want {
 				require.Len(t, tiers, 2)
-				require.Equal(t, "ultrafast", tiers[1].(map[string]any)["id"])
+				require.Equal(t, "ultrafast", testassert.RequireType[map[string]any](t, tiers[1])["id"])
 				require.Equal(t, OpenAIFastTierUltrafast, forced)
 				if tc.snapshot == both {
-					require.Equal(t, "workspace grant", tiers[1].(map[string]any)["description"])
+					require.Equal(t, "workspace grant", testassert.RequireType[map[string]any](t, tiers[1])["description"])
 				}
 			} else {
 				require.Len(t, tiers, 1)

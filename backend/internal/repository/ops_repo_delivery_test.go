@@ -19,7 +19,7 @@ func TestOpsDeliveryPostgres(t *testing.T) {
 	}
 	db, err := sql.Open("postgres", dsn)
 	require.NoError(t, err)
-	t.Cleanup(func() { db.Close() })
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	db.SetMaxOpenConns(1)
 	repo := &opsRepository{db: db}
 	ctx := t.Context()

@@ -79,7 +79,7 @@ func parseOfficialImageModels(body []byte) (map[string]imageEndpointSupport, err
 	return models, nil
 }
 
-func fetchOfficialImageSpec(ctx context.Context, client *http.Client, url string, previous imageSpecSnapshot, now time.Time) (imageSpecSnapshot, error) {
+func fetchOfficialImageSpec(ctx context.Context, client *http.Client, url string, previous imageSpecSnapshot, now time.Time) (snapshot imageSpecSnapshot, err error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return previous, err
@@ -91,10 +91,16 @@ func fetchOfficialImageSpec(ctx context.Context, client *http.Client, url string
 	if err != nil {
 		return previous, err
 	}
-	defer resp.Body.Close()
+	defer func() {
+		if closeErr := resp.Body.Close(); closeErr != nil {
+			snapshot = previous
+			err = errors.Join(err, fmt.Errorf("close OpenAI image specification response: %w", closeErr))
+		}
+	}()
 	if resp.StatusCode == http.StatusNotModified && len(previous.Models) > 0 {
-		previous.Checked = now
-		return previous, nil
+		snapshot = previous
+		snapshot.Checked = now
+		return snapshot, nil
 	}
 	if resp.StatusCode != http.StatusOK {
 		return previous, fmt.Errorf("OpenAI OpenAPI download: HTTP %d", resp.StatusCode)
