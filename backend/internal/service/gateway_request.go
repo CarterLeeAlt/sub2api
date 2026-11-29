@@ -280,7 +280,7 @@ func setGatewayRequestRangesFromFields(parsed *ParsedRequest, protocol string, f
 		return
 	}
 	switch protocol {
-	case domain.PlatformGemini:
+	case "gemini":
 		if fields.geminiSysParts.Exists() && fields.geminiSysParts.IsArray() {
 			parsed.systemRange = rangeFromResult(fields.geminiSysParts)
 		}
@@ -493,7 +493,7 @@ func normalizeSessionUserAgentFallback(raw string) string {
 }
 
 // ParseGatewayRequest 解析网关请求体并返回结构化结果。
-// protocol 指定请求协议格式（domain.PlatformAnthropic / domain.PlatformGemini），
+// protocol 指定请求协议格式（anthropic / gemini / responses），
 // 不同协议使用不同的 system/messages 字段名。
 func ParseGatewayRequest(body *RequestBodyRef, protocol string) (*ParsedRequest, error) {
 	return parseGatewayRequest(body, protocol, true)

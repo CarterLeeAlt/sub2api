@@ -36,42 +36,17 @@ func (c *bucketRecordingSchedulerCache) readPlatforms() []string {
 	return append([]string(nil), c.platforms...)
 }
 
-// 非 antigravity 账号的请求不读取单 antigravity 账号分组判定，选号之外不查询 antigravity 快照桶。
-func TestGeminiGroupRequestsDoNotReadAntigravityBucket(t *testing.T) {
+// Gemini 原生请求使用 Antigravity 账号池。
+func TestGeminiNativeRequestsReadAntigravityBucket(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	tests := []struct {
-		name  string
-		route string
-		path  string
-		body  string
-		call  func(h *GatewayHandler) func(*gin.Context)
-	}{
-		{
-			name:  "gemini native",
-			route: "/v1beta/models/*modelAction",
-			path:  "/v1beta/models/gemini-2.5-flash:generateContent",
-			body:  `{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`,
-			call:  func(h *GatewayHandler) func(*gin.Context) { return h.GeminiV1BetaModels },
-		},
-		{
-			name:  "messages on gemini group",
-			route: "/v1/messages",
-			path:  "/v1/messages",
-			body:  `{"model":"gemini-2.5-flash","max_tokens":16,"messages":[{"role":"user","content":"hi"}]}`,
-			call:  func(h *GatewayHandler) func(*gin.Context) { return h.Messages },
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			f := newGeminiClientCancelFixture(t)
-
-			f.serve(t, tt.route, tt.path, tt.body, tt.call(f.handler))
-
-			require.Equal(t, int32(1), f.upstream.calls.Load(), "请求应完成选号并到达上游")
-			platforms := f.schedulerCache.readPlatforms()
-			require.NotEmpty(t, platforms)
-			require.NotContains(t, platforms, service.PlatformAntigravity)
-		})
+	f := newGeminiClientCancelFixture(t)
+	f.serve(t, "/v1beta/models/*modelAction", "/v1beta/models/gemini-2.5-flash:generateContent",
+		`{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`, f.handler.GeminiV1BetaModels)
+	require.Equal(t, int32(1), f.upstream.calls.Load(), "请求应完成选号并到达上游")
+	platforms := f.schedulerCache.readPlatforms()
+	require.NotEmpty(t, platforms)
+	for _, platform := range platforms {
+		require.Equal(t, service.PlatformAntigravity, platform)
 	}
 }
 

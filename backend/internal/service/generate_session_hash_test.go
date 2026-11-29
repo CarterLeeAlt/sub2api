@@ -20,7 +20,7 @@ func mustParseSessionHashRequest(t *testing.T, body string, ctx *SessionContext)
 
 func mustParseGeminiSessionHashRequest(t *testing.T, body string, ctx *SessionContext) *ParsedRequest {
 	t.Helper()
-	parsed, err := ParseGatewayRequest(NewRequestBodyRef([]byte(body)), domain.PlatformGemini)
+	parsed, err := ParseGatewayRequest(NewRequestBodyRef([]byte(body)), "gemini")
 	require.NoError(t, err)
 	parsed.SessionContext = ctx
 	return parsed

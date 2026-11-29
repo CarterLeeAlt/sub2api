@@ -18,7 +18,7 @@ func TestUpstreamRequestIDFromHeaders_UnconfiguredAccountRecordsNothing(t *testi
 	h.Set("x-goog-request-id", "goog-1")
 
 	require.Equal(t, "", UpstreamRequestIDFromHeaders(nil, h))
-	for _, platform := range []string{PlatformAnthropic, PlatformOpenAI, PlatformGemini, PlatformAntigravity, PlatformGrok} {
+	for _, platform := range []string{PlatformAnthropic, PlatformOpenAI, PlatformZhipu, PlatformAntigravity, PlatformGrok} {
 		require.Equal(t, "", UpstreamRequestIDFromHeaders(&Account{Platform: platform}, h), platform)
 	}
 	blank := &Account{Platform: PlatformOpenAI, Extra: map[string]any{AccountExtraUpstreamRequestIDHeader: "   "}}

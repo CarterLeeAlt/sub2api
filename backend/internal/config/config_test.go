@@ -846,14 +846,6 @@ func TestLoadDefaultIdempotencyConfig(t *testing.T) {
 	}
 }
 
-func TestLoadDefaultBatchImageQueueDisabled(t *testing.T) {
-	resetViperWithJWTSecret(t)
-
-	cfg, err := Load()
-	require.NoError(t, err)
-	require.False(t, cfg.BatchImage.QueueEnabled)
-}
-
 func TestLoadIdempotencyConfigFromEnv(t *testing.T) {
 	resetViperWithJWTSecret(t)
 	t.Setenv("IDEMPOTENCY_OBSERVE_ONLY", "false")
@@ -971,10 +963,9 @@ func TestLoadDefaultSecurityToggles(t *testing.T) {
 	}
 
 	wantHosts := []string{
-		"api.kimi.com",
-		"api.kimi.ai",
-		"api.moonshot.ai",
-		"api.moonshot.cn",
+		"api.openai.com",
+		"api.anthropic.com",
+		"open.bigmodel.cn",
 	}
 	hostSet := make(map[string]struct{}, len(cfg.Security.URLAllowlist.UpstreamHosts))
 	for _, h := range cfg.Security.URLAllowlist.UpstreamHosts {
@@ -990,12 +981,12 @@ func TestLoadDefaultSecurityToggles(t *testing.T) {
 		RequireAllowlist: true,
 		AllowPrivate:     cfg.Security.URLAllowlist.AllowPrivateHosts,
 	}
-	for _, host := range []string{"api.kimi.com", "api.kimi.ai"} {
-		target := "https://" + host + "/coding/v1/usages"
+	for _, host := range wantHosts {
+		target := "https://" + host + "/v1/models"
 		normalized, err := urlvalidator.ValidateHTTPSURL(target, opts)
 		require.NoError(t, err)
 		require.Equal(t, target, normalized)
-		_, err = urlvalidator.ValidateHTTPSURL("https://"+host+".attacker.example/coding/v1/usages", opts)
+		_, err = urlvalidator.ValidateHTTPSURL("https://"+host+".attacker.example/v1/models", opts)
 		require.Error(t, err)
 	}
 }

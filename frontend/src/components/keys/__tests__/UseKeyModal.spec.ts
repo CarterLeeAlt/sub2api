@@ -56,11 +56,11 @@ describe('UseKeyModal', () => {
       }
     })
 
-    const clientTabs = () => wrapper.find('nav[aria-label="Client"]').text()
+    const clientTabs = () => wrapper.find('nav[aria-label="客户端"]').text()
     expect(clientTabs()).toContain('keys.useKeyModal.cliTabs.codexCli')
     expect(clientTabs()).toContain('keys.useKeyModal.cliTabs.opencode')
 
-    const codexTab = wrapper.find('nav[aria-label="Client"]').findAll('button').find(
+    const codexTab = wrapper.find('nav[aria-label="客户端"]').findAll('button').find(
       (button) => button.text().includes('keys.useKeyModal.cliTabs.codexCli')
     )
     await codexTab!.trigger('click')
@@ -269,8 +269,8 @@ describe('UseKeyModal', () => {
     expect(parsedSettings.env).not.toHaveProperty('CLAUDE_CODE_ATTRIBUTION_HEADER')
     expect(wrapper.text()).toContain('keys.useKeyModal.claudeSettingsHint')
     expect(wrapper.text()).toContain('keys.useKeyModal.grok.claudeNote')
-    expect(wrapper.find('nav[aria-label="Client"]').classes()).toContain('min-w-max')
-    expect(wrapper.find('nav[aria-label="Client"]').element.parentElement?.classList.contains('overflow-x-auto')).toBe(true)
+    expect(wrapper.find('nav[aria-label="客户端"]').classes()).toContain('min-w-max')
+    expect(wrapper.find('nav[aria-label="客户端"]').element.parentElement?.classList.contains('overflow-x-auto')).toBe(true)
 
     const cmdTab = wrapper.findAll('button').find(
       (button) => button.text().trim() === 'Windows CMD'
@@ -960,7 +960,7 @@ describe('UseKeyModal', () => {
       .toContain('%userprofile%\\.codex\\codex-models.json')
   })
 
-  it.each(['anthropic', 'gemini', 'antigravity', 'grok', 'kimi', 'zhipu', 'deepseek', 'minimax', 'opencode_go'] as const)(
+  it.each(['anthropic', 'antigravity', 'grok', 'zhipu', 'deepseek'] as const)(
     'offers Codex catalog configuration for the %s routed group',
     async (platform) => {
       const wrapper = mount(UseKeyModal, {

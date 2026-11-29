@@ -15,7 +15,7 @@ import (
 )
 
 type tokenRefreshAccountRepo struct {
-	mockAccountRepoForGemini
+	accountRepositoryStub
 	updateCalls                  int
 	fullUpdateCalls              int
 	updateCredentialsCalls       int
@@ -97,7 +97,7 @@ func (r *tokenRefreshAccountRepo) GetByID(ctx context.Context, id int64) (*Accou
 		case <-timer.C:
 		}
 	}
-	account, err := r.mockAccountRepoForGemini.GetByID(ctx, id)
+	account, err := r.accountRepositoryStub.GetByID(ctx, id)
 	if err != nil || !r.snapshotReads {
 		return account, err
 	}
@@ -457,10 +457,10 @@ func TestTokenRefreshService_RefreshWithRetry_InvalidatesCache(t *testing.T) {
 			RetryBackoffSeconds: 0,
 		},
 	}
-	service := NewTokenRefreshService(repo, nil, nil, nil, nil, invalidator, nil, cfg, nil)
+	service := NewTokenRefreshService(repo, nil, nil, nil, invalidator, nil, cfg, nil)
 	account := &Account{
 		ID:       5,
-		Platform: PlatformGemini,
+		Platform: PlatformAntigravity,
 		Type:     AccountTypeOAuth,
 	}
 	refresher := &tokenRefresherStub{
@@ -487,10 +487,10 @@ func TestTokenRefreshService_RefreshWithRetry_InvalidatorErrorIgnored(t *testing
 			RetryBackoffSeconds: 0,
 		},
 	}
-	service := NewTokenRefreshService(repo, nil, nil, nil, nil, invalidator, nil, cfg, nil)
+	service := NewTokenRefreshService(repo, nil, nil, nil, invalidator, nil, cfg, nil)
 	account := &Account{
 		ID:       6,
-		Platform: PlatformGemini,
+		Platform: PlatformAntigravity,
 		Type:     AccountTypeOAuth,
 	}
 	refresher := &tokenRefresherStub{
@@ -513,10 +513,10 @@ func TestTokenRefreshService_RefreshWithRetry_NilInvalidator(t *testing.T) {
 			RetryBackoffSeconds: 0,
 		},
 	}
-	service := NewTokenRefreshService(repo, nil, nil, nil, nil, nil, nil, cfg, nil)
+	service := NewTokenRefreshService(repo, nil, nil, nil, nil, nil, cfg, nil)
 	account := &Account{
 		ID:       7,
-		Platform: PlatformGemini,
+		Platform: PlatformAntigravity,
 		Type:     AccountTypeOAuth,
 	}
 	refresher := &tokenRefresherStub{
@@ -540,7 +540,7 @@ func TestTokenRefreshService_RefreshWithRetry_Antigravity(t *testing.T) {
 			RetryBackoffSeconds: 0,
 		},
 	}
-	service := NewTokenRefreshService(repo, nil, nil, nil, nil, invalidator, nil, cfg, nil)
+	service := NewTokenRefreshService(repo, nil, nil, nil, invalidator, nil, cfg, nil)
 	account := &Account{
 		ID:       8,
 		Platform: PlatformAntigravity,
@@ -613,7 +613,7 @@ func TestTokenRefreshService_RefreshWithRetry_AntigravityClearsForceRefreshOnSuc
 			RetryBackoffSeconds: 0,
 		},
 	}
-	service := NewTokenRefreshService(repo, nil, nil, nil, nil, nil, nil, cfg, nil)
+	service := NewTokenRefreshService(repo, nil, nil, nil, nil, nil, cfg, nil)
 	until := time.Now().Add(10 * time.Minute)
 	account := &Account{
 		ID:                     3709,
@@ -650,7 +650,7 @@ func TestTokenRefreshService_RefreshWithRetry_AntigravityForceRefreshInvalidGran
 			RetryBackoffSeconds: 0,
 		},
 	}
-	service := NewTokenRefreshService(repo, nil, nil, nil, nil, nil, nil, cfg, nil)
+	service := NewTokenRefreshService(repo, nil, nil, nil, nil, nil, cfg, nil)
 	account := &Account{
 		ID:       3710,
 		Platform: PlatformAntigravity,
@@ -683,10 +683,10 @@ func TestTokenRefreshService_RefreshWithRetry_NonOAuthAccount(t *testing.T) {
 			RetryBackoffSeconds: 0,
 		},
 	}
-	service := NewTokenRefreshService(repo, nil, nil, nil, nil, invalidator, nil, cfg, nil)
+	service := NewTokenRefreshService(repo, nil, nil, nil, invalidator, nil, cfg, nil)
 	account := &Account{
 		ID:       9,
-		Platform: PlatformGemini,
+		Platform: PlatformAntigravity,
 		Type:     AccountTypeAPIKey, // 非 OAuth
 	}
 	refresher := &tokenRefresherStub{
@@ -711,7 +711,7 @@ func TestTokenRefreshService_RefreshWithRetry_OtherPlatformOAuth(t *testing.T) {
 			RetryBackoffSeconds: 0,
 		},
 	}
-	service := NewTokenRefreshService(repo, nil, nil, nil, nil, invalidator, nil, cfg, nil)
+	service := NewTokenRefreshService(repo, nil, nil, nil, invalidator, nil, cfg, nil)
 	account := &Account{
 		ID:       10,
 		Platform: PlatformOpenAI, // OpenAI OAuth 账户
@@ -738,7 +738,7 @@ func TestTokenRefreshService_RefreshWithRetry_UsesCredentialsUpdater(t *testing.
 			RetryBackoffSeconds: 0,
 		},
 	}
-	service := NewTokenRefreshService(repo, nil, nil, nil, nil, nil, nil, cfg, nil)
+	service := NewTokenRefreshService(repo, nil, nil, nil, nil, nil, cfg, nil)
 	resetAt := time.Now().Add(30 * time.Minute)
 	account := &Account{
 		ID:               17,
@@ -773,10 +773,10 @@ func TestTokenRefreshService_RefreshWithRetry_UpdateFailed(t *testing.T) {
 			RetryBackoffSeconds: 0,
 		},
 	}
-	service := NewTokenRefreshService(repo, nil, nil, nil, nil, invalidator, nil, cfg, nil)
+	service := NewTokenRefreshService(repo, nil, nil, nil, invalidator, nil, cfg, nil)
 	account := &Account{
 		ID:       11,
-		Platform: PlatformGemini,
+		Platform: PlatformAntigravity,
 		Type:     AccountTypeOAuth,
 	}
 	refresher := &tokenRefresherStub{
@@ -802,10 +802,10 @@ func TestTokenRefreshService_RefreshWithRetry_RefreshFailed(t *testing.T) {
 			RetryBackoffSeconds: 0,
 		},
 	}
-	service := NewTokenRefreshService(repo, nil, nil, nil, nil, invalidator, nil, cfg, nil)
+	service := NewTokenRefreshService(repo, nil, nil, nil, invalidator, nil, cfg, nil)
 	account := &Account{
 		ID:       12,
-		Platform: PlatformGemini,
+		Platform: PlatformAntigravity,
 		Type:     AccountTypeOAuth,
 	}
 	refresher := &tokenRefresherStub{
@@ -829,7 +829,7 @@ func TestTokenRefreshService_RefreshWithRetry_AntigravityRefreshFailed(t *testin
 			RetryBackoffSeconds: 0,
 		},
 	}
-	service := NewTokenRefreshService(repo, nil, nil, nil, nil, invalidator, nil, cfg, nil)
+	service := NewTokenRefreshService(repo, nil, nil, nil, invalidator, nil, cfg, nil)
 	account := &Account{
 		ID:       13,
 		Platform: PlatformAntigravity,
@@ -856,7 +856,7 @@ func TestTokenRefreshService_RefreshWithRetry_AntigravityNonRetryableError(t *te
 			RetryBackoffSeconds: 0,
 		},
 	}
-	service := NewTokenRefreshService(repo, nil, nil, nil, nil, invalidator, nil, cfg, nil)
+	service := NewTokenRefreshService(repo, nil, nil, nil, invalidator, nil, cfg, nil)
 	account := &Account{
 		ID:       14,
 		Platform: PlatformAntigravity,
@@ -884,11 +884,11 @@ func TestTokenRefreshService_RefreshWithRetry_ClearsTempUnschedulable(t *testing
 			RetryBackoffSeconds: 0,
 		},
 	}
-	service := NewTokenRefreshService(repo, nil, nil, nil, nil, invalidator, nil, cfg, tempCache)
+	service := NewTokenRefreshService(repo, nil, nil, nil, invalidator, nil, cfg, tempCache)
 	until := time.Now().Add(10 * time.Minute)
 	account := &Account{
 		ID:                     15,
-		Platform:               PlatformGemini,
+		Platform:               PlatformAntigravity,
 		Type:                   AccountTypeOAuth,
 		TempUnschedulableUntil: &until,
 	}
@@ -911,7 +911,6 @@ func TestTokenRefreshService_RefreshWithRetry_NonRetryableErrorAllPlatforms(t *t
 		name     string
 		platform string
 	}{
-		{name: "gemini", platform: PlatformGemini},
 		{name: "anthropic", platform: PlatformAnthropic},
 		{name: "openai", platform: PlatformOpenAI},
 		{name: "antigravity", platform: PlatformAntigravity},
@@ -927,7 +926,7 @@ func TestTokenRefreshService_RefreshWithRetry_NonRetryableErrorAllPlatforms(t *t
 					RetryBackoffSeconds: 0,
 				},
 			}
-			service := NewTokenRefreshService(repo, nil, nil, nil, nil, invalidator, nil, cfg, nil)
+			service := NewTokenRefreshService(repo, nil, nil, nil, invalidator, nil, cfg, nil)
 			account := &Account{
 				ID:       16,
 				Platform: tt.platform,
@@ -952,7 +951,7 @@ func TestTokenRefreshService_RefreshWithRetry_NoRefreshTokenDoesNotTempUnschedul
 			RetryBackoffSeconds: 0,
 		},
 	}
-	service := NewTokenRefreshService(repo, nil, nil, nil, nil, nil, nil, cfg, nil)
+	service := NewTokenRefreshService(repo, nil, nil, nil, nil, nil, cfg, nil)
 	account := &Account{
 		ID:       18,
 		Platform: PlatformOpenAI,
@@ -1003,7 +1002,7 @@ func TestIsNonRetryableRefreshError(t *testing.T) {
 
 // ========== Path A (refreshAPI) 测试用例 ==========
 
-// mockTokenCacheForRefreshAPI 用于 Path A 测试的 GeminiTokenCache mock
+// mockTokenCacheForRefreshAPI 用于 Path A 测试的 AccessTokenCache mock
 type mockTokenCacheForRefreshAPI struct {
 	lockResult   bool
 	lockErr      error
@@ -1036,7 +1035,7 @@ func (m *mockTokenCacheForRefreshAPI) ReleaseRefreshLock(_ context.Context, _ st
 }
 
 // buildPathAService 构建注入了 refreshAPI 的 service（Path A 测试辅助）
-func buildPathAService(repo *tokenRefreshAccountRepo, cache GeminiTokenCache, invalidator TokenCacheInvalidator) (*TokenRefreshService, *tokenRefresherStub) {
+func buildPathAService(repo *tokenRefreshAccountRepo, cache AccessTokenCache, invalidator TokenCacheInvalidator) (*TokenRefreshService, *tokenRefresherStub) {
 	for _, account := range repo.accountsByID {
 		if account != nil && account.Status == "" {
 			account.Status = StatusActive
@@ -1048,7 +1047,7 @@ func buildPathAService(repo *tokenRefreshAccountRepo, cache GeminiTokenCache, in
 			RetryBackoffSeconds: 0,
 		},
 	}
-	service := NewTokenRefreshService(repo, nil, nil, nil, nil, invalidator, nil, cfg, nil)
+	service := NewTokenRefreshService(repo, nil, nil, nil, invalidator, nil, cfg, nil)
 	refreshAPI := NewOAuthRefreshAPI(repo, cache)
 	service.SetRefreshAPI(refreshAPI)
 
@@ -1064,7 +1063,7 @@ func buildPathAService(repo *tokenRefreshAccountRepo, cache GeminiTokenCache, in
 func TestPathA_Success(t *testing.T) {
 	account := &Account{
 		ID:       100,
-		Platform: PlatformGemini,
+		Platform: PlatformAntigravity,
 		Type:     AccountTypeOAuth,
 		Status:   StatusActive,
 	}
@@ -1101,7 +1100,7 @@ func TestPathA_GrokSuccessPersistenceFailureContainsProviderWithoutRetryOrMutati
 		MaxRetries:          3,
 		RetryBackoffSeconds: 0,
 	}}
-	svc := NewTokenRefreshService(repo, nil, nil, nil, nil, nil, nil, cfg, nil)
+	svc := NewTokenRefreshService(repo, nil, nil, nil, nil, nil, cfg, nil)
 	svc.SetRefreshAPI(NewOAuthRefreshAPI(repo, nil))
 	refresher := &tokenRefresherStub{credentials: map[string]any{
 		"access_token":  "provider-access",
@@ -1139,7 +1138,7 @@ func TestPathA_GrokSuccessPublishesDurableSchedulingState(t *testing.T) {
 	repo.accountsByID = map[int64]*Account{account.ID: account}
 	scheduler := &tokenRefreshSchedulerCache{}
 	cfg := &config.Config{TokenRefresh: config.TokenRefreshConfig{MaxRetries: 1}}
-	svc := NewTokenRefreshService(repo, nil, nil, nil, nil, nil, scheduler, cfg, nil)
+	svc := NewTokenRefreshService(repo, nil, nil, nil, nil, scheduler, cfg, nil)
 	svc.SetRefreshAPI(NewOAuthRefreshAPI(repo, nil))
 	refresher := &tokenRefresherStub{credentials: map[string]any{
 		"access_token":  "provider-access",
@@ -1184,7 +1183,7 @@ func TestPathA_GrokCancelAfterSuccessCASUsesDetachedDurableStateAndInvalidatesCa
 	scheduler := &tokenRefreshSchedulerCache{}
 	cache := &mockTokenCacheForRefreshAPI{lockResult: true}
 	cfg := &config.Config{TokenRefresh: config.TokenRefreshConfig{MaxRetries: 1}}
-	svc := NewTokenRefreshService(repo, nil, nil, nil, nil, invalidator, scheduler, cfg, nil)
+	svc := NewTokenRefreshService(repo, nil, nil, nil, invalidator, scheduler, cfg, nil)
 	svc.SetRefreshAPI(NewOAuthRefreshAPI(repo, cache))
 	refresher := &tokenRefresherStub{credentials: map[string]any{
 		"access_token":  "provider-access",
@@ -1381,7 +1380,7 @@ func TestTokenRefreshService_OpenAIParentCancellationStillPersists(t *testing.T)
 func TestPathA_ParentCancellationAfterPersistStillSynchronizesCacheState(t *testing.T) {
 	account := &Account{
 		ID:       109,
-		Platform: PlatformGemini,
+		Platform: PlatformAntigravity,
 		Type:     AccountTypeOAuth,
 		Status:   StatusActive,
 	}
@@ -1408,7 +1407,7 @@ func TestPathA_ParentCancellationAfterPersistStillSynchronizesCacheState(t *test
 func TestPathA_LockHeld(t *testing.T) {
 	account := &Account{
 		ID:       101,
-		Platform: PlatformGemini,
+		Platform: PlatformAntigravity,
 		Type:     AccountTypeOAuth,
 		Status:   StatusActive,
 	}
@@ -1429,7 +1428,7 @@ func TestPathA_AlreadyRefreshed(t *testing.T) {
 	// NeedsRefresh 返回 false → RefreshIfNeeded 返回 {Refreshed: false}
 	account := &Account{
 		ID:       102,
-		Platform: PlatformGemini,
+		Platform: PlatformAntigravity,
 		Type:     AccountTypeOAuth,
 		Status:   StatusActive,
 	}
@@ -1469,7 +1468,7 @@ func (r *alwaysFreshRefresherStub) CacheKey(account *Account) string {
 func TestPathA_NonRetryableError(t *testing.T) {
 	account := &Account{
 		ID:       103,
-		Platform: PlatformGemini,
+		Platform: PlatformAntigravity,
 		Type:     AccountTypeOAuth,
 		Status:   StatusActive,
 	}
@@ -1495,7 +1494,7 @@ func TestPathA_NonRetryableError(t *testing.T) {
 func TestPathA_RetryableErrorExhausted(t *testing.T) {
 	account := &Account{
 		ID:       104,
-		Platform: PlatformGemini,
+		Platform: PlatformAntigravity,
 		Type:     AccountTypeOAuth,
 		Status:   StatusActive,
 	}
@@ -1510,7 +1509,7 @@ func TestPathA_RetryableErrorExhausted(t *testing.T) {
 			RetryBackoffSeconds: 0,
 		},
 	}
-	service := NewTokenRefreshService(repo, nil, nil, nil, nil, invalidator, nil, cfg, nil)
+	service := NewTokenRefreshService(repo, nil, nil, nil, invalidator, nil, cfg, nil)
 	refreshAPI := NewOAuthRefreshAPI(repo, cache)
 	service.SetRefreshAPI(refreshAPI)
 
@@ -1675,7 +1674,7 @@ func TestTokenRefreshService_GrokMissingConditionalMutationContractContainsProvi
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			svc := &TokenRefreshService{
-				accountRepo:   &mockAccountRepoForGemini{},
+				accountRepo:   &accountRepositoryStub{},
 				refreshPolicy: DefaultBackgroundRefreshPolicy(),
 				cfg:           &config.TokenRefreshConfig{MaxRetries: 1},
 			}
@@ -1779,7 +1778,7 @@ func TestTokenRefreshService_GrokConditionalMutationErrorsContainProviderCycle(t
 func TestPathA_DBUpdateFailed(t *testing.T) {
 	account := &Account{
 		ID:       105,
-		Platform: PlatformGemini,
+		Platform: PlatformAntigravity,
 		Type:     AccountTypeOAuth,
 		Status:   StatusActive,
 	}

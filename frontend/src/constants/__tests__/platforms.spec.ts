@@ -13,21 +13,14 @@ import { platformLabel } from '@/utils/platformColors'
 import { normalizePlatformQuotasMap, sanitizePlatformQuotasMap } from '@/api/admin/settings'
 import { platformQuotaPlatforms } from '@/api/admin/users'
 
-// 改为读取平台清单之前的平台字面量，加上之后内置登记的 Command Code。
+// 允许创建和分配额度的具体平台。
 const concretePlatforms = [
   'anthropic',
   'openai',
-  'gemini',
   'antigravity',
   'grok',
-  'kimi',
   'zhipu',
   'deepseek',
-  'minimax',
-  'opencode_go',
-  'typesafe',
-  'command_code',
-  'cline'
 ]
 
 describe('platform option catalogs', () => {
@@ -56,15 +49,15 @@ describe('platform catalog with a newly registered platform', () => {
     resetPlatformCatalog()
   })
 
-  it('keeps the built-in catalog equal to the legacy literals', () => {
+  it('contains the supported built-in platforms and routing precedence', () => {
     expect(listPlatformIds()).toEqual(concretePlatforms)
     expect(compositePrecedencePlatformIds()).toEqual([
-      'anthropic', 'gemini', 'openai', 'antigravity', 'grok',
-      'kimi', 'zhipu', 'deepseek', 'minimax', 'opencode_go', 'typesafe', 'command_code', 'cline'
+      'anthropic', 'openai', 'antigravity', 'grok',
+      'zhipu', 'deepseek'
     ])
     expect(CONCRETE_PLATFORM_OPTIONS.map((option) => option.label)).toEqual([
-      'Anthropic', 'OpenAI', 'Gemini', 'Antigravity', 'Grok',
-      'Kimi', 'Zhipu GLM', 'DeepSeek', 'MiniMax', 'OpenCode', 'TypeSafe / Jev', 'Command Code', 'Cline'
+      'Anthropic', 'OpenAI', 'Antigravity', 'Grok',
+      'Zhipu GLM', 'DeepSeek'
     ])
     expect(platformLabel('zhipu')).toBe('Zhipu GLM')
     expect(platformLabel('composite')).toBe('Composite')

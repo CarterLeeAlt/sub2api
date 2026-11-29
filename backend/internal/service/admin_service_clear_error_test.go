@@ -11,7 +11,7 @@ import (
 )
 
 type accountRepoStubForClearAccountError struct {
-	mockAccountRepoForGemini
+	accountRepositoryStub
 	account                  *Account
 	clearErrorCalls          int
 	clearRateLimitCalls      int

@@ -23,7 +23,7 @@ func TestAdminService_EnsureOpenAIPrivacy_RetriesNonSuccessModes(t *testing.T) {
 
 			privacyCalls := 0
 			svc := &adminServiceImpl{
-				accountRepo: &mockAccountRepoForGemini{},
+				accountRepo: &accountRepositoryStub{},
 				privacyClientFactory: func(proxyURL string) (*req.Client, error) {
 					privacyCalls++
 					return nil, errors.New("factory failed")
@@ -53,7 +53,7 @@ func TestAdminService_EnsureOpenAIPrivacy_RetriesNonSuccessModes(t *testing.T) {
 func TestAdminService_EnsureOpenAIPrivacy_RetriesUnknownMode(t *testing.T) {
 	privacyCalls := 0
 	svc := &adminServiceImpl{
-		accountRepo: &mockAccountRepoForGemini{},
+		accountRepo: &accountRepositoryStub{},
 		privacyClientFactory: func(proxyURL string) (*req.Client, error) {
 			privacyCalls++
 			return nil, errors.New("factory failed")
@@ -80,7 +80,7 @@ func TestAdminService_EnsureOpenAIPrivacy_RetriesUnknownMode(t *testing.T) {
 func TestAdminService_EnsureOpenAIPrivacy_SkipsConfirmedSuccess(t *testing.T) {
 	privacyCalls := 0
 	svc := &adminServiceImpl{
-		accountRepo: &mockAccountRepoForGemini{},
+		accountRepo: &accountRepositoryStub{},
 		privacyClientFactory: func(proxyURL string) (*req.Client, error) {
 			privacyCalls++
 			return nil, errors.New("must not be called")
@@ -121,7 +121,7 @@ func TestAdminService_EnsureOpenAIPrivacy_DoesNotMaskPersistenceFailure(t *testi
 }
 
 type privacyUpdateErrorAccountRepo struct {
-	mockAccountRepoForGemini
+	accountRepositoryStub
 	err error
 }
 
@@ -184,7 +184,7 @@ func TestAdminService_CreateAccount_SkipsFallbackWhenCallerOwnsPrivacy(t *testin
 }
 
 type privacyCreateAccountRepo struct {
-	mockAccountRepoForGemini
+	accountRepositoryStub
 	updates chan map[string]any
 }
 
@@ -212,7 +212,7 @@ func TestTokenRefreshService_ensureOpenAIPrivacy_RetriesNonSuccessModes(t *testi
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
 
-			service := NewTokenRefreshService(&tokenRefreshAccountRepo{}, nil, nil, nil, nil, nil, nil, cfg, nil)
+			service := NewTokenRefreshService(&tokenRefreshAccountRepo{}, nil, nil, nil, nil, nil, cfg, nil)
 			privacyCalls := 0
 			service.SetPrivacyDeps(func(proxyURL string) (*req.Client, error) {
 				privacyCalls++

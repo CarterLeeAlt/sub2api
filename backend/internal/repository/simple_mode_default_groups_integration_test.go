@@ -30,13 +30,12 @@ func TestEnsureSimpleModeDefaultGroups_CreatesMissingDefaults(t *testing.T) {
 
 	assertGroupExists(service.PlatformAnthropic + "-default")
 	assertGroupExists(service.PlatformOpenAI + "-default")
-	assertGroupExists(service.PlatformGemini + "-default")
+	assertGroupExists(service.PlatformGrok + "-default")
 	assertGroupExists(service.PlatformAntigravity + "-default-1")
 	assertGroupExists(service.PlatformAntigravity + "-default-2")
 
 	for _, name := range []string{
 		service.PlatformGrok + "-default",
-		service.PlatformGemini + "-default",
 		service.PlatformAntigravity + "-default-1",
 		service.PlatformAntigravity + "-default-2",
 	} {

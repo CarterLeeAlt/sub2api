@@ -18,19 +18,52 @@ import (
 	"github.com/tidwall/gjson"
 )
 
-// 取自 https://api.commandcode.ai/provider/v1/models 的片段（2026-09-26）。
-const commandCodeModelsSample = `{"object":"list","data":[
+// 模型目录包含多种原生协议、未知协议与无端点条目。
+const modelProtocolCatalogSample = `{"object":"list","data":[
 	{"id":"claude-sonnet-4-6","supported_endpoints":["/messages"]},
 	{"id":"gpt-5.5","supported_endpoints":["/chat/completions","/responses"]},
 	{"id":"deepseek/deepseek-v4-flash","supported_endpoints":["/chat/completions","/responses"]},
 	{"id":"deepseek/deepseek-v4-flash-fast","supported_endpoints":["/chat/completions"]},
 	{"id":"zai-org/GLM-5.3","supported_endpoints":["/chat/completions","/responses"]},
-	{"id":"typesafe/jev","supported_endpoints":["/systemone"]},
+	{"id":"unsupported-model","supported_endpoints":["/unsupported"]},
 	{"id":"no-endpoints"}
 ]}`
 
+func modelCatalogTestAccount(t *testing.T, id int64) *Account {
+	t.Helper()
+	const platform = "test_model_catalog"
+	previous, exists := providerProfiles[platform]
+	providerProfiles[platform] = &ProviderProfile{
+		Platform: platform, DefaultMode: AccountModePayG,
+		Routing: ProviderRoutingByModel, ModelCatalog: true,
+		Modes: map[string]ProviderEndpoints{AccountModePayG: {
+			BaseURLs: map[string]string{
+				APIProtocolChatCompletions: "https://catalog.example/provider/v1",
+				APIProtocolResponses:       "https://catalog.example/provider/v1",
+				APIProtocolAnthropic:       "https://catalog.example/provider",
+			},
+			ProtocolRules: []ProtocolRule{
+				{Pattern: "gpt-*", Protocol: APIProtocolResponses},
+				{Pattern: "claude-*", Protocol: APIProtocolAnthropic},
+			},
+		}},
+	}
+	t.Cleanup(func() {
+		if exists {
+			providerProfiles[platform] = previous
+		} else {
+			delete(providerProfiles, platform)
+		}
+	})
+	return &Account{
+		ID: id, Name: "catalog", Platform: platform, Type: AccountTypeAPIKey,
+		Status: StatusActive, Concurrency: 1,
+		Credentials: map[string]any{"api_key": "user_test_key", "api_protocol": APIProtocolAdaptive},
+	}
+}
+
 func TestParseModelProtocolCatalog(t *testing.T) {
-	models, err := parseModelProtocolCatalog([]byte(commandCodeModelsSample))
+	models, err := parseModelProtocolCatalog([]byte(modelProtocolCatalogSample))
 	require.NoError(t, err)
 	require.Equal(t, map[string][]string{
 		"claude-sonnet-4-6":               {APIProtocolAnthropic},
@@ -49,7 +82,7 @@ func TestModelProtocolCatalogLookupRefreshesInBackground(t *testing.T) {
 		var catalog modelProtocolCatalog
 		const key = "https://catalog.example/v1/models"
 		now := time.Now()
-		models, err := parseModelProtocolCatalog([]byte(commandCodeModelsSample))
+		models, err := parseModelProtocolCatalog([]byte(modelProtocolCatalogSample))
 		require.NoError(t, err)
 		catalog.store(key, models, nil, now)
 		var refreshes atomic.Int32
@@ -127,7 +160,7 @@ func TestModelProtocolCatalogFirstLoadSharesWaitDeadline(t *testing.T) {
 func TestModelProtocolCatalogFirstLoadWaitsForRefresh(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		const key = "https://catalog.example/v1/models"
-		models, err := parseModelProtocolCatalog([]byte(commandCodeModelsSample))
+		models, err := parseModelProtocolCatalog([]byte(modelProtocolCatalogSample))
 		require.NoError(t, err)
 		var loaded modelProtocolCatalog
 		release := make(chan struct{})
@@ -188,18 +221,18 @@ func TestModelProtocolCatalogFirstLoadWaitRespondsToCancellation(t *testing.T) {
 
 // 官方默认地址和自定义上游均按账号隔离；请求头与转发一致。
 func TestModelProtocolCatalogKeyAndHeaders(t *testing.T) {
-	official := commandCodeTestAccount(21)
+	official := modelCatalogTestAccount(t, 21)
 	base := official.GetCNProtocolBaseURL(APIProtocolChatCompletions)
 	url := buildOpenAIModelsURL(base)
-	require.Equal(t, "https://api.commandcode.ai/provider/v1/models", url)
+	require.Equal(t, "https://catalog.example/provider/v1/models", url)
 	require.Equal(t, url+"#account=21", modelProtocolCatalogKey(official, url))
-	require.Equal(t, url+"#account=22", modelProtocolCatalogKey(commandCodeTestAccount(22), url))
+	require.Equal(t, url+"#account=22", modelProtocolCatalogKey(modelCatalogTestAccount(t, 22), url))
 
 	headers := modelProtocolCatalogHeaders(official, url)
 	require.Equal(t, "Bearer user_test_key", headers.Get("Authorization"))
-	require.Equal(t, CodexCanonicalUserAgent(), headers.Get("User-Agent"), "official host gets the canonical UA like forwarding")
+	require.Empty(t, headers.Get("User-Agent"))
 
-	custom := commandCodeTestAccount(23)
+	custom := modelCatalogTestAccount(t, 23)
 	custom.Credentials["api_base_urls"] = map[string]any{APIProtocolChatCompletions: "https://relay.example/v1"}
 	custom.Credentials["header_override_enabled"] = true
 	custom.Credentials["header_overrides"] = map[string]any{"X-Tenant": "t-1"}
@@ -250,7 +283,7 @@ func TestModelProtocolCatalogOfficialAccountsAreIsolated(t *testing.T) {
 			upstream := &modelCatalogAccountUpstream{failureStatus: tc.status, failureErr: tc.err}
 			svc := &OpenAIGatewayService{cfg: rawChatCompletionsTestConfig(), httpUpstream: upstream}
 			id := time.Now().UnixNano()
-			bad, chat, responses := commandCodeTestAccount(id), commandCodeTestAccount(id+1), commandCodeTestAccount(id+2)
+			bad, chat, responses := modelCatalogTestAccount(t, id), modelCatalogTestAccount(t, id+1), modelCatalogTestAccount(t, id+2)
 			bad.Credentials["api_key"] = "invalid-key"
 			responses.Credentials["header_override_enabled"] = true
 			responses.Credentials["header_overrides"] = map[string]any{"X-Tenant": "responses-tenant"}
@@ -278,8 +311,8 @@ func TestModelProtocolCatalogOfficialAccountsAreIsolated(t *testing.T) {
 	}
 }
 
-func TestCommandCodeModelProtocolSetUsesCatalog(t *testing.T) {
-	account := commandCodeTestAccount(11)
+func TestModelProtocolSetUsesCatalog(t *testing.T) {
+	account := modelCatalogTestAccount(t, 11)
 	both := []string{APIProtocolChatCompletions, APIProtocolResponses}
 
 	// 目录声明两种协议：入站同协议直通；Anthropic 入站走首选（内置规则没有命中时为 Chat Completions）。
@@ -318,16 +351,16 @@ func TestProtocolRulesWithProtocolSets(t *testing.T) {
 	bad := map[string]any{"protocol_rules": []any{map[string]any{"pattern": "gpt-*", "protocols": []any{"responses", "bogus"}}}}
 	require.Error(t, NormalizeProtocolRulesCredentials(bad))
 
-	// 单一协议规则（OpenCode）不受影响：与入站无关。
-	openCode := &Account{Platform: PlatformOpenCodeGo, Type: AccountTypeAPIKey, Credentials: map[string]any{"api_key": "k"}}
+	// 单一协议规则与入站协议无关。
+	account := modelCatalogTestAccount(t, 12)
 	for _, inbound := range []string{APIProtocolChatCompletions, APIProtocolResponses, APIProtocolAnthropic} {
-		require.Equal(t, APIProtocolResponses, resolveUpstreamProtocol(openCode, inbound, "gpt-5.5", nil), inbound)
-		require.Equal(t, APIProtocolChatCompletions, resolveUpstreamProtocol(openCode, inbound, "glm-5.3", nil), inbound)
+		require.Equal(t, APIProtocolResponses, resolveUpstreamProtocol(account, inbound, "gpt-5.5", nil), inbound)
+		require.Equal(t, APIProtocolChatCompletions, resolveUpstreamProtocol(account, inbound, "glm-5.3", nil), inbound)
 	}
 }
 
 // 经真实入口验证：目录声明模型支持入站协议时原样直通，不做协议转换。
-func TestCommandCodeGatewayPassesThroughCatalogProtocols(t *testing.T) {
+func TestGatewayPassesThroughCatalogProtocols(t *testing.T) {
 	type observation struct {
 		url  string
 		body []byte
@@ -340,8 +373,8 @@ func TestCommandCodeGatewayPassesThroughCatalogProtocols(t *testing.T) {
 	forward := func(t *testing.T, ingress routingMatrixIngress, model string, catalog map[string][]string) observation {
 		t.Helper()
 		seq++
-		base := fmt.Sprintf("http://cc-%s-%d.example", strings.ReplaceAll(t.Name(), "/", "-"), seq)
-		account := commandCodeTestAccount(12)
+		base := fmt.Sprintf("http://catalog-%s-%d.example", strings.ReplaceAll(t.Name(), "/", "-"), seq)
+		account := modelCatalogTestAccount(t, 12)
 		account.Credentials["api_base_urls"] = map[string]any{
 			APIProtocolChatCompletions: base + "/provider/v1",
 			APIProtocolResponses:       base + "/provider/v1",
@@ -390,10 +423,10 @@ func TestCommandCodeGatewayPassesThroughCatalogProtocols(t *testing.T) {
 
 // 目录缺失时网关拉取目录，首个请求即按目录分流；自定义上游按账号各自拉取，并带上
 // 账号的请求头覆写。
-func TestCommandCodeGatewayFetchesModelCatalog(t *testing.T) {
-	base := fmt.Sprintf("http://cc-fetch-%d.example/provider/v1", time.Now().UnixNano())
+func TestGatewayFetchesModelCatalog(t *testing.T) {
+	base := fmt.Sprintf("http://catalog-fetch-%d.example/provider/v1", time.Now().UnixNano())
 	newAccount := func(id int64) *Account {
-		account := commandCodeTestAccount(id)
+		account := modelCatalogTestAccount(t, id)
 		account.Credentials["api_base_urls"] = map[string]any{
 			APIProtocolChatCompletions: base,
 			APIProtocolResponses:       base,
@@ -403,8 +436,8 @@ func TestCommandCodeGatewayFetchesModelCatalog(t *testing.T) {
 		account.Credentials["header_overrides"] = map[string]any{"X-Tenant": fmt.Sprintf("t-%d", id)}
 		return account
 	}
-	upstream := &commandCodeAlphaUpstream{responses: map[string]commandCodeAlphaResponse{
-		"/provider/v1/models": {status: 200, body: commandCodeModelsSample},
+	upstream := &pathResponseUpstream{responses: map[string]pathResponse{
+		"/provider/v1/models": {status: 200, body: modelProtocolCatalogSample},
 	}}
 	svc := &OpenAIGatewayService{cfg: rawChatCompletionsTestConfig(), httpUpstream: upstream}
 	both := []string{APIProtocolChatCompletions, APIProtocolResponses}

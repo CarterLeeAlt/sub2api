@@ -121,8 +121,8 @@ func TestWithSingleAntigravityAccountGroupProbe_CountsOnlyAntigravityAccounts(t 
 		accounts []Account
 		want     bool
 	}{
-		{name: "no antigravity accounts", accounts: []Account{probeTestAccount(1, PlatformGemini)}, want: false},
-		{name: "single antigravity account", accounts: []Account{probeTestAccount(1, PlatformAntigravity), probeTestAccount(2, PlatformGemini)}, want: true},
+		{name: "no antigravity accounts", accounts: []Account{probeTestAccount(1, PlatformOpenAI)}, want: false},
+		{name: "single antigravity account", accounts: []Account{probeTestAccount(1, PlatformAntigravity), probeTestAccount(2, PlatformOpenAI)}, want: true},
 		{name: "two antigravity accounts", accounts: []Account{probeTestAccount(1, PlatformAntigravity), probeTestAccount(2, PlatformAntigravity)}, want: false},
 	}
 	for _, tt := range tests {

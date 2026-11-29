@@ -162,7 +162,7 @@ describe('ModelWhitelistSelector', () => {
     resetPlatformCatalog()
   })
 
-  it.each(['anthropic', 'openai', 'gemini', 'antigravity', 'grok', 'kimi', 'zhipu', 'deepseek', 'minimax', 'opencode_go', 'command_code', 'cline'])(
+  it.each(['anthropic', 'openai', 'antigravity', 'grok', 'zhipu', 'deepseek'])(
     'supports upstream sync for %s saved accounts and creation previews',
     (platform) => {
       const wrappers = [
@@ -176,7 +176,7 @@ describe('ModelWhitelistSelector', () => {
     }
   )
 
-  it.each(['typesafe', 'unregistered'])(
+  it.each(['gemini', 'kimi', 'minimax', 'typesafe', 'opencode_go', 'command_code', 'cline', 'unregistered'])(
     'hides upstream sync for unsupported %s saved accounts and creation previews',
     (platform) => {
       const wrappers = [
@@ -339,7 +339,7 @@ describe('ModelWhitelistSelector', () => {
       code: 'BAD_REQUEST',
       message: 'Vertex API key accounts do not support upstream model listing'
     })
-    const wrapper = mountSelector({ platform: 'gemini', accountId: 174 })
+    const wrapper = mountSelector({ platform: 'antigravity', accountId: 174 })
 
     const syncButton = wrapper
       .findAll('button')
@@ -525,13 +525,13 @@ describe('ModelWhitelistSelector', () => {
     expect(wrapper.emitted('upstream-sync-finished')).toHaveLength(1)
   })
 
-  it('shows the upstream sync button for OpenCode Go create-account credentials', () => {
+  it('shows the upstream sync button for DeepSeek create-account credentials', () => {
     const wrapper = mountSelector({
-      platform: 'opencode_go',
+      platform: 'deepseek',
       syncCredentials: {
-        platform: 'opencode_go',
+        platform: 'deepseek',
         type: 'apikey',
-        base_url: 'https://opencode.ai/zen/go/v1',
+        base_url: 'https://api.deepseek.com',
         api_key: 'sk-test',
       },
     })

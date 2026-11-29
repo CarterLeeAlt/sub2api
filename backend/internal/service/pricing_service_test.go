@@ -807,12 +807,11 @@ func TestDefaultPricingIncludesGemini4ArgonRates(t *testing.T) {
 			require.InDelta(t, tc.input, pricing.InputCostPerToken, 1e-15)
 			require.InDelta(t, tc.output, pricing.OutputCostPerToken, 1e-15)
 			require.InDelta(t, tc.read, pricing.CacheReadInputTokenCost, 1e-15)
-			// Priority 档为标准价的 1.8 倍；单一价档不分提示词长度，显式缓存不可用故无存储价。
+			// Priority 档为标准价的 1.8 倍，单一价档不分提示词长度。
 			require.InDelta(t, tc.input*1.8, pricing.InputCostPerTokenPriority, 1e-15)
 			require.InDelta(t, tc.output*1.8, pricing.OutputCostPerTokenPriority, 1e-15)
 			require.InDelta(t, tc.read*1.8, pricing.CacheReadInputTokenCostPriority, 1e-15)
 			require.Zero(t, pricing.LongContextInputTokenThreshold)
-			require.Zero(t, pricing.CacheStorageCostPerTokenPerHour)
 		})
 	}
 	require.Contains(t, pricingSvc.ListModelNamesByProvider("gemini"), "gemini-4-argon")
@@ -858,12 +857,11 @@ func TestDefaultPricingIncludesGemini4HydrogenRates(t *testing.T) {
 	require.InDelta(t, 1.5e-6, pricing.InputCostPerToken, 1e-15)
 	require.InDelta(t, 7.5e-6, pricing.OutputCostPerToken, 1e-15)
 	require.InDelta(t, 0.075e-6, pricing.CacheReadInputTokenCost, 1e-15)
-	// Priority 档为标准价的 1.8 倍；单一价档不分提示词长度，显式缓存不可用故无存储价。
+	// Priority 档为标准价的 1.8 倍，单一价档不分提示词长度。
 	require.InDelta(t, 2.7e-6, pricing.InputCostPerTokenPriority, 1e-15)
 	require.InDelta(t, 13.5e-6, pricing.OutputCostPerTokenPriority, 1e-15)
 	require.InDelta(t, 0.135e-6, pricing.CacheReadInputTokenCostPriority, 1e-15)
 	require.Zero(t, pricing.LongContextInputTokenThreshold)
-	require.Zero(t, pricing.CacheStorageCostPerTokenPerHour)
 	require.Contains(t, pricingSvc.ListModelNamesByProvider("gemini"), "gemini-4-hydrogen")
 }
 

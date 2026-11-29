@@ -87,7 +87,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import * as api from '@/api/admin/adminAccessKeys'
 import type { AccessRule, AdminKey, AdminKeyInput, Permission } from '@/api/admin/adminAccessKeys'
@@ -98,7 +98,7 @@ import TotpStepUpDialog from '@/components/auth/TotpStepUpDialog.vue'
 import { useAdminAccessKeyPermissions } from '@/composables/useAdminAccessKeyPermissions'
 import { isStepUpCancelled, useStepUp } from '@/composables/useStepUp'
 
-const { t, locale } = useI18n()
+const { t } = useI18n()
 const { permissionLabel, permissionCategory } = useAdminAccessKeyPermissions()
 const stepUp = useStepUp()
 const items = ref<AdminKey[]>([])
@@ -118,12 +118,6 @@ const ips = ref('')
 const fullAccessPrompt = ref(false)
 const fullAccessPhrase = ref('')
 const fullAccessConfirmed = ref(false)
-// 切换语言后重新阅读当前语言的风险说明，不能复用尚未保存的扩权确认。
-watch(locale, () => {
-  if (fullAccessConfirmed.value && draft.value) draft.value.policy.full_access = false
-  fullAccessConfirmed.value = false
-  cancelFullAccess()
-})
 const accountTypes = ['oauth', 'setup-token', 'apikey', 'upstream', 'bedrock', 'service_account']
 const accountPermissions = computed(() => permissions.value.filter(p => p.scope === 'account'))
 const groupPermissions = computed(() => permissions.value.filter(p => p.scope === 'group'))

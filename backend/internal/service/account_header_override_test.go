@@ -28,17 +28,12 @@ func TestIsHeaderOverrideEligible(t *testing.T) {
 	}{
 		{"anthropic apikey", PlatformAnthropic, AccountTypeAPIKey, true},
 		{"openai apikey", PlatformOpenAI, AccountTypeAPIKey, true},
-		{"kimi apikey", PlatformKimi, AccountTypeAPIKey, true},
 		{"zhipu apikey", PlatformZhipu, AccountTypeAPIKey, true},
 		{"deepseek apikey", PlatformDeepseek, AccountTypeAPIKey, true},
-		{"opencode go apikey", PlatformOpenCodeGo, AccountTypeAPIKey, true},
 		{"anthropic oauth", PlatformAnthropic, AccountTypeOAuth, false},
 		{"openai oauth", PlatformOpenAI, AccountTypeOAuth, false},
-		{"kimi oauth", PlatformKimi, AccountTypeOAuth, false},
 		{"zhipu oauth", PlatformZhipu, AccountTypeOAuth, false},
 		{"deepseek oauth", PlatformDeepseek, AccountTypeOAuth, false},
-		{"opencode go oauth", PlatformOpenCodeGo, AccountTypeOAuth, false},
-		{"gemini apikey", PlatformGemini, AccountTypeAPIKey, false},
 		{"grok apikey", PlatformGrok, AccountTypeAPIKey, true},
 		{"grok oauth", PlatformGrok, AccountTypeOAuth, true},
 		{"antigravity apikey", PlatformAntigravity, AccountTypeAPIKey, false},
@@ -76,7 +71,7 @@ func TestIsHeaderOverrideEnabled(t *testing.T) {
 	require.False(t, headerOverrideTestAccount(PlatformAnthropic, AccountTypeOAuth, map[string]any{
 		credKeyHeaderOverrideEnabled: true,
 	}).IsHeaderOverrideEnabled())
-	require.False(t, headerOverrideTestAccount(PlatformGemini, AccountTypeAPIKey, map[string]any{
+	require.False(t, headerOverrideTestAccount(PlatformAntigravity, AccountTypeAPIKey, map[string]any{
 		credKeyHeaderOverrideEnabled: true,
 	}).IsHeaderOverrideEnabled())
 }

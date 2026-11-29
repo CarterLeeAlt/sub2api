@@ -69,7 +69,7 @@ func TestMessagesEffortPolicyBinding(t *testing.T) {
 }
 
 func TestMessagesEffortPolicyBindingCNTargetsOmitted(t *testing.T) {
-	for _, target := range []string{service.PlatformKimi, service.PlatformZhipu, service.PlatformDeepseek, service.PlatformMiniMax} {
+	for _, target := range []string{service.PlatformZhipu, service.PlatformDeepseek} {
 		for _, platform := range []string{target, service.PlatformComposite, service.PlatformOpenAI} {
 			for _, preference := range []string{
 				``,

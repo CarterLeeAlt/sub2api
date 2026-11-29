@@ -63,13 +63,12 @@ func TestIsOllamaCloudRawChatCompletionsAccount(t *testing.T) {
 		require.False(t, isOllamaCloudRawChatCompletionsAccount(account))
 	})
 
-	t.Run("OpenCode Go extra", func(t *testing.T) {
+	t.Run("custom relay", func(t *testing.T) {
 		t.Parallel()
 		account := rawChatCompletionsTestAccount()
-		account.Credentials["base_url"] = "https://opencode.ai/zen/go/v1"
+		account.Credentials["base_url"] = "https://relay.example/v1"
 		account.Extra = map[string]any{
 			openai_compat.ExtraKeyResponsesMode: string(openai_compat.ResponsesSupportModeForceChatCompletions),
-			"opencode_go_usage_auto_refresh":    true,
 		}
 		require.False(t, isOllamaCloudRawChatCompletionsAccount(account))
 	})
@@ -166,14 +165,13 @@ func TestApplyOllamaCloudRawChatCompletionsLeavesForeignAccountsUnchanged(t *tes
 		openai_compat.ExtraKeyResponsesMode: string(openai_compat.ResponsesSupportModeForceChatCompletions),
 	}
 
-	opencode := rawChatCompletionsTestAccount()
-	opencode.Credentials["base_url"] = "https://opencode.ai/zen/go/v1"
-	opencode.Extra = map[string]any{
+	relay := rawChatCompletionsTestAccount()
+	relay.Credentials["base_url"] = "https://relay.example/v1"
+	relay.Extra = map[string]any{
 		openai_compat.ExtraKeyResponsesMode: string(openai_compat.ResponsesSupportModeForceChatCompletions),
-		"opencode_go_usage_auto_refresh":    true,
 	}
 
-	for _, account := range []*Account{official, opencode} {
+	for _, account := range []*Account{official, relay} {
 		require.Equal(t, reqBody, applyOllamaCloudRawChatCompletionsRequest(account, reqBody))
 		require.Equal(t, respBody, applyOllamaCloudRawChatCompletionsResponse(account, respBody))
 		require.Equal(t, sseLine, applyOllamaCloudRawChatCompletionsSSELine(account, sseLine))

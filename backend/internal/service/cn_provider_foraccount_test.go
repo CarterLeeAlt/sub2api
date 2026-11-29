@@ -43,10 +43,8 @@ func TestValidateCodingPlanAccount_Matrix(t *testing.T) {
 	}{
 		{name: "nil", account: nil, wantReason: "CN_QUOTA_ACCOUNT_NOT_FOUND"},
 		{name: "non cn provider", account: &Account{ID: 3, Platform: PlatformAnthropic}, wantReason: "CN_QUOTA_INVALID_PLATFORM"},
-		{name: "payg has no quota endpoint", account: paygAccount(PlatformKimi), wantReason: "CN_QUOTA_NOT_CODING_PLAN"},
-		{name: "kimi coding ok", account: codingAccount(PlatformKimi)},
+		{name: "payg has no quota endpoint", account: paygAccount(PlatformZhipu), wantReason: "CN_QUOTA_NOT_CODING_PLAN"},
 		{name: "zhipu coding ok", account: codingAccount(PlatformZhipu)},
-		{name: "minimax coding ok", account: codingAccount(PlatformMiniMax)},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -68,8 +66,7 @@ func TestValidatePayGAccount_Matrix(t *testing.T) {
 	}{
 		{name: "nil", account: nil, wantReason: "CN_BALANCE_ACCOUNT_NOT_FOUND"},
 		{name: "non cn provider", account: &Account{ID: 3, Platform: PlatformAnthropic}, wantReason: "CN_BALANCE_INVALID_PLATFORM"},
-		{name: "coding has no balance endpoint", account: codingAccount(PlatformKimi), wantReason: "CN_BALANCE_CODING_PLAN"},
-		{name: "kimi payg ok", account: paygAccount(PlatformKimi)},
+		{name: "coding has no balance endpoint", account: codingAccount(PlatformZhipu), wantReason: "CN_BALANCE_CODING_PLAN"},
 		{name: "deepseek payg ok", account: paygAccount(PlatformDeepseek)},
 	}
 	for _, tc := range cases {
@@ -90,7 +87,7 @@ func TestCNProviderQuotaService_QueryUsageForAccount_RejectsInvalidAccount(t *te
 	upstream := &recordingHTTPUpstream{}
 	svc := NewCNProviderQuotaService(repo, nil, upstream, nil)
 
-	_, err := svc.QueryUsageForAccount(context.Background(), paygAccount(PlatformKimi))
+	_, err := svc.QueryUsageForAccount(context.Background(), paygAccount(PlatformZhipu))
 	requireReason(t, err, "CN_QUOTA_NOT_CODING_PLAN")
 	require.Zero(t, upstream.calls)
 
@@ -104,7 +101,7 @@ func TestCNProviderBalanceService_QueryBalanceForAccount_RejectsInvalidAccount(t
 	upstream := &recordingHTTPUpstream{}
 	svc := NewCNProviderBalanceService(repo, nil, upstream, nil)
 
-	_, err := svc.QueryBalanceForAccount(context.Background(), codingAccount(PlatformKimi))
+	_, err := svc.QueryBalanceForAccount(context.Background(), codingAccount(PlatformZhipu))
 	requireReason(t, err, "CN_BALANCE_CODING_PLAN")
 	require.Zero(t, upstream.calls)
 
@@ -116,7 +113,7 @@ func TestCNProviderBalanceService_QueryBalanceForAccount_RejectsInvalidAccount(t
 // ID 入口与 ForAccount 入口对同一账号的行为一致（loadCodingPlanAccount 的
 // 加载后校验 = validateCodingPlanAccount；余额侧对称）。
 func TestCNProviderServices_IDEntryAppliesSameValidation(t *testing.T) {
-	repo := &fakeCNProbeAccountRepo{account: paygAccount(PlatformKimi)}
+	repo := &fakeCNProbeAccountRepo{account: paygAccount(PlatformZhipu)}
 	upstream := &recordingHTTPUpstream{}
 	svc := NewCNProviderQuotaService(repo, nil, upstream, nil)
 

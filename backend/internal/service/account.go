@@ -15,9 +15,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/domain"
-	"github.com/Wei-Shaw/sub2api/internal/pkg/geminicli"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai_compat"
-	"github.com/Wei-Shaw/sub2api/internal/pkg/typesafe"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/xai"
 )
 
@@ -281,27 +279,15 @@ func (a *Account) IsPrivacySet() bool {
 	}
 }
 
-func (a *Account) IsGemini() bool {
-	return a.Platform == PlatformGemini
-}
-
 func (a *Account) IsGrok() bool {
 	return a.Platform == PlatformGrok
-}
-
-func (a *Account) IsTypeSafe() bool {
-	return a != nil && a.Platform == PlatformTypeSafe
 }
 
 func (a *Account) IsGrokOAuth() bool {
 	return a.IsGrok() && a.Type == AccountTypeOAuth
 }
 
-// IsKimi / IsZhipu / IsDeepseek 标识国产 OpenAI 兼容供应商账号。
-func (a *Account) IsKimi() bool {
-	return a.Platform == PlatformKimi
-}
-
+// IsZhipu / IsDeepseek 标识国产 OpenAI 兼容供应商账号。
 func (a *Account) IsZhipu() bool {
 	return a.Platform == PlatformZhipu
 }
@@ -310,11 +296,7 @@ func (a *Account) IsDeepseek() bool {
 	return a.Platform == PlatformDeepseek
 }
 
-func (a *Account) IsMiniMax() bool {
-	return a.Platform == PlatformMiniMax
-}
-
-// IsCNProvider 报告是否为国产 OpenAI 兼容供应商（kimi/zhipu/deepseek/minimax）。
+// IsCNProvider 报告是否为国产 OpenAI 兼容供应商（zhipu/deepseek）。
 func (a *Account) IsCNProvider() bool {
 	return a != nil && IsCNProvider(a.Platform)
 }
@@ -324,46 +306,6 @@ func (a *Account) IsCNProvider() bool {
 // 兼容上游，也经 OpenAI 网关转发。OpenCode 同样经 OpenAI 网关按模型分流。
 func (a *Account) IsOpenAICompatible() bool {
 	return a != nil && domain.UsesOpenAIGateway(a.Platform)
-}
-
-func (a *Account) GeminiOAuthType() string {
-	if a.Platform != PlatformGemini || a.Type != AccountTypeOAuth {
-		return ""
-	}
-	oauthType := strings.TrimSpace(a.GetCredential("oauth_type"))
-	if oauthType == "" && strings.TrimSpace(a.GetCredential("project_id")) != "" {
-		return "code_assist"
-	}
-	return oauthType
-}
-
-func (a *Account) GeminiTierID() string {
-	tierID := strings.TrimSpace(a.GetCredential("tier_id"))
-	return tierID
-}
-
-func (a *Account) IsGeminiCodeAssist() bool {
-	if a.Platform != PlatformGemini || a.Type != AccountTypeOAuth {
-		return false
-	}
-	oauthType := a.GeminiOAuthType()
-	if oauthType == "" {
-		return strings.TrimSpace(a.GetCredential("project_id")) != ""
-	}
-	return oauthType == "code_assist"
-}
-
-// IsGeminiGoogleOne reports whether this account uses the legacy consumer
-// Gemini CLI / Code Assist OAuth channel.
-func (a *Account) IsGeminiGoogleOne() bool {
-	return a.Platform == PlatformGemini && a.Type == AccountTypeOAuth && a.GeminiOAuthType() == "google_one"
-}
-
-// IsGeminiThirdPartyAPIKey reports whether a Gemini API Key account points at a
-// non-Google base URL. Such upstreams carry no AI Studio tier or daily quota.
-func (a *Account) IsGeminiThirdPartyAPIKey() bool {
-	return a != nil && a.Platform == PlatformGemini && a.Type == AccountTypeAPIKey &&
-		!isOfficialGeminiAPIBaseURL(a.GetCredential("base_url"))
 }
 
 func (a *Account) CanGetUsage() bool {
@@ -703,9 +645,6 @@ func (a *Account) resolveModelMapping(rawMapping map[string]any) map[string]stri
 		return nil
 	}
 	if len(rawMapping) == 0 {
-		if a.IsGeminiGoogleOne() {
-			return geminicli.GoogleOneModelMapping()
-		}
 		// Antigravity 平台使用默认映射
 		if a.Platform == domain.PlatformAntigravity {
 			return domain.DefaultAntigravityModelMapping
@@ -731,9 +670,6 @@ func (a *Account) resolveModelMapping(rawMapping map[string]any) map[string]stri
 	}
 
 	// Antigravity 平台使用默认映射
-	if a.IsGeminiGoogleOne() {
-		return geminicli.GoogleOneModelMapping()
-	}
 	if a.Platform == domain.PlatformAntigravity {
 		return domain.DefaultAntigravityModelMapping
 	}
@@ -928,7 +864,7 @@ func normalizeRequestedModelForLookup(platform, requestedModel string) string {
 	if trimmed == "" {
 		return ""
 	}
-	if platform != PlatformGemini && platform != PlatformAntigravity {
+	if platform != PlatformAntigravity {
 		return trimmed
 	}
 	if trimmed == "gemini-3.1-pro-preview-customtools" {
@@ -1118,10 +1054,6 @@ func (a *Account) GetBaseURL() string {
 	}
 	baseURL := a.GetCredential("base_url")
 	if baseURL == "" {
-		// TypeSafe keys must never fall back to the Anthropic host.
-		if a.Platform == PlatformTypeSafe {
-			return typesafe.DefaultBaseURL
-		}
 		return "https://api.anthropic.com"
 	}
 	if a.Platform == PlatformAntigravity {
@@ -1141,28 +1073,6 @@ func (a *Account) GetGeminiBaseURL(defaultBaseURL string) string {
 		return strings.TrimRight(baseURL, "/") + "/antigravity"
 	}
 	return baseURL
-}
-
-func (a *Account) GetTypeSafeBaseURL() string {
-	if a == nil || !a.IsTypeSafe() || a.Type != AccountTypeAPIKey {
-		return ""
-	}
-	baseURL := strings.TrimRight(strings.TrimSpace(a.GetCredential("base_url")), "/")
-	// The System One path already carries /v1; accept a base URL pasted with it.
-	if len(baseURL) >= 3 && strings.EqualFold(baseURL[len(baseURL)-3:], "/v1") {
-		baseURL = strings.TrimRight(baseURL[:len(baseURL)-3], "/")
-	}
-	if baseURL == "" {
-		return typesafe.DefaultBaseURL
-	}
-	return baseURL
-}
-
-func (a *Account) GetTypeSafeAPIKey() string {
-	if a == nil || !a.IsTypeSafe() || a.Type != AccountTypeAPIKey {
-		return ""
-	}
-	return strings.TrimSpace(a.GetCredential("api_key"))
 }
 
 func (a *Account) GetExtraString(key string) string {
@@ -1529,7 +1439,7 @@ func (a *Account) IsOpenAIApiKey() bool {
 }
 
 // GetOpenAIBaseURL 解析 OpenAI 协议族账号的上游 base_url。
-// 适用 openai、国产 OpenAI 兼容供应商（kimi/zhipu/deepseek）与 OpenCode Go；
+// 适用 openai 与国产 OpenAI 兼容供应商（zhipu/deepseek）；
 // grok 走 GetGrokBaseURL，此处对 grok 返回 "" 以保持原有行为。
 func (a *Account) GetOpenAIBaseURL() string {
 	if !a.IsOpenAI() && !a.IsMultiProtocolAPIKey() {
@@ -1574,8 +1484,7 @@ func (a *Account) IsCodingPlan() bool {
 
 // GetAPIProtocol 返回国产供应商账号的上游 API 协议。存储于
 // credentials["api_protocol"]；缺失或与平台不匹配时回退 chat_completions
-// （与既有行为完全一致）。responses 协议仅 deepseek / kimi / minimax 支持（官方原生
-// Responses 端点，适配 Codex）；zhipu 无此端点。
+// responses 能力由供应商 profile 中的原生端点声明决定。
 func (a *Account) GetAPIProtocol() string {
 	if a == nil || !a.IsMultiProtocolAPIKey() {
 		return APIProtocolChatCompletions
@@ -1600,8 +1509,7 @@ func (a *Account) GetAPIProtocol() string {
 }
 
 // SupportsNativeCNResponses 报告该国产供应商是否提供原生 Responses 端点。
-// DeepSeek 官方为 /responses（无 /v1）；Kimi 按量付费与 Coding Plan 均为
-// /v1/responses（moonshot.cn / kimi.com/coding）；MiniMax 为 /v1/responses。
+// DeepSeek 官方为 /responses（无 /v1）。
 func (a *Account) SupportsNativeCNResponses() bool {
 	return a.providerSupportsProtocol(APIProtocolResponses)
 }
@@ -1686,7 +1594,7 @@ func (a *Account) GetOpenAIFormatBaseURL() string {
 	return a.GetOpenAIBaseURL()
 }
 
-// GetCNAPIKey 返回国产 OpenAI 兼容供应商账号的 api_key 凭据（kimi/zhipu/deepseek）。
+// GetCNAPIKey 返回多协议供应商账号的 api_key 凭据。
 // 与 openai 的 GetOpenAIApiKey 区分：后者仅对 openai 平台返回。
 func (a *Account) GetCNAPIKey() string {
 	if a == nil || !a.IsMultiProtocolAPIKey() {
@@ -1695,62 +1603,22 @@ func (a *Account) GetCNAPIKey() string {
 	return a.GetCredential("api_key")
 }
 
-// GetCodingPlanProvider 根据 base_url 识别 Coding Plan 供应商（kimi / zhipu / minimax；
-// OpenCode Go 订阅与官方主机上的 Command Code、Cline 账号按平台识别），
-// 用于路由到对应的额度查询端点。非 coding 模式或无法识别时返回空串。
+// GetCodingPlanProvider 根据 base_url 识别智谱 Coding Plan 的额度查询端点。
+// 非 coding 模式或无法识别时返回空串。
 // 只认官方域名：自定义中转不得把第三方 Key 发往厂商官方额度端点。
 func (a *Account) GetCodingPlanProvider() string {
 	if a == nil {
 		return ""
 	}
-	if a.IsOpenCodeGoPlan() {
-		return PlatformOpenCodeGo
-	}
-	if a.IsCommandCode() {
-		if a.commandCodeUsageSupported() {
-			return PlatformCommandCode
-		}
-		return ""
-	}
-	if a.IsCline() {
-		if a.clineAccountAPISupported() {
-			return PlatformCline
-		}
-		return ""
-	}
-	if a.GetAccountMode() != AccountModeCoding {
+	if !a.IsZhipu() || a.GetAccountMode() != AccountModeCoding {
 		return ""
 	}
 	baseURL := strings.ToLower(a.GetOpenAIBaseURL())
 	switch {
-	case isKimiCodingBaseURL(a.GetOpenAIBaseURL()):
-		return PlatformKimi
 	case strings.Contains(baseURL, "bigmodel.cn"), strings.Contains(baseURL, "api.z.ai"):
 		return PlatformZhipu
-	case strings.Contains(baseURL, "minimax.io"),
-		strings.Contains(baseURL, "minimaxi.com"),
-		strings.Contains(baseURL, "minimax.com"):
-		return PlatformMiniMax
 	default:
 		return ""
-	}
-}
-
-func isKimiCodingBaseURL(baseURL string) bool {
-	parsed, err := url.Parse(baseURL)
-	if err != nil || parsed.Scheme != "https" || parsed.User != nil || parsed.Opaque != "" ||
-		parsed.RawQuery != "" || parsed.ForceQuery || strings.Contains(baseURL, "#") {
-		return false
-	}
-	host := strings.ToLower(parsed.Host)
-	if host != "api.kimi.com" && host != "api.kimi.ai" && host != "api.kimi.com:443" && host != "api.kimi.ai:443" {
-		return false
-	}
-	switch parsed.EscapedPath() {
-	case "/coding", "/coding/", "/coding/v1", "/coding/v1/":
-		return true
-	default:
-		return false
 	}
 }
 
@@ -1865,8 +1733,8 @@ func (a *Account) GetOpenAIApiKey() string {
 }
 
 // GetOpenAIProtocolAPIKey 返回 OpenAI 协议族 APIKey 账号的密钥。
-// 覆盖 openai 原生账号、国产 OpenAI 兼容供应商（kimi/zhipu/deepseek）
-// 以及 OpenCode Go 账号，供转发鉴权、模型列表同步等协议族共用路径使用。
+// 覆盖 openai 原生账号、国产 OpenAI 兼容供应商（zhipu/deepseek）
+// 供转发鉴权、模型列表同步等协议族共用路径使用。
 // 注意 IsOpenAIApiKey 语义上仅指 openai 平台账号，调度倍率/WS 能力门控
 // 继续以其为准，不受本方法影响。
 func (a *Account) GetOpenAIProtocolAPIKey() string {
@@ -2475,7 +2343,7 @@ const codexCLIOnlyExtraKey = "codex_cli_only"
 // with WEB_SEARCH_EMULATION_PLATFORMS in frontend/src/views/admin/ChannelsView.vue.
 func webSearchEmulationPlatformEnabled(platform string) bool {
 	switch platform {
-	case PlatformAnthropic, PlatformOpenAI, PlatformZhipu, PlatformCommandCode, PlatformOpenCodeGo, PlatformMiniMax:
+	case PlatformAnthropic, PlatformOpenAI, PlatformZhipu:
 		return true
 	}
 	return false

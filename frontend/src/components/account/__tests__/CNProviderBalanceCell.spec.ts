@@ -21,12 +21,12 @@ vi.mock('vue-i18n', () => ({
 
 const account = {
   id: 7,
-  platform: 'kimi',
+  platform: 'deepseek',
   type: 'apikey',
   credentials: { account_mode: 'payg' },
   extra: {
-    kimi_balance: 12.5,
-    kimi_balance_currency: 'CNY'
+    deepseek_balance: 12.5,
+    deepseek_balance_currency: 'CNY'
   }
 } as Account
 
@@ -55,7 +55,7 @@ describe('CNProviderBalanceCell', () => {
   it('shows the low-balance badge from the snapshot marker', () => {
     const lowAccount = {
       ...account,
-      extra: { kimi_balance: 0.4, kimi_balance_low: true }
+      extra: { deepseek_balance: 0.4, deepseek_balance_low: true }
     } as Account
 
     const wrapper = mount(CNProviderBalanceCell, { props: { account: lowAccount } })

@@ -28,12 +28,12 @@ func cnProbeAllowlistConfig(hosts ...string) *config.Config {
 }
 
 func TestCNValidateProbeURL_AllowlistPolicy(t *testing.T) {
-	cfg := cnProbeAllowlistConfig("api.moonshot.cn", "api.deepseek.com")
+	cfg := cnProbeAllowlistConfig("open.bigmodel.cn", "api.deepseek.com")
 
 	// 白名单内主机放行（保留完整路径）。
-	ok, err := cnValidateProbeURL(cfg, "https://api.moonshot.cn/v1/users/me/balance")
+	ok, err := cnValidateProbeURL(cfg, "https://api.deepseek.com/user/balance")
 	require.NoError(t, err)
-	require.Equal(t, "https://api.moonshot.cn/v1/users/me/balance", ok)
+	require.Equal(t, "https://api.deepseek.com/user/balance", ok)
 
 	// 白名单外主机拒绝。
 	_, err = cnValidateProbeURL(cfg, "https://relay.attacker.example/v1/usages")
@@ -76,15 +76,15 @@ func (r *fakeCNProbeAccountRepo) GetByID(ctx context.Context, id int64) (*Accoun
 
 func TestCNProviderQuotaService_RejectsURLBlockedByPolicy(t *testing.T) {
 	repo := &fakeCNProbeAccountRepo{account: &Account{
-		ID: 1, Platform: PlatformKimi, Type: AccountTypeAPIKey, Status: StatusActive,
+		ID: 1, Platform: PlatformZhipu, Type: AccountTypeAPIKey, Status: StatusActive,
 		Credentials: map[string]any{
 			"account_mode": "coding",
 			"api_key":      "sk-test",
-			"base_url":     "https://api.kimi.ai/coding/v1",
+			"base_url":     "https://api.z.ai/api/coding/paas/v4",
 		},
 	}}
 	upstream := &recordingHTTPUpstream{}
-	svc := NewCNProviderQuotaService(repo, nil, upstream, cnProbeAllowlistConfig("api.kimi.com"))
+	svc := NewCNProviderQuotaService(repo, nil, upstream, cnProbeAllowlistConfig("open.bigmodel.cn"))
 
 	_, err := svc.QueryUsage(context.Background(), 1)
 	require.Error(t, err)
@@ -92,13 +92,13 @@ func TestCNProviderQuotaService_RejectsURLBlockedByPolicy(t *testing.T) {
 	require.Zero(t, upstream.calls, "probe must not issue any upstream request when URL policy rejects the target")
 }
 
-func TestCNProviderQuotaService_RejectsSpoofedKimiURL(t *testing.T) {
+func TestCNProviderQuotaService_RejectsUnofficialURL(t *testing.T) {
 	repo := &fakeCNProbeAccountRepo{account: &Account{
-		ID: 1, Platform: PlatformKimi, Type: AccountTypeAPIKey,
+		ID: 1, Platform: PlatformZhipu, Type: AccountTypeAPIKey,
 		Credentials: map[string]any{
 			"account_mode": AccountModeCoding,
 			"api_key":      "test-only-placeholder",
-			"base_url":     "https://relay.attacker.example/api.kimi.com/coding",
+			"base_url":     "https://relay.attacker.example/coding",
 		},
 	}}
 	upstream := &recordingHTTPUpstream{}
@@ -108,58 +108,58 @@ func TestCNProviderQuotaService_RejectsSpoofedKimiURL(t *testing.T) {
 	require.Zero(t, upstream.calls)
 }
 
-type kimiQuotaTestRepo struct {
+type cnQuotaTestRepo struct {
 	fakeCNProbeAccountRepo
 	updates map[string]any
 }
 
-func (r *kimiQuotaTestRepo) UpdateExtra(ctx context.Context, id int64, updates map[string]any) error {
+func (r *cnQuotaTestRepo) UpdateExtra(ctx context.Context, id int64, updates map[string]any) error {
 	r.updates = updates
 	return nil
 }
 
-type kimiQuotaTestUpstream struct {
+type cnQuotaTestUpstream struct {
 	recordingHTTPUpstream
 	request *http.Request
 }
 
-func (u *kimiQuotaTestUpstream) Do(req *http.Request, proxyURL string, accountID int64, accountConcurrency int) (*http.Response, error) {
+func (u *cnQuotaTestUpstream) Do(req *http.Request, proxyURL string, accountID int64, accountConcurrency int) (*http.Response, error) {
 	u.calls++
 	u.request = req
 	return &http.Response{
 		StatusCode: http.StatusOK,
-		Body:       io.NopCloser(strings.NewReader(`{"limits":[{"detail":{"limit":100,"remaining":75}}],"usage":{"limit":1000,"remaining":800}}`)),
+		Body:       io.NopCloser(strings.NewReader(`{"success":true,"data":{"limits":[{"type":"TOKENS_LIMIT","unit":3,"percentage":25},{"type":"TOKENS_LIMIT","unit":6,"percentage":20}]}}`)),
 	}, nil
 }
 
-func TestCNProviderQuotaService_KimiOfficialHosts(t *testing.T) {
-	for _, host := range []string{"api.kimi.com", "api.kimi.ai"} {
-		for _, path := range []string{"/coding", "/coding/", "/coding/v1", "/coding/v1/"} {
+func TestCNProviderQuotaService_ZhipuOfficialHosts(t *testing.T) {
+	for _, host := range []string{"open.bigmodel.cn", "api.z.ai"} {
+		for _, path := range []string{"/api/coding/paas/v4", "/api/coding/paas/v4/"} {
 			t.Run(host+path, func(t *testing.T) {
-				repo := &kimiQuotaTestRepo{fakeCNProbeAccountRepo: fakeCNProbeAccountRepo{account: &Account{
-					ID: 1, Platform: PlatformKimi, Type: AccountTypeAPIKey,
+				repo := &cnQuotaTestRepo{fakeCNProbeAccountRepo: fakeCNProbeAccountRepo{account: &Account{
+					ID: 1, Platform: PlatformZhipu, Type: AccountTypeAPIKey,
 					Credentials: map[string]any{
 						"account_mode": AccountModeCoding,
 						"api_key":      "test-only-placeholder",
 						"base_url":     "https://" + host + path,
 					},
 				}}}
-				upstream := &kimiQuotaTestUpstream{}
+				upstream := &cnQuotaTestUpstream{}
 				svc := NewCNProviderQuotaService(repo, nil, upstream, cnProbeAllowlistConfig(host))
 				result, err := svc.QueryUsage(context.Background(), 1)
 				require.NoError(t, err)
 				require.True(t, result.Success)
 				require.True(t, result.CredentialValid)
 				require.True(t, result.Persisted)
-				require.Equal(t, PlatformKimi, result.Provider)
+				require.Equal(t, PlatformZhipu, result.Provider)
 				require.Len(t, result.Tiers, 2)
 				require.Equal(t, float64(25), result.Tiers[0].UsedPercent)
 				require.Equal(t, float64(20), result.Tiers[1].UsedPercent)
-				require.Equal(t, float64(25), repo.updates["kimi_5h_used_percent"])
+				require.Equal(t, float64(25), repo.updates["zhipu_5h_used_percent"])
 				require.Equal(t, 1, upstream.calls)
 				require.Equal(t, http.MethodGet, upstream.request.Method)
-				require.Equal(t, "https://"+host+"/coding/v1/usages", upstream.request.URL.String())
-				require.Equal(t, "Bearer test-only-placeholder", upstream.request.Header.Get("Authorization"))
+				require.Equal(t, "https://"+host+"/api/monitor/usage/quota/limit", upstream.request.URL.String())
+				require.Equal(t, "test-only-placeholder", upstream.request.Header.Get("Authorization"))
 			})
 		}
 	}

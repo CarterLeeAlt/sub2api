@@ -155,7 +155,7 @@ func TestIsModelRateLimited(t *testing.T) {
 		{
 			name: "non-antigravity platform - gemini-3-pro-preview NOT mapped",
 			account: &Account{
-				Platform: PlatformGemini,
+				Platform: PlatformZhipu,
 				Extra: map[string]any{
 					modelRateLimitsKey: map[string]any{
 						"gemini-3-pro-high": map[string]any{

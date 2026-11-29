@@ -726,20 +726,6 @@ type ForwardResult struct {
 	ImageSizeBreakdown map[string]int
 	SearchCount        int
 	AudioUsage         *AudioUsage
-	// CacheStorageTokenHours 显式上下文缓存的存储量（缓存 token 数 × 存储小时数），按计费模型的
-	// 存储单价折算为费用后叠加在 token 费用之上。
-	CacheStorageTokenHours float64
-	// UpstreamPriceMultiplier 是上游按实际请求端点计价相对计费模型价格的倍数（见 VertexUpstreamPriceMultiplier），
-	// 只作用于 token 费用；0 按 1 处理。
-	UpstreamPriceMultiplier float64
-}
-
-// upstreamPriceFactor 返回 UpstreamPriceMultiplier，未设置时为 1。
-func (r *ForwardResult) upstreamPriceFactor() float64 {
-	if r == nil || r.UpstreamPriceMultiplier <= 0 {
-		return 1
-	}
-	return r.UpstreamPriceMultiplier
 }
 
 // GatewayFailureStage identifies which request stage failed. The zero value is
@@ -1470,19 +1456,6 @@ func (s *GatewayService) DoGrokNativeResponsesJSON(ctx context.Context, account 
 	return respBytes, nil
 }
 
-// mixedListingAccountAllowed mirrors the mixed-scheduling rule in
-// GeminiMessagesCompatService.listSchedulableAccountsOnce: a gemini group may be
-// served by antigravity accounts, so model listing must consider them too.
-func mixedListingAccountAllowed(groupPlatform string, account *Account) bool {
-	return groupPlatform == PlatformGemini && account.IsMixedSchedulingEnabled()
-}
-
-// mixedListingModelAllowed limits what a mixed-scheduling account may advertise
-// on the group's platform: only gemini-* wire IDs are meaningful on a gemini group.
-func mixedListingModelAllowed(groupPlatform, model string) bool {
-	return groupPlatform == PlatformGemini && isAntigravityGeminiModel(model)
-}
-
 func (s *GatewayService) GetAvailableModels(ctx context.Context, groupID *int64, platform string) []string {
 	cacheKey := modelsListCacheKey(groupID, platform)
 	if s.modelsListCache != nil {
@@ -1508,13 +1481,11 @@ func (s *GatewayService) GetAvailableModels(ctx context.Context, groupID *int64,
 		return nil
 	}
 
-	// Filter by platform if specified. Mixed scheduling (a gemini group routing
-	// to antigravity accounts) is honoured here as well, so the advertised list
-	// stays in sync with what the request path can actually serve.
+	// Filter by the concrete listing platform.
 	if platform != "" {
 		filtered := make([]Account, 0)
 		for _, acc := range accounts {
-			if acc.Platform == platform || mixedListingAccountAllowed(platform, &acc) {
+			if acc.Platform == platform {
 				filtered = append(filtered, acc)
 			}
 		}
@@ -1537,12 +1508,6 @@ func (s *GatewayService) GetAvailableModels(ctx context.Context, groupID *int64,
 
 		mapping := acc.GetModelMapping()
 		for model := range mapping {
-			// Accounts pulled in through mixed scheduling only contribute the
-			// models that belong to the listing platform (e.g. an antigravity
-			// account's claude-* mappings must not surface on a gemini group).
-			if platform != "" && acc.Platform != platform && !mixedListingModelAllowed(platform, model) {
-				continue
-			}
 			modelSet[model] = struct{}{}
 			hasAnyMapping = true
 		}
@@ -1643,11 +1608,11 @@ func explicitModelMappingClaims(account Account, model string) bool {
 }
 
 // GetCompositeRouteModels returns public IDs from enabled exact composite routes.
-func (s *GatewayService) GetCompositeRouteModels(ctx context.Context, groupID *int64, endpoint string, includeSystemOne bool) ([]string, error) {
+func (s *GatewayService) GetCompositeRouteModels(ctx context.Context, groupID *int64, endpoint string) ([]string, error) {
 	if s == nil || s.compositeResolver == nil || groupID == nil {
 		return nil, nil
 	}
-	return s.compositeResolver.ListExactPublicModels(ctx, *groupID, endpoint, includeSystemOne)
+	return s.compositeResolver.ListExactPublicModels(ctx, *groupID, endpoint)
 }
 
 func (s *GatewayService) FilterCompositeCodexModels(ctx context.Context, groupID int64, models []string) ([]string, error) {

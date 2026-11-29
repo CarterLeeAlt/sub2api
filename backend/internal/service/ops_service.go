@@ -58,7 +58,6 @@ type OpsService struct {
 	concurrencyService          *ConcurrencyService
 	gatewayService              *GatewayService
 	openAIGatewayService        *OpenAIGatewayService
-	geminiCompatService         *GeminiMessagesCompatService
 	antigravityGatewayService   *AntigravityGatewayService
 	systemLogSink               *OpsSystemLogSink
 	ingressRejectAggregator     *OpsIngressRejectAggregator
@@ -121,7 +120,6 @@ func NewOpsService(
 	concurrencyService *ConcurrencyService,
 	gatewayService *GatewayService,
 	openAIGatewayService *OpenAIGatewayService,
-	geminiCompatService *GeminiMessagesCompatService,
 	antigravityGatewayService *AntigravityGatewayService,
 	systemLogSink *OpsSystemLogSink,
 ) *OpsService {
@@ -136,7 +134,6 @@ func NewOpsService(
 		concurrencyService:        concurrencyService,
 		gatewayService:            gatewayService,
 		openAIGatewayService:      openAIGatewayService,
-		geminiCompatService:       geminiCompatService,
 		antigravityGatewayService: antigravityGatewayService,
 		systemLogSink:             systemLogSink,
 	}

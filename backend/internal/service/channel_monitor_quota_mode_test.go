@@ -75,8 +75,8 @@ func newQuotaModeFetcher(accounts map[int64]*Account, usage *stubMonitorUsageSou
 func TestRunCheck_QuotaModeProducesSingleQuotaResult(t *testing.T) {
 	repo := &quotaModeRepoStub{monitor: &ChannelMonitor{
 		ID:              1,
-		Name:            "kimi-quota",
-		Provider:        MonitorProviderKimi,
+		Name:            "zhipu-quota",
+		Provider:        MonitorProviderZhipu,
 		APIMode:         MonitorAPIModeChatCompletions,
 		PrimaryModel:    "quota",
 		Enabled:         true,
@@ -86,7 +86,7 @@ func TestRunCheck_QuotaModeProducesSingleQuotaResult(t *testing.T) {
 	}}
 	svc := newQuotaModeService(repo)
 	fetcher := newQuotaModeFetcher(map[int64]*Account{
-		9: {ID: 9, Platform: domain.PlatformKimi, Credentials: map[string]any{"account_mode": AccountModeCoding}},
+		9: {ID: 9, Platform: domain.PlatformZhipu, Credentials: map[string]any{"account_mode": AccountModeCoding}},
 	}, nil)
 	fetcher.cnQuota = &stubMonitorCNQuotaSource{result: &CNProviderQuotaProbeResult{
 		Success:         true,
@@ -285,7 +285,7 @@ func TestValidateCreateParams_CheckModeMatrix(t *testing.T) {
 		{
 			name: "quota requires account",
 			params: ChannelMonitorCreateParams{
-				Provider: MonitorProviderKimi, CheckMode: MonitorCheckModeQuota,
+				Provider: MonitorProviderZhipu, CheckMode: MonitorCheckModeQuota,
 				IntervalSeconds: 60, PrimaryModel: "quota",
 			},
 			wantErr: ErrChannelMonitorAccountRequired,
@@ -293,8 +293,8 @@ func TestValidateCreateParams_CheckModeMatrix(t *testing.T) {
 		{
 			name: "quota_probe requires endpoint and api key too",
 			params: ChannelMonitorCreateParams{
-				Provider: MonitorProviderKimi, CheckMode: MonitorCheckModeQuotaProbe,
-				IntervalSeconds: 60, AccountID: &accountID, PrimaryModel: "kimi-k2",
+				Provider: MonitorProviderZhipu, CheckMode: MonitorCheckModeQuotaProbe,
+				IntervalSeconds: 60, AccountID: &accountID, PrimaryModel: "glm-5.2",
 			},
 			wantErr: ErrChannelMonitorInvalidEndpoint,
 		},
@@ -329,8 +329,8 @@ func TestValidateCreateParams_CheckModeMatrix(t *testing.T) {
 			// quota_probe 仍要打真实探活请求：空模型必须报错，不再用 "quota" 占位。
 			name: "quota_probe requires primary model",
 			params: ChannelMonitorCreateParams{
-				Provider: MonitorProviderKimi, CheckMode: MonitorCheckModeQuotaProbe,
-				Endpoint: "https://api.kimi.com", APIKey: "sk",
+				Provider: MonitorProviderZhipu, CheckMode: MonitorCheckModeQuotaProbe,
+				Endpoint: "https://open.bigmodel.cn", APIKey: "sk",
 				IntervalSeconds: 60, AccountID: &accountID,
 			},
 			wantErr: ErrChannelMonitorMissingPrimaryModel,
@@ -350,32 +350,32 @@ func TestValidateCreateParams_CheckModeMatrix(t *testing.T) {
 }
 
 func TestNormalizeMonitorPrimaryModel_QuotaDefault(t *testing.T) {
-	require.Equal(t, "quota", normalizeMonitorPrimaryModel(MonitorProviderKimi, MonitorCheckModeQuota, ""))
+	require.Equal(t, "quota", normalizeMonitorPrimaryModel(MonitorProviderZhipu, MonitorCheckModeQuota, ""))
 	require.Equal(t, "quota", normalizeMonitorPrimaryModel(MonitorProviderAntigravity, MonitorCheckModeQuota, "  "))
 	// quota_probe 仍要打真实探活请求：空模型返回 ""（由上层报 MissingPrimaryModel），
 	// 不再用 "quota" 占位打 model="quota" 的请求。
-	require.Equal(t, "", normalizeMonitorPrimaryModel(MonitorProviderKimi, MonitorCheckModeQuotaProbe, ""))
+	require.Equal(t, "", normalizeMonitorPrimaryModel(MonitorProviderZhipu, MonitorCheckModeQuotaProbe, ""))
 	// grok 分支在纯 quota 占位之后：grok+quota 占位 "quota"，
 	// grok 探活（probe/quota_probe）默认轻量测活模型。
 	require.Equal(t, "quota", normalizeMonitorPrimaryModel(MonitorProviderGrok, MonitorCheckModeQuota, ""))
 	require.Equal(t, MonitorDefaultGrokModel, normalizeMonitorPrimaryModel(MonitorProviderGrok, MonitorCheckModeProbe, ""))
 	require.Equal(t, MonitorDefaultGrokModel, normalizeMonitorPrimaryModel(MonitorProviderGrok, MonitorCheckModeQuotaProbe, ""))
 	// 探活模式沿用原语义：其余必填（空串报错在 validateCreateParams）。
-	require.Equal(t, "kimi-k2", normalizeMonitorPrimaryModel(MonitorProviderKimi, MonitorCheckModeQuotaProbe, "kimi-k2"))
+	require.Equal(t, "glm-5.2", normalizeMonitorPrimaryModel(MonitorProviderZhipu, MonitorCheckModeQuotaProbe, "glm-5.2"))
 }
 
 func TestProviderProbeCapabilityMatrix(t *testing.T) {
 	require.False(t, providerSupportsProbe(MonitorProviderAntigravity))
 	for _, p := range []string{
-		MonitorProviderOpenAI, MonitorProviderAnthropic, MonitorProviderGemini,
-		MonitorProviderGrok, MonitorProviderKimi, MonitorProviderZhipu, MonitorProviderDeepseek,
+		MonitorProviderOpenAI, MonitorProviderAnthropic,
+		MonitorProviderGrok, MonitorProviderZhipu, MonitorProviderDeepseek,
 	} {
 		require.True(t, providerSupportsProbe(p), p)
 	}
 	for _, p := range []string{
-		MonitorProviderOpenAI, MonitorProviderAnthropic, MonitorProviderGemini,
+		MonitorProviderOpenAI, MonitorProviderAnthropic,
 		MonitorProviderGrok, MonitorProviderAntigravity,
-		MonitorProviderKimi, MonitorProviderZhipu, MonitorProviderDeepseek,
+		MonitorProviderZhipu, MonitorProviderDeepseek,
 	} {
 		require.NoError(t, validateProvider(p), p)
 	}
@@ -386,18 +386,18 @@ func TestProviderProbeCapabilityMatrix(t *testing.T) {
 func TestValidateLinkedAccount_Matrix(t *testing.T) {
 	svc := NewChannelMonitorService(nil, nil)
 	fetcher := newQuotaModeFetcher(map[int64]*Account{
-		1: {ID: 1, Platform: domain.PlatformKimi},
+		1: {ID: 1, Platform: domain.PlatformZhipu, Credentials: map[string]any{"account_mode": AccountModeCoding}},
 	}, nil)
 	svc.SetQuotaFetcher(fetcher)
 
-	require.NoError(t, svc.validateLinkedAccount(context.Background(), MonitorProviderKimi, nil))
-	require.NoError(t, svc.validateLinkedAccount(context.Background(), MonitorProviderKimi, int64Ptr(0)))
-	require.NoError(t, svc.validateLinkedAccount(context.Background(), MonitorProviderKimi, int64Ptr(1)))
-	require.ErrorIs(t, svc.validateLinkedAccount(context.Background(), MonitorProviderZhipu, int64Ptr(1)), ErrChannelMonitorProviderIncompatible)
-	require.ErrorIs(t, svc.validateLinkedAccount(context.Background(), MonitorProviderKimi, int64Ptr(404)), ErrChannelMonitorAccountRequired)
+	require.NoError(t, svc.validateLinkedAccount(context.Background(), MonitorProviderZhipu, nil))
+	require.NoError(t, svc.validateLinkedAccount(context.Background(), MonitorProviderZhipu, int64Ptr(0)))
+	require.NoError(t, svc.validateLinkedAccount(context.Background(), MonitorProviderZhipu, int64Ptr(1)))
+	require.ErrorIs(t, svc.validateLinkedAccount(context.Background(), MonitorProviderDeepseek, int64Ptr(1)), ErrChannelMonitorProviderIncompatible)
+	require.ErrorIs(t, svc.validateLinkedAccount(context.Background(), MonitorProviderZhipu, int64Ptr(404)), ErrChannelMonitorAccountRequired)
 
 	noFetcher := NewChannelMonitorService(nil, nil)
-	require.ErrorIs(t, noFetcher.validateLinkedAccount(context.Background(), MonitorProviderKimi, int64Ptr(1)), ErrChannelMonitorAccountRequired)
+	require.ErrorIs(t, noFetcher.validateLinkedAccount(context.Background(), MonitorProviderZhipu, int64Ptr(1)), ErrChannelMonitorAccountRequired)
 }
 
 func TestRevalidateLinkedAccount_QuotaErrorsProbeUnbinds(t *testing.T) {
@@ -405,15 +405,15 @@ func TestRevalidateLinkedAccount_QuotaErrorsProbeUnbinds(t *testing.T) {
 	svc := NewChannelMonitorService(nil, nil)
 	svc.SetQuotaFetcher(fetcher)
 
-	quota := &ChannelMonitor{Provider: MonitorProviderKimi, CheckMode: MonitorCheckModeQuota, AccountID: int64Ptr(9)}
+	quota := &ChannelMonitor{Provider: MonitorProviderZhipu, CheckMode: MonitorCheckModeQuota, AccountID: int64Ptr(9)}
 	require.ErrorIs(t, svc.revalidateLinkedAccount(context.Background(), quota), ErrChannelMonitorAccountRequired)
 	require.NotNil(t, quota.AccountID)
 
-	probe := &ChannelMonitor{Provider: MonitorProviderKimi, CheckMode: MonitorCheckModeProbe, AccountID: int64Ptr(9)}
+	probe := &ChannelMonitor{Provider: MonitorProviderZhipu, CheckMode: MonitorCheckModeProbe, AccountID: int64Ptr(9)}
 	require.NoError(t, svc.revalidateLinkedAccount(context.Background(), probe))
 	require.Nil(t, probe.AccountID, "probe mode should silently unbind stale account")
 
-	quotaNoAccount := &ChannelMonitor{Provider: MonitorProviderKimi, CheckMode: MonitorCheckModeQuota}
+	quotaNoAccount := &ChannelMonitor{Provider: MonitorProviderZhipu, CheckMode: MonitorCheckModeQuota}
 	require.ErrorIs(t, svc.revalidateLinkedAccount(context.Background(), quotaNoAccount), ErrChannelMonitorAccountRequired)
 }
 
@@ -423,10 +423,10 @@ func TestRevalidateLinkedAccount_PlatformMismatch(t *testing.T) {
 		2: {ID: 2, Platform: domain.PlatformDeepseek},
 	}, nil))
 
-	quota := &ChannelMonitor{Provider: MonitorProviderKimi, CheckMode: MonitorCheckModeQuota, AccountID: int64Ptr(2)}
+	quota := &ChannelMonitor{Provider: MonitorProviderZhipu, CheckMode: MonitorCheckModeQuota, AccountID: int64Ptr(2)}
 	require.ErrorIs(t, svc.revalidateLinkedAccount(context.Background(), quota), ErrChannelMonitorProviderIncompatible)
 
-	probe := &ChannelMonitor{Provider: MonitorProviderKimi, CheckMode: MonitorCheckModeProbe, AccountID: int64Ptr(2)}
+	probe := &ChannelMonitor{Provider: MonitorProviderZhipu, CheckMode: MonitorCheckModeProbe, AccountID: int64Ptr(2)}
 	require.NoError(t, svc.revalidateLinkedAccount(context.Background(), probe))
 	require.Nil(t, probe.AccountID)
 }
@@ -444,43 +444,20 @@ func TestMonitorAccountQuotaCapability_Matrix(t *testing.T) {
 			wantErr: ErrChannelMonitorAccountNotSupportable,
 		},
 		{
-			// 自定义域名 kimi coding：GetCodingPlanProvider 识别不到 → 无额度端点。
-			name: "custom-domain kimi coding unsupported",
-			account: &Account{ID: 2, Platform: domain.PlatformKimi, Type: AccountTypeAPIKey,
+			// 自定义域名的 coding 账号没有官方额度端点。
+			name: "custom-domain zhipu coding unsupported",
+			account: &Account{ID: 2, Platform: domain.PlatformZhipu, Type: AccountTypeAPIKey,
 				Credentials: map[string]any{"account_mode": AccountModeCoding, "base_url": "https://cw.example.com"}},
 			wantErr: ErrChannelMonitorAccountNotSupportable,
-		},
-		{
-			name:    "kimi coding default endpoint ok",
-			account: &Account{ID: 3, Platform: domain.PlatformKimi, Credentials: map[string]any{"account_mode": AccountModeCoding}},
 		},
 		{
 			name:    "zhipu coding default endpoint ok",
 			account: &Account{ID: 4, Platform: domain.PlatformZhipu, Credentials: map[string]any{"account_mode": AccountModeCoding}},
 		},
 		{
-			name:    "minimax coding default endpoint ok",
-			account: &Account{ID: 14, Platform: domain.PlatformMiniMax, Credentials: map[string]any{"account_mode": AccountModeCoding}},
-		},
-		{
-			name: "custom-domain minimax coding unsupported",
-			account: &Account{ID: 16, Platform: domain.PlatformMiniMax, Type: AccountTypeAPIKey,
-				Credentials: map[string]any{"account_mode": AccountModeCoding, "base_url": "https://relay.example.com/v1"}},
-			wantErr: ErrChannelMonitorAccountNotSupportable,
-		},
-		{
 			name:    "zhipu payg has no balance endpoint",
 			account: &Account{ID: 5, Platform: domain.PlatformZhipu},
 			wantErr: ErrChannelMonitorAccountNotSupportable,
-		},
-		{
-			name:    "minimax payg has no balance endpoint",
-			account: &Account{ID: 15, Platform: domain.PlatformMiniMax},
-			wantErr: ErrChannelMonitorAccountNotSupportable,
-		},
-		{
-			name:    "kimi payg ok",
-			account: &Account{ID: 6, Platform: domain.PlatformKimi},
 		},
 		{
 			name:    "deepseek payg ok",
@@ -507,11 +484,6 @@ func TestMonitorAccountQuotaCapability_Matrix(t *testing.T) {
 		{
 			name:    "openai oauth ok",
 			account: &Account{ID: 12, Platform: domain.PlatformOpenAI, Type: AccountTypeOAuth},
-		},
-		{
-			// 防过度拦截：gemini/grok/antigravity 走本地统计/值通道降级，不会永久 error。
-			name:    "gemini api key ok",
-			account: &Account{ID: 13, Platform: domain.PlatformGemini, Type: AccountTypeAPIKey},
 		},
 		{
 			name:    "grok ok",
@@ -561,21 +533,21 @@ func TestRevalidateLinkedAccount_Capability(t *testing.T) {
 
 // provider-only 更新不得绕过 provider × check_mode 组合校验。
 func TestApplyMonitorUpdate_ProviderOnlyRevalidatesCheckMode(t *testing.T) {
-	probeKimi := func() *ChannelMonitor {
+	probeZhipu := func() *ChannelMonitor {
 		return &ChannelMonitor{
-			Provider: MonitorProviderKimi, APIMode: MonitorAPIModeChatCompletions,
-			Endpoint: "https://api.kimi.com", PrimaryModel: "kimi-k2",
+			Provider: MonitorProviderZhipu, APIMode: MonitorAPIModeChatCompletions,
+			Endpoint: "https://open.bigmodel.cn", PrimaryModel: "glm-5.2",
 			CheckMode: MonitorCheckModeProbe,
 		}
 	}
 
 	provider := MonitorProviderAntigravity
-	err := applyMonitorUpdate(probeKimi(), ChannelMonitorUpdateParams{Provider: &provider})
+	err := applyMonitorUpdate(probeZhipu(), ChannelMonitorUpdateParams{Provider: &provider})
 	require.ErrorIs(t, err, ErrChannelMonitorInvalidCheckMode)
 
 	// 带上 check_mode/account_id 的完整切换合法。
 	accountID := int64(3)
-	err = applyMonitorUpdate(probeKimi(), ChannelMonitorUpdateParams{
+	err = applyMonitorUpdate(probeZhipu(), ChannelMonitorUpdateParams{
 		Provider: &provider, CheckMode: strPtr(MonitorCheckModeQuota), AccountID: &accountID,
 	})
 	require.NoError(t, err)
@@ -595,7 +567,7 @@ func TestApplyMonitorUpdate_ProviderOnlyRevalidatesCheckMode(t *testing.T) {
 func TestValidateProbeAPIKey_QuotaToProbeRequiresFreshKey(t *testing.T) {
 	svc := NewChannelMonitorService(nil, &duplicateChannelMonitorEncryptor{})
 
-	quota := &ChannelMonitor{Provider: MonitorProviderKimi, CheckMode: MonitorCheckModeQuota, APIKey: "NEW:"}
+	quota := &ChannelMonitor{Provider: MonitorProviderZhipu, CheckMode: MonitorCheckModeQuota, APIKey: "NEW:"}
 	require.NoError(t, svc.validateProbeAPIKey(quota, "")) // quota 模式不管 key
 
 	quota.CheckMode = MonitorCheckModeProbe
@@ -605,7 +577,7 @@ func TestValidateProbeAPIKey_QuotaToProbeRequiresFreshKey(t *testing.T) {
 	require.NoError(t, svc.validateProbeAPIKey(quota, "sk-fresh"))
 	// 密文解出非空明文 → 放行。
 	require.NoError(t, svc.validateProbeAPIKey(
-		&ChannelMonitor{Provider: MonitorProviderKimi, CheckMode: MonitorCheckModeProbe, APIKey: "OLD:sk-live"}, ""))
+		&ChannelMonitor{Provider: MonitorProviderZhipu, CheckMode: MonitorCheckModeProbe, APIKey: "OLD:sk-live"}, ""))
 }
 
 // --- Duplicate：quota 模式空明文重加密 ---
@@ -614,8 +586,8 @@ func TestDuplicateChannelMonitorQuotaModeReencryptsEmptyKey(t *testing.T) {
 	accountID := int64(9)
 	source := &ChannelMonitor{
 		ID:              42,
-		Name:            "kimi-quota",
-		Provider:        MonitorProviderKimi,
+		Name:            "zhipu-quota",
+		Provider:        MonitorProviderZhipu,
 		APIMode:         MonitorAPIModeChatCompletions,
 		Endpoint:        "",
 		APIKey:          "OLD:", // 解密为空串（quota 监控的加密空 key）

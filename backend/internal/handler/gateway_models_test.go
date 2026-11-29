@@ -6,7 +6,6 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/claude"
@@ -191,12 +190,12 @@ func TestGatewayCompositeRouteModelsAppearInBothCatalogs(t *testing.T) {
 		}}},
 	}}
 	routes := &gatewayModelsRouteRepoStub{routes: []service.CompositeModelRoute{
-		{PublicModel: "route-only", MatchType: service.CompositeRouteMatchExact, Enabled: true},
-		{PublicModel: "route-only", MatchType: service.CompositeRouteMatchExact, Enabled: true},
-		{PublicModel: "mapped-model", MatchType: service.CompositeRouteMatchExact, Enabled: true},
-		{PublicModel: "image-only", MatchType: service.CompositeRouteMatchExact, Endpoint: service.CompositeRouteEndpointImages, Enabled: true},
-		{PublicModel: "prefix-", MatchType: service.CompositeRouteMatchPrefix, Enabled: true},
-		{PublicModel: "disabled", MatchType: service.CompositeRouteMatchExact, Enabled: false},
+		{PublicModel: "route-only", TargetPlatform: service.PlatformOpenAI, MatchType: service.CompositeRouteMatchExact, Enabled: true},
+		{PublicModel: "route-only", TargetPlatform: service.PlatformOpenAI, MatchType: service.CompositeRouteMatchExact, Enabled: true},
+		{PublicModel: "mapped-model", TargetPlatform: service.PlatformOpenAI, MatchType: service.CompositeRouteMatchExact, Enabled: true},
+		{PublicModel: "image-only", TargetPlatform: service.PlatformOpenAI, MatchType: service.CompositeRouteMatchExact, Endpoint: service.CompositeRouteEndpointImages, Enabled: true},
+		{PublicModel: "prefix-", TargetPlatform: service.PlatformOpenAI, MatchType: service.CompositeRouteMatchPrefix, Enabled: true},
+		{PublicModel: "disabled", TargetPlatform: service.PlatformOpenAI, MatchType: service.CompositeRouteMatchExact, Enabled: false},
 	}}
 	for _, tc := range []struct {
 		name      string
@@ -607,7 +606,7 @@ func codexReasoningEffortsForTest(levels []codexReasoningLevelForTest) []string 
 	return efforts
 }
 
-func TestGatewayModels_GeminiGroupFallsBackToGeminiModels(t *testing.T) {
+func TestGatewayModels_AntigravityGroupUsesDefaultMapping(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
 	groupID := int64(20)
@@ -615,7 +614,7 @@ func TestGatewayModels_GeminiGroupFallsBackToGeminiModels(t *testing.T) {
 		&gatewayModelsAccountRepoStub{
 			byGroup: map[int64][]service.Account{
 				groupID: {
-					{ID: 1, Platform: service.PlatformGemini},
+					{ID: 1, Platform: service.PlatformAntigravity},
 				},
 			},
 		},
@@ -625,7 +624,7 @@ func TestGatewayModels_GeminiGroupFallsBackToGeminiModels(t *testing.T) {
 	c, _ := gin.CreateTestContext(rec)
 	c.Request = httptest.NewRequest(http.MethodGet, "/v1/models", nil)
 	c.Set(string(middleware2.ContextKeyAPIKey), &service.APIKey{
-		Group: &service.Group{ID: groupID, Platform: service.PlatformGemini},
+		Group: &service.Group{ID: groupID, Platform: service.PlatformAntigravity},
 	})
 
 	h.Models(c)
@@ -635,8 +634,8 @@ func TestGatewayModels_GeminiGroupFallsBackToGeminiModels(t *testing.T) {
 	var got gatewayModelsResponseForTest
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
 	require.Equal(t, "list", got.Object)
-	require.Contains(t, modelIDsForTest(got.Data), "gemini-3.5-flash")
-	require.NotContains(t, modelIDsForTest(got.Data), "claude-sonnet-4-6")
+	require.Contains(t, modelIDsForTest(got.Data), "gemini-2.5-flash")
+	require.Contains(t, modelIDsForTest(got.Data), "claude-sonnet-4-6")
 }
 
 func TestGatewayModels_Grok45AdvertisesReasoningEffortForGrokBuild(t *testing.T) {
@@ -708,7 +707,7 @@ func assertGrokGatewayReasoningEfforts(t *testing.T, groupID int64, modelID stri
 	require.Equal(t, want, model.ReasoningEfforts)
 }
 
-func TestGatewayModels_GeminiGroupFiltersMappedModelsByPlatform(t *testing.T) {
+func TestGatewayModels_AntigravityGroupFiltersMappedModelsByPlatform(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
 	groupID := int64(21)
@@ -727,7 +726,7 @@ func TestGatewayModels_GeminiGroupFiltersMappedModelsByPlatform(t *testing.T) {
 					},
 					{
 						ID:       2,
-						Platform: service.PlatformGemini,
+						Platform: service.PlatformAntigravity,
 						Credentials: map[string]any{
 							"model_mapping": map[string]any{
 								"gemini-2.5-flash": "gemini-2.5-flash",
@@ -743,7 +742,7 @@ func TestGatewayModels_GeminiGroupFiltersMappedModelsByPlatform(t *testing.T) {
 	c, _ := gin.CreateTestContext(rec)
 	c.Request = httptest.NewRequest(http.MethodGet, "/v1/models", nil)
 	c.Set(string(middleware2.ContextKeyAPIKey), &service.APIKey{
-		Group: &service.Group{ID: groupID, Platform: service.PlatformGemini},
+		Group: &service.Group{ID: groupID, Platform: service.PlatformAntigravity},
 	})
 
 	h.Models(c)
@@ -752,7 +751,8 @@ func TestGatewayModels_GeminiGroupFiltersMappedModelsByPlatform(t *testing.T) {
 
 	var got gatewayModelsResponseForTest
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
-	require.Equal(t, []string{"gemini-2.5-flash"}, modelIDsForTest(got.Data))
+	require.Contains(t, modelIDsForTest(got.Data), "gemini-2.5-flash")
+	require.NotContains(t, modelIDsForTest(got.Data), "claude-sonnet-4-6")
 }
 
 // Scenario: a Composite group with only Anthropic accounts must not inherit Antigravity Gemini defaults.
@@ -924,7 +924,7 @@ func TestGatewayModels_CompositeCustomModelsListFiltersAcrossConcretePlatforms(t
 					},
 					{
 						ID:       2,
-						Platform: service.PlatformGemini,
+						Platform: service.PlatformAntigravity,
 						Credentials: map[string]any{
 							"model_mapping": map[string]any{
 								"gemini-2.5-flash": "gemini-2.5-flash",
@@ -941,13 +941,6 @@ func TestGatewayModels_CompositeCustomModelsListFiltersAcrossConcretePlatforms(t
 						},
 					},
 					{
-						ID:       4,
-						Platform: service.PlatformKimi,
-						Credentials: map[string]any{
-							"model_mapping": map[string]any{"kimi-custom": "kimi-upstream"},
-						},
-					},
-					{
 						ID:       5,
 						Platform: service.PlatformZhipu,
 						Credentials: map[string]any{
@@ -959,13 +952,6 @@ func TestGatewayModels_CompositeCustomModelsListFiltersAcrossConcretePlatforms(t
 						Platform: service.PlatformDeepseek,
 						Credentials: map[string]any{
 							"model_mapping": map[string]any{"deepseek-custom": "deepseek-upstream"},
-						},
-					},
-					{
-						ID:       7,
-						Platform: service.PlatformMiniMax,
-						Credentials: map[string]any{
-							"model_mapping": map[string]any{"minimax-custom": "MiniMax-M3"},
 						},
 					},
 				},
@@ -982,7 +968,7 @@ func TestGatewayModels_CompositeCustomModelsListFiltersAcrossConcretePlatforms(t
 			Platform: service.PlatformComposite,
 			ModelAllowlist: service.GroupModelAllowlist{
 				Enabled: true,
-				Models:  []string{"gemini-2.5-flash", "missing-model", "ag-custom-model", "gpt-5.5", "kimi-custom", "glm-custom", "deepseek-custom", "minimax-custom"},
+				Models:  []string{"gemini-2.5-flash", "missing-model", "ag-custom-model", "gpt-5.5", "glm-custom", "deepseek-custom"},
 			},
 		},
 	})
@@ -993,7 +979,7 @@ func TestGatewayModels_CompositeCustomModelsListFiltersAcrossConcretePlatforms(t
 
 	var got gatewayModelsResponseForTest
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
-	require.Equal(t, []string{"gemini-2.5-flash", "ag-custom-model", "gpt-5.5", "kimi-custom", "glm-custom", "deepseek-custom", "minimax-custom"}, modelIDsForTest(got.Data))
+	require.Equal(t, []string{"gemini-2.5-flash", "ag-custom-model", "gpt-5.5", "glm-custom", "deepseek-custom"}, modelIDsForTest(got.Data))
 }
 
 func TestGatewayModels_CompositeUnmappedAccountsFallbackToLinkedPlatformsOnly(t *testing.T) {
@@ -1043,10 +1029,8 @@ func TestGatewayModels_CompositeUnmappedCNAccountsContributeNoDefaults(t *testin
 			byGroup: map[int64][]service.Account{
 				groupID: {
 					{ID: 1, Platform: service.PlatformOpenAI},
-					{ID: 2, Platform: service.PlatformKimi},
 					{ID: 3, Platform: service.PlatformZhipu},
 					{ID: 4, Platform: service.PlatformDeepseek},
-					{ID: 5, Platform: service.PlatformMiniMax},
 				},
 			},
 		},
@@ -1078,19 +1062,14 @@ func TestDefaultModelIDsForPlatform_CNProvidersKeepClaudeDefaults(t *testing.T) 
 	for _, model := range claude.DefaultModels {
 		want = append(want, model.ID)
 	}
-	for _, platform := range []string{service.PlatformKimi, service.PlatformZhipu, service.PlatformDeepseek, service.PlatformMiniMax} {
+	for _, platform := range []string{service.PlatformZhipu, service.PlatformDeepseek} {
 		require.Equal(t, want, defaultModelIDsForPlatform(platform), "platform=%s", platform)
 	}
 }
 
 func TestDefaultCodexModelIDsForPlatform_DeepSeekUsesDeepSeekModels(t *testing.T) {
 	require.Equal(t, []string{"deepseek-v4-pro", "deepseek-v4-flash", "deepseek-flash"}, defaultCodexModelIDsForPlatform(service.PlatformDeepseek))
-	require.Equal(t, []string{"MiniMax-M3", "MiniMax-M2.7", "MiniMax-M2.5"}, defaultCodexModelIDsForPlatform(service.PlatformMiniMax))
 	require.Equal(t, defaultModelIDsForPlatform(service.PlatformAnthropic), defaultCodexModelIDsForPlatform(service.PlatformAnthropic))
-}
-
-func TestDefaultModelIDsForPlatform_TypeSafeUsesJev(t *testing.T) {
-	require.Equal(t, []string{"jev-latest"}, defaultModelIDsForPlatform(service.PlatformTypeSafe))
 }
 
 func TestGatewayCodexModels_DeepSeekWithoutMappingUsesDeepSeekDefaults(t *testing.T) {
@@ -1499,7 +1478,7 @@ func TestGatewayModels_AntigravityExplicitMappingAppearsInBothCatalogs(t *testin
 		"claude-opus-4-6-thinking": "claude-opus-4-6-thinking",
 		"gemini-pro-agent":         "gemini-pro-agent",
 	}
-	for _, platform := range []string{service.PlatformAntigravity, service.PlatformComposite, service.PlatformGemini} {
+	for _, platform := range []string{service.PlatformAntigravity, service.PlatformComposite} {
 		t.Run(platform, func(t *testing.T) {
 			h := newGatewayModelsHandlerForTest(&gatewayModelsAccountRepoStub{
 				byGroup: map[int64][]service.Account{groupID: {{
@@ -1509,9 +1488,6 @@ func TestGatewayModels_AntigravityExplicitMappingAppearsInBothCatalogs(t *testin
 				}}},
 			})
 			want := []string{"gemini-3.8-flash", "gemini-3.8-flash-high", "gemini-pro-agent", "claude-opus-4-6-thinking"}
-			if platform == service.PlatformGemini {
-				want = want[:3]
-			}
 			for _, codex := range []bool{false, true} {
 				rec := httptest.NewRecorder()
 				c, _ := gin.CreateTestContext(rec)
@@ -1536,18 +1512,13 @@ func TestGatewayModels_AntigravityExplicitMappingAppearsInBothCatalogs(t *testin
 				require.Equal(t, http.StatusOK, rec.Code)
 				// 显式条目必须同时出现在两种目录；默认透传补齐的条目不锁定。
 				require.Subset(t, ids, want, "codex=%t", codex)
-				if platform == service.PlatformGemini {
-					require.NotContains(t, ids, "claude-opus-4-6-thinking", "codex=%t", codex)
-				}
 			}
 		})
 	}
 }
 
-// gemini 分组混合调度：组内 antigravity 账号的 gemini-* 映射也应出现在 /v1/models，
-// 与路由层（listSchedulableAccountsOnce 的 useMixedScheduling）同源；claude-* 不带入，
-// 非混合调度的异平台账号（anthropic）仍被过滤。
-func TestGatewayModels_GeminiGroupIncludesAntigravityGeminiMappings(t *testing.T) {
+// Antigravity 分组汇总组内全部同平台映射，不受混合调度开关影响。
+func TestGatewayModels_AntigravityGroupIncludesAllAccountMappings(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
 	groupID := int64(22)
@@ -1573,7 +1544,7 @@ func TestGatewayModels_GeminiGroupIncludesAntigravityGeminiMappings(t *testing.T
 						Credentials: map[string]any{"model_mapping": map[string]any{"gemini-disabled-only": "gemini-3.8-flash-high"}}},
 					{ID: 4, Platform: service.PlatformAntigravity,
 						Credentials: map[string]any{"model_mapping": map[string]any{"gemini-unset-only": "gemini-3.8-flash-high"}}},
-					{ID: 5, Platform: service.PlatformGemini,
+					{ID: 5, Platform: service.PlatformAntigravity,
 						Credentials: map[string]any{"model_mapping": map[string]any{"gemini-native-only": "gemini-2.5-pro"}}},
 					{
 						ID:       2,
@@ -1593,7 +1564,7 @@ func TestGatewayModels_GeminiGroupIncludesAntigravityGeminiMappings(t *testing.T
 	c, _ := gin.CreateTestContext(rec)
 	c.Request = httptest.NewRequest(http.MethodGet, "/v1/models", nil)
 	c.Set(string(middleware2.ContextKeyAPIKey), &service.APIKey{
-		Group: &service.Group{ID: groupID, Platform: service.PlatformGemini},
+		Group: &service.Group{ID: groupID, Platform: service.PlatformAntigravity},
 	})
 
 	h.Models(c)
@@ -1609,21 +1580,15 @@ func TestGatewayModels_GeminiGroupIncludesAntigravityGeminiMappings(t *testing.T
 	require.Contains(t, ids, "gemini-synced-custom")
 	require.Contains(t, ids, "gemini-3.8-flash-low")
 	require.Contains(t, ids, "gemini-native-only")
-	require.NotContains(t, ids, "gemini-disabled-only")
-	require.NotContains(t, ids, "gemini-unset-only")
-	// antigravity 账号的 claude-* 映射与 anthropic 账号的映射都不应出现在 gemini 分组。
-	require.NotContains(t, ids, "claude-sonnet-4-6")
+	require.Contains(t, ids, "gemini-disabled-only")
+	require.Contains(t, ids, "gemini-unset-only")
+	require.Contains(t, ids, "claude-sonnet-4-6")
 	require.NotContains(t, ids, "claude-opus-4-6")
-	for _, id := range ids {
-		require.True(t, strings.HasPrefix(id, "gemini-"), "unexpected non-gemini model on gemini group: %s", id)
-	}
-	// 没有回落到 geminicli 静态表。
 	require.NotContains(t, ids, "gemini-2.0-flash")
 }
 
-// antigravity 账号未配置 model_mapping 时使用 DefaultAntigravityModelMapping：
-// gemini 分组应列出其中的 gemini-* 条目，而不是回落到 geminicli 静态表；claude-* 仍不出现。
-func TestGatewayModels_GeminiGroupUsesAntigravityDefaultMappingWhenUnset(t *testing.T) {
+// 未配置 model_mapping 时使用 DefaultAntigravityModelMapping。
+func TestGatewayModels_AntigravityGroupUsesDefaultMappingWhenUnset(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
 	groupID := int64(23)
@@ -1641,7 +1606,7 @@ func TestGatewayModels_GeminiGroupUsesAntigravityDefaultMappingWhenUnset(t *test
 	c, _ := gin.CreateTestContext(rec)
 	c.Request = httptest.NewRequest(http.MethodGet, "/v1/models", nil)
 	c.Set(string(middleware2.ContextKeyAPIKey), &service.APIKey{
-		Group: &service.Group{ID: groupID, Platform: service.PlatformGemini},
+		Group: &service.Group{ID: groupID, Platform: service.PlatformAntigravity},
 	})
 
 	h.Models(c)
@@ -1652,15 +1617,12 @@ func TestGatewayModels_GeminiGroupUsesAntigravityDefaultMappingWhenUnset(t *test
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
 	ids := modelIDsForTest(got.Data)
 	require.Contains(t, ids, "gemini-3.8-flash-high")
-	for _, id := range ids {
-		require.True(t, strings.HasPrefix(id, "gemini-"), "unexpected non-gemini model on gemini group: %s", id)
-	}
-	// geminicli 静态表独有条目不应出现（说明没有回落到默认列表）。
+	require.Contains(t, ids, "claude-sonnet-4-6")
 	require.NotContains(t, ids, "gemini-2.0-flash")
 }
 
-// Codex 通过 /models?client_version= 走 CodexModels，同样应看到混合调度账号的 gemini-* 映射。
-func TestGatewayModels_CodexGeminiGroupListsAntigravityGeminiMappings(t *testing.T) {
+// Codex 模型目录使用同一份 Antigravity 映射。
+func TestGatewayModels_CodexAntigravityGroupListsAccountMappings(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
 	groupID := int64(24)
@@ -1689,7 +1651,7 @@ func TestGatewayModels_CodexGeminiGroupListsAntigravityGeminiMappings(t *testing
 	c, _ := gin.CreateTestContext(rec)
 	c.Request = httptest.NewRequest(http.MethodGet, "/models?client_version=0.147.0", nil)
 	c.Set(string(middleware2.ContextKeyAPIKey), &service.APIKey{
-		Group: &service.Group{ID: groupID, Platform: service.PlatformGemini},
+		Group: &service.Group{ID: groupID, Platform: service.PlatformAntigravity},
 	})
 
 	h.CodexModels(c)
@@ -1700,11 +1662,8 @@ func TestGatewayModels_CodexGeminiGroupListsAntigravityGeminiMappings(t *testing
 	slugs := codexModelSlugsForTest(got.Models)
 	require.Contains(t, slugs, "gemini-3.8-flash-high")
 	require.Contains(t, slugs, "gemini-synced-custom")
-	require.NotContains(t, slugs, "claude-sonnet-4-6")
+	require.Contains(t, slugs, "claude-sonnet-4-6")
 	require.NotContains(t, slugs, "gemini-2.0-flash")
-	for _, slug := range slugs {
-		require.True(t, strings.HasPrefix(slug, "gemini-"), "unexpected non-gemini model on gemini group: %s", slug)
-	}
 }
 
 func TestGatewayModels_GPT6SolLunaDiscoveryRespectsGroupAndAccountRestrictions(t *testing.T) {
@@ -1738,15 +1697,14 @@ func TestGatewayModels_GPT6SolLunaDiscoveryRespectsGroupAndAccountRestrictions(t
 	}
 }
 
-// Scenario: jev-latest only works through /v1/systemone, so Composite groups list
-// it in /v1/models only when they can serve it, and never in the Codex manifest.
-func TestGatewayModels_CompositeTypeSafeListingScope(t *testing.T) {
+// Unsupported account platforms cannot contribute models to either catalog.
+func TestGatewayModels_CompositeUnsupportedPlatformListingScope(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
 	groupID := int64(66)
 	h := newGatewayModelsHandlerForTest(&gatewayModelsAccountRepoStub{
 		byGroup: map[int64][]service.Account{
-			groupID: {{ID: 1, Platform: service.PlatformAnthropic}, {ID: 2, Platform: service.PlatformTypeSafe, Type: service.AccountTypeAPIKey}},
+			groupID: {{ID: 1, Platform: service.PlatformAnthropic}, {ID: 2, Platform: "retired-provider", Type: service.AccountTypeAPIKey}},
 		},
 	})
 	newContext := func(path string) (*gin.Context, *httptest.ResponseRecorder) {
@@ -1764,7 +1722,7 @@ func TestGatewayModels_CompositeTypeSafeListingScope(t *testing.T) {
 	require.Equal(t, http.StatusOK, rec.Code)
 	var models gatewayModelsResponseForTest
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &models))
-	require.Contains(t, modelIDsForTest(models.Data), "jev-latest")
+	require.NotContains(t, modelIDsForTest(models.Data), "jev-latest")
 	require.Contains(t, modelIDsForTest(models.Data), "claude-opus-4-6")
 
 	c, rec = newContext("/models?client_version=0.147.0")
@@ -1777,27 +1735,24 @@ func TestGatewayModels_CompositeTypeSafeListingScope(t *testing.T) {
 	require.NotContains(t, slugs, "jev-latest")
 }
 
-func TestDefaultModelIDsForPlatform_CompositeFallbackExcludesTypeSafe(t *testing.T) {
+func TestDefaultModelIDsForPlatform_CompositeFallbackExcludesRetiredModels(t *testing.T) {
 	require.NotContains(t, defaultModelIDsForPlatform(service.PlatformComposite), "jev-latest")
 	require.NotContains(t, defaultCodexModelIDsForPlatform(service.PlatformComposite), "jev-latest")
 }
 
-func TestGatewayModels_CompositeExactRoutesRespectTypeSafeIsolation(t *testing.T) {
+func TestGatewayModels_CompositeExactRoutesRejectUnsupportedTargets(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	const groupID int64 = 7784
 	routes := &gatewayModelsRouteRepoStub{routes: []service.CompositeModelRoute{
-		{PublicModel: "systemone-any-alias", TargetPlatform: service.PlatformTypeSafe, MatchType: service.CompositeRouteMatchExact, Endpoint: service.CompositeRouteEndpointAny, Enabled: true},
-		{PublicModel: "systemone-responses-alias", TargetPlatform: service.PlatformTypeSafe, MatchType: service.CompositeRouteMatchExact, Endpoint: service.CompositeRouteEndpointResponses, Enabled: true},
-		{PublicModel: "systemone-legacy-alias", TargetPlatform: service.PlatformTypeSafe, MatchType: service.CompositeRouteMatchExact, Enabled: true},
-		{PublicModel: "jev-latest", TargetPlatform: service.PlatformTypeSafe, MatchType: service.CompositeRouteMatchExact, Enabled: true},
+		{PublicModel: "systemone-any-alias", TargetPlatform: "retired-provider", MatchType: service.CompositeRouteMatchExact, Endpoint: service.CompositeRouteEndpointAny, Enabled: true},
+		{PublicModel: "systemone-responses-alias", TargetPlatform: "retired-provider", MatchType: service.CompositeRouteMatchExact, Endpoint: service.CompositeRouteEndpointResponses, Enabled: true},
+		{PublicModel: "systemone-legacy-alias", TargetPlatform: "retired-provider", MatchType: service.CompositeRouteMatchExact, Enabled: true},
+		{PublicModel: "jev-latest", TargetPlatform: "retired-provider", MatchType: service.CompositeRouteMatchExact, Enabled: true},
 		{PublicModel: "responses-alias", TargetPlatform: service.PlatformOpenAI, MatchType: service.CompositeRouteMatchExact, Endpoint: service.CompositeRouteEndpointResponses, Enabled: true},
 		{PublicModel: "image-alias", TargetPlatform: service.PlatformOpenAI, MatchType: service.CompositeRouteMatchExact, Endpoint: service.CompositeRouteEndpointImages, Enabled: true},
 	}}
 	h := newGatewayModelsHandlerForTest(&gatewayModelsAccountRepoStub{}, routes)
-	wantModels := make([]string, 0, len(routes.routes))
-	for _, route := range routes.routes {
-		wantModels = append(wantModels, route.PublicModel)
-	}
+	wantModels := []string{"responses-alias", "image-alias"}
 	for _, allowlisted := range []bool{false, true} {
 		name := "unrestricted"
 		if allowlisted {
@@ -1847,7 +1802,7 @@ func TestGatewayModels_CompositeCodexFiltersEffectiveResponsesRoutes(t *testing.
 			model: "shared-alias",
 			routes: []service.CompositeModelRoute{
 				{PublicModel: "shared-alias", TargetPlatform: service.PlatformOpenAI, MatchType: service.CompositeRouteMatchExact, Endpoint: service.CompositeRouteEndpointAny, Priority: 1, Enabled: true},
-				{PublicModel: "shared-alias", TargetPlatform: service.PlatformTypeSafe, MatchType: service.CompositeRouteMatchExact, Endpoint: service.CompositeRouteEndpointResponses, Priority: 100, Enabled: true},
+				{PublicModel: "shared-alias", TargetPlatform: "retired-provider", MatchType: service.CompositeRouteMatchExact, Endpoint: service.CompositeRouteEndpointResponses, Priority: 100, Enabled: true},
 			},
 		},
 		{
@@ -1857,7 +1812,7 @@ func TestGatewayModels_CompositeCodexFiltersEffectiveResponsesRoutes(t *testing.
 				"model_mapping": map[string]any{"account-alias": "gpt-5"},
 			}}},
 			routes: []service.CompositeModelRoute{
-				{PublicModel: "account-alias", TargetPlatform: service.PlatformTypeSafe, MatchType: service.CompositeRouteMatchExact, Endpoint: service.CompositeRouteEndpointResponses, Enabled: true},
+				{PublicModel: "account-alias", TargetPlatform: "retired-provider", MatchType: service.CompositeRouteMatchExact, Endpoint: service.CompositeRouteEndpointResponses, Enabled: true},
 			},
 		},
 		{
@@ -1867,7 +1822,7 @@ func TestGatewayModels_CompositeCodexFiltersEffectiveResponsesRoutes(t *testing.
 				"model_mapping": map[string]any{"account-alias": "gpt-5"},
 			}}},
 			routes: []service.CompositeModelRoute{
-				{PublicModel: "account-", TargetPlatform: service.PlatformTypeSafe, MatchType: service.CompositeRouteMatchPrefix, Endpoint: service.CompositeRouteEndpointResponses, Enabled: true},
+				{PublicModel: "account-", TargetPlatform: "retired-provider", MatchType: service.CompositeRouteMatchPrefix, Endpoint: service.CompositeRouteEndpointResponses, Enabled: true},
 			},
 		},
 		{
@@ -1875,14 +1830,14 @@ func TestGatewayModels_CompositeCodexFiltersEffectiveResponsesRoutes(t *testing.
 			model:    defaultModel,
 			accounts: []service.Account{{ID: 1, Platform: service.PlatformOpenAI}},
 			routes: []service.CompositeModelRoute{
-				{PublicModel: defaultModel, TargetPlatform: service.PlatformTypeSafe, MatchType: service.CompositeRouteMatchExact, Endpoint: service.CompositeRouteEndpointResponses, Enabled: true},
+				{PublicModel: defaultModel, TargetPlatform: "retired-provider", MatchType: service.CompositeRouteMatchExact, Endpoint: service.CompositeRouteEndpointResponses, Enabled: true},
 			},
 		},
 		{
 			name:  "fallback default override",
 			model: defaultModel,
 			routes: []service.CompositeModelRoute{
-				{PublicModel: defaultModel, TargetPlatform: service.PlatformTypeSafe, MatchType: service.CompositeRouteMatchPrefix, Endpoint: service.CompositeRouteEndpointResponses, Enabled: true},
+				{PublicModel: defaultModel, TargetPlatform: "retired-provider", MatchType: service.CompositeRouteMatchPrefix, Endpoint: service.CompositeRouteEndpointResponses, Enabled: true},
 			},
 		},
 	} {

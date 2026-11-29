@@ -313,15 +313,10 @@ export default {
         claude: 'Claude',
         openai: 'OpenAI',
         anthropic: 'Anthropic',
-        gemini: 'Gemini',
         antigravity: 'Antigravity',
         grok: 'Grok',
-        kimi: 'Kimi',
         zhipu: 'Zhipu GLM',
         deepseek: 'DeepSeek',
-        minimax: 'MiniMax',
-        opencode_go: 'OpenCode',
-        typesafe: 'TypeSafe / Jev',
       },
       cnProviders: {
         accountMode: {
@@ -370,51 +365,17 @@ export default {
         balanceLow: '余额不足',
         noBalanceEndpoint: '该平台暂无余额查询接口',
       },
-      opencodeGo: {
-        accountMode: {
-          zen: 'Zen',
-          zenDesc: '按量付费网关，消耗账户余额，按 Token 计费。',
-          go: 'GO',
-          goDesc: '订阅制网关，按 5 小时 / 周 / 月滚动用量窗口限流。',
-        },
-        protocolRules: {
-          title: '模型协议分流',
-          hint: '自适应模式下按模型匹配上游协议。支持精确 ID 或末尾 * 通配（如 grok-*、qwen*）；自上而下第一条命中生效。入站协议是模型也支持的协议时同协议直通、不做转换，否则走所选协议。',
-          patternPlaceholder: 'grok-* 或 deepseek-v4-flash',
-          add: '添加规则',
-          remove: '删除规则',
-          restoreDefaults: '恢复默认',
-          alsoSupports: '也支持',
-          alsoSupportsHint: '以这些协议进来的请求同协议直通，免去协议转换',
-          fallback: '未命中以上规则 → Chat Completions（/v1/chat/completions）',
-          catalogFallback: '未命中以上规则 → 按上游模型列表（/models 的 supported_endpoints）选协议；列表不可用时走 Chat Completions',
-        },
-        title: 'OpenCode Go 用量',
-        panelHint: '上游 OpenCode Go 账号上报的用量窗口。可手动刷新，或开启自动刷新。',
-        notRefreshed: '尚未刷新',
-        refreshNow: '刷新用量',
-        autoRefresh: '自动刷新用量',
-        autoRefreshHint: '只有账号开关和全局开关同时启用时才会定时刷新。',
-        rolling: '5 小时',
-        rollingShort: '5h',
-        weekly: '周',
-        weeklyShort: '7d',
-        monthly: '月',
-        monthlyShort: '1m',
-        status: '状态',
-        updatedAt: '更新时间',
-        ok: '正常',
-        unauthorized: '会话已过期',
-        failed: '刷新失败',
-        windowWithReset: '已用 {percent}，{reset} 重置',
-        loadFailed: '加载 OpenCode Go 用量设置失败',
-        autoRefreshFailed: '更新自动刷新设置失败',
-        refreshSuccess: 'OpenCode Go 用量已刷新',
-        refreshFailed: '刷新 OpenCode Go 用量失败',
-        errors: {
-          OPENCODE_GO_USAGE_REFRESH_RATE_LIMITED: '刷新过于频繁，请在 {retry_after_seconds} 秒后重试。',
-          forbidden: '上游返回 403：可能是订阅缺失/失效，也可能是 WAF 或访问策略拦截，请结合网络路径与 HTTP 状态排查。'
-        }
+      protocolRules: {
+        title: '模型协议分流',
+        hint: '自适应模式下按模型匹配上游协议。支持精确 ID 或末尾 * 通配（如 grok-*、qwen*）；自上而下第一条命中生效。入站协议是模型也支持的协议时同协议直通、不做转换，否则走所选协议。',
+        patternPlaceholder: 'grok-* 或 deepseek-v4-flash',
+        add: '添加规则',
+        remove: '删除规则',
+        restoreDefaults: '恢复默认',
+        alsoSupports: '也支持',
+        alsoSupportsHint: '以这些协议进来的请求同协议直通，免去协议转换',
+        fallback: '未命中以上规则 → Chat Completions（/v1/chat/completions）',
+        catalogFallback: '未命中以上规则 → 按上游模型列表（/models 的 supported_endpoints）选协议；列表不可用时走 Chat Completions',
       },
       types: {
         oauth: 'OAuth',
@@ -517,8 +478,6 @@ export default {
       usageWindow: {
         statsTitle: '5小时窗口用量统计',
         statsTitleDaily: '每日用量统计',
-        geminiProDaily: 'Pro',
-        geminiFlashDaily: 'Flash',
         gemini3Pro: 'G3P',
         gemini3Flash: 'G3F',
         gemini3Image: 'G31FI',
@@ -736,16 +695,7 @@ export default {
       bedrockDesc: 'SigV4 / API Key',
       vertexLabel: 'Agent Platform (Vertex)',
       vertexDesc: 'Service Account',
-      vertexGeminiDesc: 'Service Account / API Key',
       vertexAnthropicHint: '使用 Google Cloud Service Account JSON 通过 Agent Platform (Vertex) 调用 Anthropic Claude。建议配置模型映射，将客户端 Claude 模型名映射到 Agent Platform (Vertex) 模型 ID。',
-      vertexGeminiHint: '通过 Agent Platform (Vertex) 调用 Gemini，支持 Service Account JSON 或 API Key 认证。建议将此类账号放入独立分组，避免和 AI Studio/Gemini OAuth 同模型混调。',
-      vertexAuthMode: '认证方式',
-      vertexAuthModeServiceAccount: 'Service Account JSON',
-      vertexAuthModeApiKey: 'API Key',
-      vertexApiKeyHint: '在 Google Cloud 控制台 Agent Platform 的 API Keys 页面创建。Google 显式缓存接口不接受 API Key，此类账号不参与显式缓存与批量生图；隐式缓存正常生效。',
-      vertexApiKeyRequired: '请输入 API Key',
-      vertexApiKeyProjectIdPlaceholder: '可选',
-      vertexApiKeyProjectIdHint: '留空走 Express mode 全局端点（不区分 Location）；绑定 Service Account 的标准 API Key 可填写 Project ID，按 Project ID + Location 访问。',
       vertexSaJsonLabel: 'Service Account JSON',
       vertexSaJsonLoaded: '已读取 Service Account JSON',
       vertexSaJsonDrop: '拖入 Service Account JSON',
@@ -1020,12 +970,6 @@ export default {
       poolModeRetryCountHint: '仅在池模式下生效。0 表示不原地重试；默认 {default}，最大 {max}。',
       poolModeRetryStatusCodes: '同账号重试状态码',
       poolModeRetryStatusCodesHint: '仅在池模式下生效。以英文逗号分隔的 HTTP 状态码（100-599），命中时触发同账号重试。留空使用默认值（{default}）。',
-      explicitCacheUpstream: '上游支持显式缓存',
-      explicitCacheUpstreamHint: '仅当上游是已支持显式缓存的本系统时开启',
-      explicitCacheUpstreamInfo:
-        '开启后该账号可创建 Gemini 显式缓存（cachedContents）：缓存只在本账号上使用，失败不换号。上游必须保证缓存只发往创建它的账号；号池类网关或未支持显式缓存的上游开启后，缓存会时有时无。',
-      explicitCacheUpstreamMaxTTL: '上游缓存有效期上限（秒）',
-      explicitCacheUpstreamMaxTTLHint: '填写上游网关允许的最长有效期，超出的请求不会发往该账号；留空沿用本站上限。',
       customErrorCodes: '自定义错误码',
       customErrorCodesHint: '仅对选中的错误码停止调度',
       customErrorCodesWarning:
@@ -1328,7 +1272,7 @@ export default {
       expiresAtTimezoneHint: '输入按浏览器本地时区（{timezone}）解释。',
       higherPriorityFirst: '数值越小优先级越高',
       mixedScheduling: '在 /v1/messages 中使用',
-      mixedSchedulingHint: '启用后可参与 Anthropic/Gemini 分组的调度',
+      mixedSchedulingHint: '启用后可参与 Anthropic 分组的调度',
       mixedSchedulingTooltip:
         '！！注意！！ Antigravity Claude 和 Anthropic Claude 无法在同个上下文中使用，如果你同时有 Anthropic 账号和 Antigravity 账号，开启此选项会导致经常 400 报错。开启后，请用分组功能做好 Antigravity 账号和 Anthropic 账号的隔离。一定要弄明白再开启！！',
       aiCreditsBalance: 'AI Credits',
@@ -1553,51 +1497,6 @@ export default {
           },
           oauthOnlyHint: '首版 Grok 支持仅包含 OAuth 订阅的 Responses API 文本/推理转发。'
         },
-        // Gemini specific
-        gemini: {
-          title: 'Gemini 账户授权',
-          followSteps: '请按照以下步骤完成 Gemini 账户的授权：',
-          step1GenerateUrl: '生成授权链接',
-          generateAuthUrl: '生成授权链接',
-          projectIdLabel: 'Project ID（可选）',
-          projectIdPlaceholder: '例如：my-gcp-project 或 cloud-ai-companion-xxxxx',
-          projectIdHint:
-            '留空则在兑换授权码后自动探测；若自动探测失败，可填写后重新生成授权链接再授权。',
-          howToGetProjectId: '如何获取',
-          step2OpenUrl: '在浏览器中打开链接并完成授权',
-          openUrlDesc: '请在新标签页中打开授权链接，登录您的 Google 账户并授权。',
-          step3EnterCode: '输入回调链接或 Code',
-          authCodeDesc:
-            '授权完成后，复制浏览器跳转后的回调链接（推荐）或仅复制 code，粘贴到下方即可。',
-          authCode: '回调链接或 Code',
-          authCodePlaceholder: '方式1（推荐）：粘贴回调链接\n方式2：仅粘贴 code 参数的值',
-          authCodeHint: '系统会自动从链接中解析 code/state。',
-          redirectUri: 'Redirect URI',
-          redirectUriHint: '需要在 Google OAuth Client 中配置，且必须与此处完全一致。',
-          confirmRedirectUri: '我已在 Google OAuth Client 中配置了该 Redirect URI（必须完全一致）',
-          invalidRedirectUri: 'Redirect URI 必须是合法的 http(s) URL',
-          redirectUriNotConfirmed: '请确认 Redirect URI 已在 Google OAuth Client 中正确配置',
-          missingRedirectUri: '缺少 Redirect URI',
-          failedToGenerateUrl: '生成 Gemini 授权链接失败',
-          missingExchangeParams: '缺少 code / session_id / state',
-          failedToExchangeCode: 'Gemini 授权码兑换失败',
-          missingProjectId:
-            'GCP Project ID 获取失败：您的 Google 账号未关联有效的 GCP 项目。请前往 Google Cloud Console 激活 GCP 并绑定信用卡，或在授权时手动填写 Project ID。',
-          modelPassthrough: 'Gemini 直接转发模型',
-          modelPassthroughDesc: '所有模型请求将直接转发至 Gemini API，不进行模型限制或映射。',
-          stateWarningTitle: '提示',
-          stateWarningDesc: '建议粘贴完整回调链接（包含 code 和 state）。',
-          oauthTypeLabel: 'OAuth 类型',
-          needsProjectId: '内置授权（Code Assist）',
-          needsProjectIdDesc: '需要 GCP 项目与 Project ID',
-          noProjectIdNeeded: '自定义授权（AI Studio）',
-          noProjectIdNeededDesc: '需管理员配置 OAuth Client',
-          aiStudioNotConfiguredShort: '未配置',
-          aiStudioNotConfiguredTip:
-            'AI Studio OAuth 未配置：请先设置 GEMINI_OAUTH_CLIENT_ID / GEMINI_OAUTH_CLIENT_SECRET，并在 Google OAuth Client 添加 Redirect URI：http://localhost:1455/auth/callback（Consent Screen scopes 需包含 https://www.googleapis.com/auth/generative-language.retriever）',
-          aiStudioNotConfigured:
-            'AI Studio OAuth 未配置：请先设置 GEMINI_OAUTH_CLIENT_ID / GEMINI_OAUTH_CLIENT_SECRET，并在 Google OAuth Client 添加 Redirect URI：http://localhost:1455/auth/callback'
-        },
         // Antigravity specific
         antigravity: {
           title: 'Antigravity 账户授权',
@@ -1628,155 +1527,10 @@ export default {
           failedToValidateRT: '验证 Refresh Token 失败'
         }
       },
-      // Gemini specific (platform-wide)
-      gemini: {
-        helpButton: '使用帮助',
-        helpDialog: {
-          title: 'Gemini 使用指南',
-          apiKeySection: 'API Key 相关链接'
-        },
-        modelPassthrough: 'Gemini 直接转发模型',
-        modelPassthroughDesc: '所有模型请求将直接转发至 Gemini API，不进行模型限制或映射。',
-        baseUrlHint: '留空使用官方 Gemini API',
-        apiKeyHint: 'AI Studio 新建的 Key 以 AQ. 开头（旧版以 AIza 开头）；第三方上游填写其提供的 Key',
-        tier: {
-          label: '账号等级',
-          hint: '提示：系统会优先尝试自动识别账号等级；若自动识别不可用或失败，则使用你选择的等级作为回退（本地模拟配额）。',
-          aiStudioHint:
-            'AI Studio 的配额是按模型分别限流（Pro/Flash 独立）。若已绑卡（按量付费），请选 Pay-as-you-go。',
-          googleOne: {
-            free: 'Google One Free',
-            pro: 'Google One Pro',
-            ultra: 'Google One Ultra'
-          },
-          gcp: {
-            standard: 'GCP Standard',
-            enterprise: 'GCP Enterprise'
-          },
-          aiStudio: {
-            free: 'Google AI Free',
-            paid: 'Google AI Pay-as-you-go'
-          }
-        },
-        accountType: {
-          oauthTitle: 'OAuth 授权（Gemini）',
-          oauthDesc: '使用 Google 账号授权，并选择 OAuth 子类型。',
-          apiKeyTitle: 'API 密钥',
-          apiKeyDesc: 'AI Studio 官方 Key，或兼容 Gemini 协议的第三方上游。',
-          apiKeyNote: '适合轻量测试。免费层限流严格，数据可能用于训练。',
-          apiKeyLink: '获取 API Key',
-          quotaLink: '配额说明'
-        },
-        oauthType: {
-          builtInTitle: '内置授权（Gemini CLI / Code Assist）',
-          builtInDesc: '使用 Google 内置客户端 ID，无需管理员配置。',
-          builtInRequirement: '需要 GCP 项目并填写 Project ID。',
-          googleOneDesc: '个人账号，享受 Google One 订阅配额',
-          codeAssistDesc: '企业级，需要 GCP 项目',
-          codeAssistRequirement: '需要激活 GCP 项目并绑定信用卡',
-          showAdvanced: '显示高级选项（自建 OAuth Client）',
-          hideAdvanced: '隐藏高级选项（自建 OAuth Client）',
-          gcpProjectLink: '创建项目',
-          customTitle: '自定义授权（AI Studio OAuth）',
-          customDesc: '使用管理员预设的 OAuth 客户端，适合组织管理。',
-          customRequirement: '需管理员配置 Client ID 并加入测试用户白名单。',
-          badges: {
-            recommended: '推荐',
-            highConcurrency: '高并发',
-            individuals: '推荐个人用户',
-            noGcp: '无需 GCP',
-            enterprise: '企业用户',
-            noAdmin: '无需管理员配置',
-            orgManaged: '组织管理',
-            adminRequired: '需要管理员'
-          }
-        },
-        setupGuide: {
-          title: 'Gemini 使用准备',
-          checklistTitle: '准备工作',
-          checklistItems: {
-            usIp: '使用美国 IP，并确保账号归属地为美国。',
-            age: '账号需满 18 岁。'
-          },
-          activationTitle: '服务激活',
-          activationItems: {
-            geminiWeb: '激活 Gemini Web，避免 User not initialized。',
-            gcpProject: '激活 GCP 项目，获取 Code Assist 所需 Project ID。'
-          },
-          links: {
-            countryCheck: '检查归属地',
-            countryChange: '修改归属地',
-            geminiWebActivation: '激活 Gemini Web',
-            gcpProject: '打开 GCP 控制台'
-          }
-        },
-        quotaPolicy: {
-          title: 'Gemini 配额与限流政策（参考）',
-          note: '注意：Gemini 官方未提供用量查询接口。此处显示的“每日配额”是由系统根据账号等级模拟计算的估算值，仅供调度参考，请以 Google 官方实际报错为准。',
-          columns: {
-            channel: '授权通道',
-            account: '账号状态',
-            limits: '限流政策',
-            docs: '官方文档'
-          },
-          docs: {
-            codeAssist: 'Code Assist 配额',
-            aiStudio: 'AI Studio 定价',
-            vertex: 'Agent Platform (Vertex) 配额'
-          },
-          simulatedNote: '本地模拟配额，仅供参考',
-          rows: {
-            googleOne: {
-              channel: 'Google One OAuth（个人版 / Code Assist for Individuals）',
-              limitsFree: '共享池：1000 RPD / 60 RPM（不分模型）',
-              limitsPro: '共享池：1500 RPD / 120 RPM（不分模型）',
-              limitsUltra: '共享池：2000 RPD / 120 RPM（不分模型）'
-            },
-            gcp: {
-              channel: 'GCP Code Assist OAuth（企业版）',
-              limitsStandard: '共享池：1500 RPD / 120 RPM（不分模型）',
-              limitsEnterprise: '共享池：2000 RPD / 120 RPM（不分模型）'
-            },
-            cli: {
-              channel: 'Gemini CLI（官方 Google 登录 / Code Assist）',
-              free: '免费 Google 账号',
-              premium: 'Google One AI Premium',
-              limitsFree: 'RPD ~1000；RPM ~60（软限制）',
-              limitsPremium: 'RPD ~1500+；RPM ~60+（优先队列）'
-            },
-            gcloud: {
-              channel: 'GCP Code Assist（gcloud 登录）',
-              account: '未购买 Code Assist 订阅',
-              limits: 'RPD ~1000；RPM ~60（预览期）'
-            },
-            aiStudio: {
-              channel: 'AI Studio API Key / OAuth',
-              free: '未绑卡（免费层）',
-              paid: '已绑卡（按量付费）',
-              limitsFree: 'RPD 50；RPM 2（Pro）/ 15（Flash）',
-              limitsPaid: 'RPD 不限；RPM 1000（Pro）/ 2000（Flash）（按模型配额）'
-            },
-            customOAuth: {
-              channel: 'Custom OAuth Client（GCP）',
-              free: '项目未绑卡',
-              paid: '项目已绑卡',
-              limitsFree: 'RPD 50；RPM 2（项目配额）',
-              limitsPaid: 'RPD 不限；RPM 1000+（项目配额）'
-            }
-          }
-        },
-        rateLimit: {
-          ok: '未限流',
-          unlimited: '无限流',
-          limited: '限流 {time}',
-          now: '现在'
-        }
-      },
       // Re-Auth Modal
       reAuthorizeAccount: '重新授权账号',
       claudeCodeAccount: 'Claude Code 账号',
       openaiAccount: 'OpenAI 账号',
-      geminiAccount: 'Gemini 账号',
       antigravityAccount: 'Antigravity 账号',
       grokAccount: 'Grok 账号',
       inputMethod: '输入方式',

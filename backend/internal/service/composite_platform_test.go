@@ -193,24 +193,24 @@ func TestDetectModelPlatform(t *testing.T) {
 		{name: "gpt", model: "gpt-5.1", platform: PlatformOpenAI, ok: true},
 		{name: "o series", model: "o3-mini", platform: PlatformOpenAI, ok: true},
 		{name: "embedding", model: "text-embedding-3-large", platform: PlatformOpenAI, ok: true},
-		{name: "gemini", model: "gemini-3-pro", platform: PlatformGemini, ok: true},
-		{name: "gemini models prefix", model: "models/gemini-2.5-flash", platform: PlatformGemini, ok: true},
-		{name: "learnlm", model: "learnlm-2.0-flash-experimental", platform: PlatformGemini, ok: true},
+		{name: "gemini", model: "gemini-3-pro", platform: PlatformAntigravity, ok: true},
+		{name: "gemini models prefix", model: "models/gemini-2.5-flash", platform: PlatformAntigravity, ok: true},
+		{name: "learnlm requires explicit ownership", model: "learnlm-2.0-flash-experimental", ok: false},
 		{name: "grok", model: "grok-4", platform: PlatformGrok, ok: true},
 		{name: "xai prefix", model: "xai/grok-4", platform: PlatformGrok, ok: true},
-		{name: "kimi", model: "kimi-k2-thinking", platform: PlatformKimi, ok: true},
-		{name: "kimi code bare k3", model: "K3", platform: PlatformKimi, ok: true},
-		{name: "kimi code bare k3 256k", model: "k3-256k", platform: PlatformKimi, ok: true},
-		{name: "kimi code provider prefix", model: "kimi-code/k3", platform: PlatformKimi, ok: true},
-		{name: "moonshot prefix", model: "moonshot/moonshot-v1-32k", platform: PlatformKimi, ok: true},
+		{name: "kimi requires explicit ownership", model: "kimi-k2-thinking", ok: false},
+		{name: "k3 requires explicit ownership", model: "K3", ok: false},
+		{name: "k3 256k requires explicit ownership", model: "k3-256k", ok: false},
+		{name: "kimi code requires explicit ownership", model: "kimi-code/k3", ok: false},
+		{name: "moonshot requires explicit ownership", model: "moonshot/moonshot-v1-32k", ok: false},
 		{name: "zhipu", model: "glm-5.2", platform: PlatformZhipu, ok: true},
 		{name: "deepseek", model: "deepseek-v4-pro", platform: PlatformDeepseek, ok: true},
-		{name: "minimax", model: "MiniMax-M3", platform: PlatformMiniMax, ok: true},
-		{name: "minimax prefix", model: "minimax/MiniMax-M2.5", platform: PlatformMiniMax, ok: true},
-		{name: "abab legacy", model: "abab6.5-chat", platform: PlatformMiniMax, ok: true},
-		{name: "abab7 legacy", model: "abab7-chat-preview", platform: PlatformMiniMax, ok: true},
-		{name: "jev", model: "jev-latest", platform: PlatformTypeSafe, ok: true},
-		{name: "typesafe prefix", model: "typesafe/jev-latest", platform: PlatformTypeSafe, ok: true},
+		{name: "minimax requires explicit ownership", model: "MiniMax-M3", ok: false},
+		{name: "minimax prefix requires explicit ownership", model: "minimax/MiniMax-M2.5", ok: false},
+		{name: "abab requires explicit ownership", model: "abab6.5-chat", ok: false},
+		{name: "abab7 requires explicit ownership", model: "abab7-chat-preview", ok: false},
+		{name: "jev requires explicit ownership", model: "jev-latest", ok: false},
+		{name: "typesafe prefix requires explicit ownership", model: "typesafe/jev-latest", ok: false},
 		{name: "abab unrelated namespace", model: "abab-other", ok: false},
 		{name: "unknown k3 alias", model: "k3-preview", ok: false},
 		{name: "unknown", model: "llama-4-maverick", ok: false},
@@ -229,7 +229,7 @@ func TestQuotaPlatformCompositeUsesResolvedOrForceOnly(t *testing.T) {
 	apiKey := &APIKey{Group: &Group{Platform: PlatformComposite}}
 
 	require.Equal(t, "", QuotaPlatform(context.Background(), apiKey))
-	require.Equal(t, PlatformGemini, QuotaPlatform(WithResolvedTargetPlatform(context.Background(), PlatformGemini), apiKey))
+	require.Equal(t, PlatformZhipu, QuotaPlatform(WithResolvedTargetPlatform(context.Background(), PlatformZhipu), apiKey))
 	require.Equal(t, PlatformAntigravity, QuotaPlatform(context.WithValue(context.Background(), ctxkey.ForcePlatform, PlatformAntigravity), apiKey))
 
 	ctx := WithResolvedTargetPlatform(context.Background(), PlatformAnthropic)
@@ -247,13 +247,13 @@ func TestCompositeGroupSchedulerHasAllCanonicalPlatformBuckets(t *testing.T) {
 		platforms = append(platforms, platform)
 	}
 	require.ElementsMatch(t,
-		[]string{PlatformAnthropic, PlatformGemini, PlatformOpenAI, PlatformAntigravity, PlatformGrok, PlatformKimi, PlatformZhipu, PlatformDeepseek, PlatformMiniMax, PlatformOpenCodeGo, PlatformTypeSafe, PlatformCommandCode, PlatformCline},
+		[]string{PlatformAnthropic, PlatformOpenAI, PlatformAntigravity, PlatformGrok, PlatformZhipu, PlatformDeepseek},
 		platforms,
 	)
 }
 
 func TestCompositeConcretePlatformsIncludeCNProviders(t *testing.T) {
-	for _, platform := range []string{PlatformKimi, PlatformZhipu, PlatformDeepseek, PlatformMiniMax, PlatformOpenCodeGo, PlatformTypeSafe, PlatformCommandCode, PlatformCline} {
+	for _, platform := range []string{PlatformZhipu, PlatformDeepseek} {
 		require.True(t, isConcreteRequestPlatform(platform))
 		require.True(t, canCopyAccountsFromGroupPlatform(PlatformComposite, platform))
 	}

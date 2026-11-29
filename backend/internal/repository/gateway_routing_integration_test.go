@@ -31,12 +31,12 @@ func TestGatewayRoutingSuite(t *testing.T) {
 	suite.Run(t, new(GatewayRoutingSuite))
 }
 
-// TestListSchedulableByPlatforms_GeminiAndAntigravity 验证多平台账户查询
-func (s *GatewayRoutingSuite) TestListSchedulableByPlatforms_GeminiAndAntigravity() {
+// TestListSchedulableByPlatforms_OpenAIAndAntigravity 验证多平台账户查询
+func (s *GatewayRoutingSuite) TestListSchedulableByPlatforms_OpenAIAndAntigravity() {
 	// 创建各平台账户
-	geminiAcc := mustCreateAccount(s.T(), s.client, &service.Account{
-		Name:        "gemini-oauth",
-		Platform:    service.PlatformGemini,
+	openaiAcc := mustCreateAccount(s.T(), s.client, &service.Account{
+		Name:        "openai-oauth",
+		Platform:    service.PlatformOpenAI,
 		Type:        service.AccountTypeOAuth,
 		Status:      service.StatusActive,
 		Schedulable: true,
@@ -67,21 +67,21 @@ func (s *GatewayRoutingSuite) TestListSchedulableByPlatforms_GeminiAndAntigravit
 		Priority:    0,
 	})
 
-	// 查询 gemini + antigravity 平台
+	// 查询 OpenAI + Antigravity 平台。
 	accounts, err := s.accountRepo.ListSchedulableByPlatforms(s.ctx, []string{
-		service.PlatformGemini,
+		service.PlatformOpenAI,
 		service.PlatformAntigravity,
 	})
 
 	s.Require().NoError(err)
-	s.Require().Len(accounts, 2, "应返回 gemini 和 antigravity 两个账户")
+	s.Require().Len(accounts, 2, "应返回 OpenAI 和 Antigravity 两个账户")
 
 	// 验证返回的账户平台
 	platforms := make(map[string]bool)
 	for _, acc := range accounts {
 		platforms[acc.Platform] = true
 	}
-	s.Require().True(platforms[service.PlatformGemini], "应包含 gemini 账户")
+	s.Require().True(platforms[service.PlatformOpenAI], "应包含 OpenAI 账户")
 	s.Require().True(platforms[service.PlatformAntigravity], "应包含 antigravity 账户")
 	s.Require().False(platforms[service.PlatformAnthropic], "不应包含 anthropic 账户")
 
@@ -90,16 +90,16 @@ func (s *GatewayRoutingSuite) TestListSchedulableByPlatforms_GeminiAndAntigravit
 	for _, acc := range accounts {
 		ids[acc.ID] = true
 	}
-	s.Require().True(ids[geminiAcc.ID])
+	s.Require().True(ids[openaiAcc.ID])
 	s.Require().True(ids[antigravityAcc.ID])
 }
 
 // TestListSchedulableByGroupIDAndPlatforms_WithGroupBinding 验证按分组过滤
 func (s *GatewayRoutingSuite) TestListSchedulableByGroupIDAndPlatforms_WithGroupBinding() {
-	// 创建 gemini 分组
+	// 创建 Composite 分组。
 	group := mustCreateGroup(s.T(), s.client, &service.Group{
-		Name:     "gemini-group",
-		Platform: service.PlatformGemini,
+		Name:     "composite-group",
+		Platform: service.PlatformComposite,
 		Status:   service.StatusActive,
 	})
 
@@ -122,7 +122,7 @@ func (s *GatewayRoutingSuite) TestListSchedulableByGroupIDAndPlatforms_WithGroup
 
 	// 查询分组内的账户
 	accounts, err := s.accountRepo.ListSchedulableByGroupIDAndPlatforms(s.ctx, group.ID, []string{
-		service.PlatformGemini,
+		service.PlatformOpenAI,
 		service.PlatformAntigravity,
 	})
 
@@ -140,8 +140,8 @@ func (s *GatewayRoutingSuite) TestListSchedulableByGroupIDAndPlatforms_WithGroup
 func (s *GatewayRoutingSuite) TestListSchedulableByPlatform_Antigravity() {
 	// 创建多种平台账户
 	mustCreateAccount(s.T(), s.client, &service.Account{
-		Name:        "gemini-1",
-		Platform:    service.PlatformGemini,
+		Name:        "openai-1",
+		Platform:    service.PlatformOpenAI,
 		Status:      service.StatusActive,
 		Schedulable: true,
 	})
@@ -193,58 +193,4 @@ func (s *GatewayRoutingSuite) TestSchedulableFilter_ExcludesInactive() {
 	s.Require().NoError(err)
 	s.Require().Len(accounts, 1, "应只返回可调度的 active 账户")
 	s.Require().Equal(activeAcc.ID, accounts[0].ID)
-}
-
-// TestPlatformRoutingDecision 验证平台路由决策
-// 这个测试模拟 Handler 层在选择账户后的路由决策逻辑
-func (s *GatewayRoutingSuite) TestPlatformRoutingDecision() {
-	// 创建两种平台的账户
-	geminiAcc := mustCreateAccount(s.T(), s.client, &service.Account{
-		Name:        "gemini-route-test",
-		Platform:    service.PlatformGemini,
-		Status:      service.StatusActive,
-		Schedulable: true,
-	})
-
-	antigravityAcc := mustCreateAccount(s.T(), s.client, &service.Account{
-		Name:        "antigravity-route-test",
-		Platform:    service.PlatformAntigravity,
-		Status:      service.StatusActive,
-		Schedulable: true,
-	})
-
-	tests := []struct {
-		name            string
-		accountID       int64
-		expectedService string
-	}{
-		{
-			name:            "Gemini账户路由到ForwardNative",
-			accountID:       geminiAcc.ID,
-			expectedService: "GeminiMessagesCompatService.ForwardNative",
-		},
-		{
-			name:            "Antigravity账户路由到ForwardGemini",
-			accountID:       antigravityAcc.ID,
-			expectedService: "AntigravityGatewayService.ForwardGemini",
-		},
-	}
-
-	for _, tt := range tests {
-		s.Run(tt.name, func() {
-			// 从数据库获取账户
-			account, err := s.accountRepo.GetByID(s.ctx, tt.accountID)
-			s.Require().NoError(err)
-
-			// 模拟 Handler 层的路由决策
-			var routedService string
-			if account.Platform == service.PlatformAntigravity {
-				routedService = "AntigravityGatewayService.ForwardGemini"
-			} else {
-				routedService = "GeminiMessagesCompatService.ForwardNative"
-			}
-
-			s.Require().Equal(tt.expectedService, routedService)
-		})
-	}
 }

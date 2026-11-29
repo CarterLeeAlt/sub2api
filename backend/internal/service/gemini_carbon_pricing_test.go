@@ -42,7 +42,6 @@ func TestGeminiCarbonFallbackBilling(t *testing.T) {
 			priority, err := svc.CalculateCostWithServiceTier(model, tokens, 1, "priority")
 			require.NoError(t, err)
 			require.InDelta(t, 12.1*1.8, priority.TotalCost, 1e-12)
-			require.Zero(t, svc.CacheStoragePricePerTokenHour(model))
 		})
 	}
 }
@@ -63,7 +62,6 @@ func TestDefaultPricingIncludesGeminiCarbon(t *testing.T) {
 	require.InDelta(t, 18e-6, pricing.OutputCostPerTokenPriority, 1e-15)
 	require.InDelta(t, 0.18e-6, pricing.CacheReadInputTokenCostPriority, 1e-15)
 	require.Zero(t, pricing.LongContextInputTokenThreshold)
-	require.Zero(t, pricing.CacheStorageCostPerTokenPerHour)
 	require.Contains(t, svc.ListModelNamesByProvider("gemini"), "gemini-4-carbon")
 
 	var catalog map[string]map[string]any

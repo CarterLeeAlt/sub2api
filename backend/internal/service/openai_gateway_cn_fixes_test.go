@@ -26,7 +26,7 @@ import (
 )
 
 func TestResolveMessagesDispatchModel_CNProvidersNoDispatchMapping(t *testing.T) {
-	for _, platform := range []string{PlatformKimi, PlatformZhipu, PlatformDeepseek, PlatformMiniMax, PlatformOpenCodeGo} {
+	for _, platform := range []string{PlatformZhipu, PlatformDeepseek} {
 		g := &Group{Platform: platform}
 		require.Empty(t, g.ResolveMessagesDispatchModel("claude-sonnet-4-5"),
 			"CN 分组(%s)不得返回调度级映射模型（openai 默认值会发给 CN 上游）", platform)
@@ -40,12 +40,12 @@ func TestResolveMessagesDispatchModel_CNProvidersNoDispatchMapping(t *testing.T)
 
 func TestFilterCNProviderBillingModelCandidates(t *testing.T) {
 	svc := &OpenAIGatewayService{} // resolver 为 nil → 无显式分组/渠道定价
-	apiKey := &APIKey{Group: &Group{ID: 1, Platform: PlatformKimi}}
+	apiKey := &APIKey{Group: &Group{ID: 1, Platform: PlatformZhipu}}
 
-	cnAccount := &Account{ID: 1, Platform: PlatformKimi}
+	cnAccount := &Account{ID: 1, Platform: PlatformZhipu}
 	filtered := svc.filterCNProviderBillingModelCandidates(context.Background(), cnAccount, apiKey,
-		[]string{"kimi-k2-0905-preview", "claude-sonnet-4-5", "moonshot-v1-8k"})
-	require.Equal(t, []string{"kimi-k2-0905-preview", "moonshot-v1-8k"}, filtered,
+		[]string{"glm-5.3", "claude-sonnet-4-5", "glm-4.7"})
+	require.Equal(t, []string{"glm-5.3", "glm-4.7"}, filtered,
 		"无显式定价时 claude-* 候选必须被过滤")
 
 	allClaude := svc.filterCNProviderBillingModelCandidates(context.Background(), cnAccount, apiKey,
@@ -60,16 +60,11 @@ func TestFilterCNProviderBillingModelCandidates(t *testing.T) {
 
 	require.Nil(t, svc.filterCNProviderBillingModelCandidates(context.Background(), nil, apiKey, nil))
 
-	openCodeAccount := &Account{ID: 3, Platform: PlatformOpenCodeGo}
-	openCodeFiltered := svc.filterCNProviderBillingModelCandidates(context.Background(), openCodeAccount, apiKey,
-		[]string{"claude-sonnet-4-5", "muse-spark-1.3-contributor-free"})
-	require.Equal(t, []string{"muse-spark-1.3-contributor-free"}, openCodeFiltered,
-		"OpenCode 无显式定价时不得按 Claude 原价计费 claude-*")
 }
 
 func TestCalculateOpenAIRecordUsageCost_EmptyCandidatesIsPricingUnavailable(t *testing.T) {
 	svc := &OpenAIGatewayService{}
-	apiKey := &APIKey{Group: &Group{ID: 1, Platform: PlatformKimi}}
+	apiKey := &APIKey{Group: &Group{ID: 1, Platform: PlatformZhipu}}
 
 	_, err := svc.calculateOpenAIRecordUsageCost(
 		context.Background(), nil, apiKey, nil,
@@ -228,9 +223,9 @@ func TestResponsesStreamingFromNativeAnthropic_NormalizesTerminalUsage(t *testin
 }
 
 func TestHandle403_CNProviderHTMLBodySkipsAccountPenalty(t *testing.T) {
-	for _, platform := range []string{PlatformKimi, PlatformZhipu, PlatformDeepseek, PlatformMiniMax} {
+	for _, platform := range []string{PlatformZhipu, PlatformDeepseek} {
 		repo := &rateLimitAccountRepoStub{}
-		service := NewRateLimitService(repo, nil, &config.Config{}, nil, nil)
+		service := NewRateLimitService(repo, nil, &config.Config{}, nil)
 		account := &Account{ID: 401, Platform: platform, Type: AccountTypeAPIKey}
 
 		shouldDisable := service.HandleUpstreamError(
@@ -250,9 +245,9 @@ func TestHandle403_CNProviderHTMLBodySkipsAccountPenalty(t *testing.T) {
 func TestHandle403_CNProviderStructured403TempUnschedulableFirstHit(t *testing.T) {
 	repo := &rateLimitAccountRepoStub{}
 	counter := &openAI403CounterCacheStub{counts: []int64{1}}
-	service := NewRateLimitService(repo, nil, &config.Config{}, nil, nil)
+	service := NewRateLimitService(repo, nil, &config.Config{}, nil)
 	service.SetOpenAI403CounterCache(counter)
-	account := &Account{ID: 402, Platform: PlatformKimi, Type: AccountTypeAPIKey}
+	account := &Account{ID: 402, Platform: PlatformZhipu, Type: AccountTypeAPIKey}
 
 	shouldDisable := service.HandleUpstreamError(
 		context.Background(),
@@ -268,34 +263,11 @@ func TestHandle403_CNProviderStructured403TempUnschedulableFirstHit(t *testing.T
 	require.Contains(t, repo.lastTempReason, "(1/3)")
 }
 
-func TestIsCNProviderConcurrencyLimit403_ExactClassification(t *testing.T) {
-	kimi := &Account{Platform: PlatformKimi}
-
-	require.True(t, isCNProviderConcurrencyLimit403(kimi, kimiConcurrentRequestLimitMessage))
-	require.True(t, isCNProviderConcurrencyLimit403(kimi, "  "+kimiConcurrentRequestLimitMessage+"\n"))
-
-	for name, tc := range map[string]struct {
-		account *Account
-		message string
-	}{
-		"permission denied":              {kimi, "You do not have permission to access this resource."},
-		"generic concurrency wording":    {kimi, "concurrent request limit reached"},
-		"near match missing punctuation": {kimi, "You've reached your concurrent request limit. Please wait for your ongoing requests to finish and try again"},
-		"other CN provider":              {&Account{Platform: PlatformZhipu}, kimiConcurrentRequestLimitMessage},
-		"non CN provider":                {&Account{Platform: PlatformOpenAI}, kimiConcurrentRequestLimitMessage},
-		"nil account":                    {nil, kimiConcurrentRequestLimitMessage},
-	} {
-		t.Run(name, func(t *testing.T) {
-			require.False(t, isCNProviderConcurrencyLimit403(tc.account, tc.message))
-		})
-	}
-}
-
-func TestHandle403_OtherCNProviderWithKimiConcurrencyMessageUsesNormalPolicy(t *testing.T) {
+func TestHandle403_CNProviderConcurrencyMessageUsesNormalPolicy(t *testing.T) {
 	repo := &rateLimitAccountRepoStub{}
 	counter := &openAI403CounterCacheStub{counts: []int64{openAI403DisableThreshold}}
 	blocker := &runtimeBlockRecorder{}
-	service := NewRateLimitService(repo, nil, &config.Config{}, nil, nil)
+	service := NewRateLimitService(repo, nil, &config.Config{}, nil)
 	service.SetOpenAI403CounterCache(counter)
 	service.SetAccountRuntimeBlocker(blocker)
 	account := &Account{ID: 405, Platform: PlatformZhipu, Type: AccountTypeAPIKey}
@@ -306,68 +278,19 @@ func TestHandle403_OtherCNProviderWithKimiConcurrencyMessageUsesNormalPolicy(t *
 	)
 
 	require.True(t, shouldDisable)
-	require.Equal(t, 1, repo.setErrorCalls, "non-Kimi CN provider must retain the normal permanent-error policy")
+	require.Equal(t, 1, repo.setErrorCalls, "CN provider must retain the normal permanent-error policy")
 	require.Equal(t, 0, repo.tempCalls)
 	require.Zero(t, repo.rateLimitedCalls)
 	require.Empty(t, counter.counts, "normal CN 403 policy must consume the counter result")
-	require.Equal(t, []string{"auth_error"}, blocker.reasons, "the Kimi-specific runtime block must not apply")
-}
-
-func TestHandle403_CNProviderConcurrencyLimitAlwaysUsesTemporaryCooldown(t *testing.T) {
-	repo := &rateLimitAccountRepoStub{}
-	counter := &openAI403CounterCacheStub{counts: []int64{openAI403DisableThreshold}}
-	blocker := &runtimeBlockRecorder{}
-	service := NewRateLimitService(repo, nil, &config.Config{}, nil, nil)
-	service.SetOpenAI403CounterCache(counter)
-	service.SetAccountRuntimeBlocker(blocker)
-	account := &Account{ID: 403, Platform: PlatformKimi, Type: AccountTypeAPIKey}
-
-	shouldDisable := service.HandleUpstreamError(
-		context.Background(), account, http.StatusForbidden, http.Header{},
-		[]byte(`{"error":{"message":"You've reached your concurrent request limit. Please wait for your ongoing requests to finish and try again."}}`),
-	)
-
-	require.True(t, shouldDisable, "the request must still fail over to another account")
-	require.Equal(t, 0, repo.setErrorCalls)
-	require.Equal(t, 0, repo.tempCalls)
-	require.Equal(t, 1, repo.rateLimitedCalls)
-	require.Equal(t, []int64{openAI403DisableThreshold}, counter.counts, "transient concurrency 403 must bypass the permanent-error counter")
-	require.Len(t, blocker.accounts, 1)
-	require.Equal(t, "429_fallback", blocker.reasons[0])
-	require.True(t, blocker.until[0].After(time.Now()))
-}
-
-func TestHandle403_KimiConcurrencyLimitRepositoryFailureKeepsRuntimeBlock(t *testing.T) {
-	repo := &kimiConcurrencyRateLimitFailureRepo{}
-	counter := &openAI403CounterCacheStub{counts: []int64{openAI403DisableThreshold}}
-	blocker := &runtimeBlockRecorder{}
-	service := NewRateLimitService(repo, nil, &config.Config{}, nil, nil)
-	service.SetOpenAI403CounterCache(counter)
-	service.SetAccountRuntimeBlocker(blocker)
-	account := &Account{ID: 406, Platform: PlatformKimi, Type: AccountTypeAPIKey}
-
-	shouldDisable := service.HandleUpstreamError(
-		context.Background(), account, http.StatusForbidden, http.Header{},
-		[]byte(`{"error":{"message":"You've reached your concurrent request limit. Please wait for your ongoing requests to finish and try again."}}`),
-	)
-
-	require.True(t, shouldDisable, "the current request must fail over even when persistence fails")
-	require.Equal(t, 1, repo.rateLimitedCalls, "the rate limit cooldown should still be persisted when possible")
-	require.Zero(t, repo.tempCalls)
-	require.Equal(t, 0, repo.setErrorCalls, "persistence failure must not fall back to permanent account error")
-	require.Equal(t, []int64{openAI403DisableThreshold}, counter.counts, "persistence failure must not enter the permanent-error counter path")
-	require.Len(t, blocker.accounts, 1, "the in-memory runtime block must survive repository failure")
-	require.Same(t, account, blocker.accounts[0])
-	require.Equal(t, "429_fallback", blocker.reasons[0])
-	require.True(t, blocker.until[0].After(time.Now()))
+	require.Equal(t, []string{"auth_error"}, blocker.reasons)
 }
 
 func TestHandle403_CNProviderNearMatchRetainsNormalPermanentErrorPolicy(t *testing.T) {
 	repo := &rateLimitAccountRepoStub{}
 	counter := &openAI403CounterCacheStub{counts: []int64{openAI403DisableThreshold}}
-	service := NewRateLimitService(repo, nil, &config.Config{}, nil, nil)
+	service := NewRateLimitService(repo, nil, &config.Config{}, nil)
 	service.SetOpenAI403CounterCache(counter)
-	account := &Account{ID: 404, Platform: PlatformKimi, Type: AccountTypeAPIKey}
+	account := &Account{ID: 404, Platform: PlatformZhipu, Type: AccountTypeAPIKey}
 
 	shouldDisable := service.HandleUpstreamError(
 		context.Background(), account, http.StatusForbidden, http.Header{},

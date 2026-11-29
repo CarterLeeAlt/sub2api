@@ -2088,18 +2088,17 @@ func TestIsPlatformPricingMatch(t *testing.T) {
 		want            bool
 	}{
 		{"antigravity does NOT match anthropic", PlatformAntigravity, PlatformAnthropic, false},
-		{"antigravity does NOT match gemini", PlatformAntigravity, PlatformGemini, false},
+		{"antigravity does NOT match zhipu", PlatformAntigravity, PlatformZhipu, false},
 		{"antigravity matches antigravity", PlatformAntigravity, PlatformAntigravity, true},
 		{"antigravity does NOT match openai", PlatformAntigravity, PlatformOpenAI, false},
 		{"anthropic matches anthropic", PlatformAnthropic, PlatformAnthropic, true},
 		{"anthropic does NOT match antigravity", PlatformAnthropic, PlatformAntigravity, false},
-		{"anthropic does NOT match gemini", PlatformAnthropic, PlatformGemini, false},
-		{"gemini matches gemini", PlatformGemini, PlatformGemini, true},
-		{"gemini does NOT match antigravity", PlatformGemini, PlatformAntigravity, false},
-		{"gemini does NOT match anthropic", PlatformGemini, PlatformAnthropic, false},
+		{"anthropic does NOT match zhipu", PlatformAnthropic, PlatformZhipu, false},
+		{"zhipu matches zhipu", PlatformZhipu, PlatformZhipu, true},
+		{"zhipu does NOT match antigravity", PlatformZhipu, PlatformAntigravity, false},
+		{"zhipu does NOT match anthropic", PlatformZhipu, PlatformAnthropic, false},
 		{"composite matches openai pricing", PlatformComposite, PlatformOpenAI, true},
-		{"composite matches gemini pricing", PlatformComposite, PlatformGemini, true},
-		{"composite matches kimi pricing", PlatformComposite, PlatformKimi, true},
+		{"composite matches antigravity pricing", PlatformComposite, PlatformAntigravity, true},
 		{"composite matches zhipu pricing", PlatformComposite, PlatformZhipu, true},
 		{"composite matches deepseek pricing", PlatformComposite, PlatformDeepseek, true},
 		{"empty string matches nothing", "", PlatformAnthropic, false},
@@ -2125,9 +2124,9 @@ func TestMatchingPlatforms(t *testing.T) {
 	}{
 		{"antigravity returns itself only", PlatformAntigravity, []string{PlatformAntigravity}},
 		{"anthropic returns itself", PlatformAnthropic, []string{PlatformAnthropic}},
-		{"gemini returns itself", PlatformGemini, []string{PlatformGemini}},
+		{"zhipu returns itself", PlatformZhipu, []string{PlatformZhipu}},
 		{"openai returns itself", PlatformOpenAI, []string{PlatformOpenAI}},
-		{"composite returns concrete platforms", PlatformComposite, []string{PlatformAnthropic, PlatformGemini, PlatformOpenAI, PlatformAntigravity, PlatformGrok, PlatformKimi, PlatformZhipu, PlatformDeepseek, PlatformMiniMax, PlatformOpenCodeGo, PlatformTypeSafe, PlatformCommandCode, PlatformCline}},
+		{"composite returns concrete platforms", PlatformComposite, []string{PlatformAnthropic, PlatformOpenAI, PlatformAntigravity, PlatformGrok, PlatformZhipu, PlatformDeepseek}},
 	}
 
 	for _, tt := range tests {
@@ -2245,7 +2244,7 @@ func TestResolveChannelMapping_AntigravityDoesNotSeeCrossPlatformMapping(t *test
 // ===========================================================================
 
 func TestGetChannelModelPricing_AntigravityDoesNotSeeSameModelFromOtherPlatforms(t *testing.T) {
-	// anthropic 和 gemini 都定义了同名模型 "shared-model"，价格不同。
+	// Anthropic 和智谱都定义了同名模型 "shared-model"，价格不同。
 	// antigravity 分组不应看到任何一个（各平台严格独立）。
 	ch := Channel{
 		ID:       1,
@@ -2253,36 +2252,35 @@ func TestGetChannelModelPricing_AntigravityDoesNotSeeSameModelFromOtherPlatforms
 		GroupIDs: []int64{10},
 		ModelPricing: []ChannelModelPricing{
 			{ID: 200, Platform: PlatformAnthropic, Models: []string{"shared-model"}, InputPrice: testPtrFloat64(10e-6)},
-			{ID: 201, Platform: PlatformGemini, Models: []string{"shared-model"}, InputPrice: testPtrFloat64(5e-6)},
+			{ID: 201, Platform: PlatformZhipu, Models: []string{"shared-model"}, InputPrice: testPtrFloat64(5e-6)},
 		},
 	}
 	repo := makeStandardRepo(ch, map[int64]string{10: PlatformAntigravity})
 	svc := newTestChannelService(repo)
 
 	result := svc.GetChannelModelPricing(context.Background(), 10, "shared-model")
-	require.Nil(t, result, "antigravity group should NOT see anthropic/gemini-platform pricing")
+	require.Nil(t, result, "antigravity group should NOT see anthropic/zhipu-platform pricing")
 }
 
-func TestGetChannelModelPricing_AntigravityDoesNotSeeGeminiOnlyPricing(t *testing.T) {
-	// 只有 gemini 平台定义了模型 "gemini-model"。
-	// antigravity 分组不应看到 gemini 的定价。
+func TestGetChannelModelPricing_AntigravityDoesNotSeeZhipuOnlyPricing(t *testing.T) {
+	// 智谱账号转发的 Gemini 同名模型使用智谱平台的定价。
 	ch := Channel{
 		ID:       1,
 		Status:   StatusActive,
 		GroupIDs: []int64{10},
 		ModelPricing: []ChannelModelPricing{
-			{ID: 300, Platform: PlatformGemini, Models: []string{"gemini-model"}, InputPrice: testPtrFloat64(2e-6)},
+			{ID: 300, Platform: PlatformZhipu, Models: []string{"gemini-model"}, InputPrice: testPtrFloat64(2e-6)},
 		},
 	}
 	repo := makeStandardRepo(ch, map[int64]string{10: PlatformAntigravity})
 	svc := newTestChannelService(repo)
 
 	result := svc.GetChannelModelPricing(context.Background(), 10, "gemini-model")
-	require.Nil(t, result, "antigravity group should NOT see gemini-platform pricing")
+	require.Nil(t, result, "antigravity group should NOT see zhipu-platform pricing")
 }
 
 func TestGetChannelModelPricing_AntigravityDoesNotSeeWildcardFromOtherPlatforms(t *testing.T) {
-	// anthropic 和 gemini 都有 "shared-*" 通配符定价。
+	// Anthropic 和智谱都有 "shared-*" 通配符定价。
 	// antigravity 分组不应命中任何一个。
 	ch := Channel{
 		ID:       1,
@@ -2290,7 +2288,7 @@ func TestGetChannelModelPricing_AntigravityDoesNotSeeWildcardFromOtherPlatforms(
 		GroupIDs: []int64{10},
 		ModelPricing: []ChannelModelPricing{
 			{ID: 400, Platform: PlatformAnthropic, Models: []string{"shared-*"}, InputPrice: testPtrFloat64(10e-6)},
-			{ID: 401, Platform: PlatformGemini, Models: []string{"shared-*"}, InputPrice: testPtrFloat64(5e-6)},
+			{ID: 401, Platform: PlatformZhipu, Models: []string{"shared-*"}, InputPrice: testPtrFloat64(5e-6)},
 		},
 	}
 	repo := makeStandardRepo(ch, map[int64]string{10: PlatformAntigravity})
@@ -2301,7 +2299,7 @@ func TestGetChannelModelPricing_AntigravityDoesNotSeeWildcardFromOtherPlatforms(
 }
 
 func TestResolveChannelMapping_AntigravityDoesNotSeeMappingFromOtherPlatforms(t *testing.T) {
-	// anthropic 和 gemini 都定义了同名模型映射 "alias" → 不同目标。
+	// Anthropic 和智谱都定义了同名模型映射 "alias" → 不同目标。
 	// antigravity 分组不应命中任何一个。
 	ch := Channel{
 		ID:       1,
@@ -2309,7 +2307,7 @@ func TestResolveChannelMapping_AntigravityDoesNotSeeMappingFromOtherPlatforms(t 
 		GroupIDs: []int64{10},
 		ModelMapping: map[string]map[string]string{
 			PlatformAnthropic: {"alias": "anthropic-target"},
-			PlatformGemini:    {"alias": "gemini-target"},
+			PlatformZhipu:     {"alias": "gemini-target"},
 		},
 	}
 	repo := makeStandardRepo(ch, map[int64]string{10: PlatformAntigravity})
@@ -2321,7 +2319,7 @@ func TestResolveChannelMapping_AntigravityDoesNotSeeMappingFromOtherPlatforms(t 
 }
 
 func TestCheckRestricted_AntigravityDoesNotSeeModelsFromOtherPlatforms(t *testing.T) {
-	// anthropic 和 gemini 都定义了同名模型 "shared-model"。
+	// Anthropic 和智谱都定义了同名模型 "shared-model"。
 	// antigravity 分组启用了 RestrictModels，"shared-model" 应被限制（各平台独立）。
 	ch := Channel{
 		ID:             1,
@@ -2330,7 +2328,7 @@ func TestCheckRestricted_AntigravityDoesNotSeeModelsFromOtherPlatforms(t *testin
 		GroupIDs:       []int64{10},
 		ModelPricing: []ChannelModelPricing{
 			{ID: 500, Platform: PlatformAnthropic, Models: []string{"shared-model"}, InputPrice: testPtrFloat64(10e-6)},
-			{ID: 501, Platform: PlatformGemini, Models: []string{"shared-model"}, InputPrice: testPtrFloat64(5e-6)},
+			{ID: 501, Platform: PlatformZhipu, Models: []string{"shared-model"}, InputPrice: testPtrFloat64(5e-6)},
 		},
 	}
 	repo := makeStandardRepo(ch, map[int64]string{10: PlatformAntigravity})
@@ -2372,17 +2370,17 @@ func TestGetChannelModelPricing_AntigravityOwnPricingWorks(t *testing.T) {
 
 func TestGetChannelModelPricing_NonAntigravityUnaffected(t *testing.T) {
 	// 确保非 antigravity 平台的行为不受影响。
-	// anthropic 分组只能看到 anthropic 的定价，看不到 gemini 的。
+	// Anthropic 分组只能看到自身的定价。
 	ch := Channel{
 		ID:       1,
 		Status:   StatusActive,
 		GroupIDs: []int64{10, 20},
 		ModelPricing: []ChannelModelPricing{
 			{ID: 600, Platform: PlatformAnthropic, Models: []string{"shared-model"}, InputPrice: testPtrFloat64(10e-6)},
-			{ID: 601, Platform: PlatformGemini, Models: []string{"shared-model"}, InputPrice: testPtrFloat64(5e-6)},
+			{ID: 601, Platform: PlatformZhipu, Models: []string{"shared-model"}, InputPrice: testPtrFloat64(5e-6)},
 		},
 	}
-	repo := makeStandardRepo(ch, map[int64]string{10: PlatformAnthropic, 20: PlatformGemini})
+	repo := makeStandardRepo(ch, map[int64]string{10: PlatformAnthropic, 20: PlatformZhipu})
 	svc := newTestChannelService(repo)
 
 	// anthropic 分组应该只看到 anthropic 的定价
@@ -2391,7 +2389,7 @@ func TestGetChannelModelPricing_NonAntigravityUnaffected(t *testing.T) {
 	require.Equal(t, int64(600), result.ID)
 	require.InDelta(t, 10e-6, *result.InputPrice, 1e-12)
 
-	// gemini 分组应该只看到 gemini 的定价
+	// 智谱分组应该只看到自身的定价。
 	result = svc.GetChannelModelPricing(context.Background(), 20, "shared-model")
 	require.NotNil(t, result)
 	require.Equal(t, int64(601), result.ID)
@@ -2594,13 +2592,13 @@ func TestResolveChannelMapping_AntigravityDoesNotSeeWildcardMappingFromOtherPlat
 		GroupIDs: []int64{10, 20},
 		ModelMapping: map[string]map[string]string{
 			PlatformAnthropic: {"claude-*": "claude-override"},
-			PlatformGemini:    {"gemini-*": "gemini-override"},
+			PlatformZhipu:     {"gemini-*": "gemini-override"},
 		},
 	}
 	repo := makeStandardRepo(ch, map[int64]string{10: PlatformAntigravity, 20: PlatformAnthropic})
 	svc := newTestChannelService(repo)
 
-	// antigravity 分组不应看到 anthropic/gemini 的通配符映射
+	// Antigravity 分组不应看到 Anthropic/智谱的通配符映射。
 	result := svc.ResolveChannelMapping(context.Background(), 10, "claude-opus-4")
 	require.False(t, result.Mapped)
 	require.Equal(t, "claude-opus-4", result.MappedModel)

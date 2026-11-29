@@ -74,7 +74,7 @@ export const buildAccountUsageRefreshKey = (account: Pick<Account, 'id' | 'platf
   if (account.platform === 'openai') return buildOpenAIUsageRefreshKey(account)
 
   const isClaude = account.platform === 'anthropic' && (account.type === 'oauth' || account.type === 'setup-token')
-  if (!isClaude && account.platform !== 'gemini') return ''
+  if (!isClaude) return ''
 
   const extra = account.extra ?? {}
   return serializeSnapshotRefreshValue([
@@ -84,14 +84,12 @@ export const buildAccountUsageRefreshKey = (account: Pick<Account, 'id' | 'platf
     account.last_used_at ?? null,
     account.session_window_start ?? null,
     account.session_window_end ?? null,
-    ...(isClaude ? [
-      account.session_window_status ?? null,
-      extra.session_window_utilization ?? null,
-      extra.passive_usage_sampled_at ?? null,
-      extra.passive_usage_7d_utilization ?? null,
-      extra.passive_usage_7d_reset ?? null,
-      extra.passive_usage_7d_oi_utilization ?? null,
-      extra.passive_usage_7d_oi_reset ?? null
-    ] : [])
+    account.session_window_status ?? null,
+    extra.session_window_utilization ?? null,
+    extra.passive_usage_sampled_at ?? null,
+    extra.passive_usage_7d_utilization ?? null,
+    extra.passive_usage_7d_reset ?? null,
+    extra.passive_usage_7d_oi_utilization ?? null,
+    extra.passive_usage_7d_oi_reset ?? null
   ])
 }

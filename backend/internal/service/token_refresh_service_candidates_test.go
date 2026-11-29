@@ -184,7 +184,7 @@ func TestTokenRefreshService_ProcessRefreshUsesOAuthRefreshCandidates(t *testing
 			},
 			{
 				ID:          3,
-				Platform:    PlatformGemini,
+				Platform:    PlatformAntigravity,
 				Type:        AccountTypeAPIKey,
 				Status:      StatusActive,
 				Credentials: map[string]any{"refresh_token": "refresh-token"},
@@ -233,7 +233,6 @@ func TestTokenRefreshService_ProcessRefreshUsesOAuthRefreshCandidates(t *testing
 		candidatePager: repo,
 		registrations: []tokenRefreshRegistration{
 			{platform: PlatformOpenAI, refresher: &tokenRefreshTestRefresher{}},
-			{platform: PlatformGemini, refresher: &tokenRefreshTestRefresher{}},
 			{platform: PlatformAntigravity, refresher: &tokenRefreshTestRefresher{}},
 		},
 		refreshPolicy: DefaultBackgroundRefreshPolicy(),

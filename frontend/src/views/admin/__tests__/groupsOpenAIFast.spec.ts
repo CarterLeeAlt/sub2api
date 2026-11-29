@@ -4,7 +4,6 @@ import {
   normalizeGroupOpenAIFast,
   supportsGroupOpenAIFast,
 } from "../groupsOpenAIFast";
-import en from "@/i18n/locales/en/admin/overview";
 import zh from "@/i18n/locales/zh/admin/overview";
 
 describe("groupsOpenAIFast", () => {
@@ -22,7 +21,7 @@ describe("groupsOpenAIFast", () => {
   });
 
   it("provides localized Ultra Fast switch labels naming the supported models", () => {
-    for (const locale of [zh, en]) {
+    for (const locale of [zh]) {
       expect(locale.groups.openaiFast).toMatchObject({
         forceUltrafast: expect.stringContaining("ultrafast"),
         ultrafastHint: expect.stringContaining("service_tier=ultrafast"),
@@ -34,13 +33,6 @@ describe("groupsOpenAIFast", () => {
 
   it("provides localized switch labels", () => {
     expect(zh.groups.openaiFast).toMatchObject({
-      title: expect.any(String),
-      force: expect.any(String),
-      hint: expect.stringContaining("service_tier=priority"),
-      free: expect.any(String),
-      freeHint: expect.stringContaining("Standard"),
-    });
-    expect(en.groups.openaiFast).toMatchObject({
       title: expect.any(String),
       force: expect.any(String),
       hint: expect.stringContaining("service_tier=priority"),

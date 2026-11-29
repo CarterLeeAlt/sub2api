@@ -15,9 +15,8 @@ import (
 // 受支持平台（含国产供应商）的 API-key 账号都可开启探测；OAuth/Bedrock 无静态 Key 仍不合格。
 func TestUpstreamBillingProbeIdentityCoversAllAPIKeyPlatforms(t *testing.T) {
 	for _, platform := range []string{
-		PlatformOpenAI, PlatformGrok, PlatformAnthropic, PlatformGemini, PlatformAntigravity,
-		PlatformKimi, PlatformZhipu, PlatformDeepseek, PlatformMiniMax, PlatformOpenCodeGo,
-		PlatformTypeSafe,
+		PlatformOpenAI, PlatformGrok, PlatformAnthropic, PlatformAntigravity,
+		PlatformZhipu, PlatformDeepseek,
 	} {
 		require.True(t, IsUpstreamBillingProbeIdentity(platform, AccountTypeAPIKey), platform)
 		require.True(t, isUpstreamBillingProbeAccount(&Account{Platform: platform, Type: AccountTypeAPIKey}), platform)
@@ -49,7 +48,7 @@ func TestBuildUpstreamBillingRateSnapshotItemsPreservesAllAPIKeyPlatforms(t *tes
 			"status": "ok",
 			"data":   map[string]any{"effective_rate_multiplier": 0.047},
 		}),
-		makeAccount(3, PlatformGemini, AccountTypeAPIKey, map[string]any{
+		makeAccount(3, PlatformAntigravity, AccountTypeAPIKey, map[string]any{
 			"status": "failed",
 		}),
 		makeAccount(4, PlatformOpenAI, AccountTypeOAuth, map[string]any{
@@ -125,7 +124,7 @@ func TestUpstreamBillingGroupPreview(t *testing.T) {
 		want                        BillingGroupInfo
 	}{
 		{
-			name: "group details", platform: PlatformGemini, accountType: AccountTypeAPIKey,
+			name: "group details", platform: PlatformAntigravity, accountType: AccountTypeAPIKey,
 			fields: `,"group_name":"标准组","group_description":"支持推理模型"`,
 			want:   BillingGroupInfo{Name: "标准组", Description: "支持推理模型"},
 		},
@@ -187,7 +186,6 @@ func TestUpstreamBillingProbeOfficialAPIBaseURLIsUnsupportedWithoutRequest(t *te
 		{PlatformAnthropic, "https://api.anthropic.com:443"},
 		{PlatformAnthropic, "https://api.anthropic.com./"},
 		{PlatformAnthropic, "HTTPS://API.ANTHROPIC.COM/"},
-		{PlatformGemini, "https://generativelanguage.googleapis.com"},
 		{PlatformAntigravity, "https://cloudcode-pa.googleapis.com"},
 		{PlatformGrok, "https://api.x.ai/v1"},
 		{PlatformGrok, "https://us-east-1.api.x.ai/v1"},
@@ -202,17 +200,10 @@ func TestUpstreamBillingProbeOfficialAPIBaseURLIsUnsupportedWithoutRequest(t *te
 		{PlatformAnthropic, "https://ollama.com"},
 		{PlatformAnthropic, "https://www.ollama.com/v1"},
 		// 国产供应商官方域（含各协议端点）同样是官方 API，创建即开探测也不发请求。
-		{PlatformKimi, "https://api.moonshot.cn/v1"},
-		{PlatformKimi, "https://api.moonshot.cn/anthropic"},
-		{PlatformKimi, "https://api.kimi.com/coding"},
 		{PlatformZhipu, "https://open.bigmodel.cn/api/paas/v4"},
 		{PlatformZhipu, "https://open.bigmodel.cn/api/anthropic"},
 		{PlatformDeepseek, "https://api.deepseek.com"},
 		{PlatformDeepseek, "https://api.deepseek.com/anthropic"},
-		{PlatformOpenCodeGo, "https://opencode.ai/zen/go/v1"},
-		{PlatformOpenCodeGo, "https://opencode.ai/zen/go"},
-		{PlatformTypeSafe, "https://api.typesafe.ai"},
-		{PlatformTypeSafe, "https://api.typesafe.ai/v1"},
 	}
 	for i, tc := range cases {
 		account := &Account{
@@ -318,13 +309,13 @@ func TestUpstreamBillingProbeSetAccountEnabledAcceptsGrokAPIKey(t *testing.T) {
 	require.ErrorIs(t, err, ErrUpstreamBillingProbeAccountInvalid)
 }
 
-func TestBuildAccountForCreateAcceptsTypeSafeAPIKeyWithProbeEnabled(t *testing.T) {
+func TestBuildAccountForCreateAcceptsZhipuAPIKeyWithProbeEnabled(t *testing.T) {
 	enabled := true
 	account, err := buildAccountForCreate(&CreateAccountInput{
-		Name:         "typesafe",
-		Platform:     PlatformTypeSafe,
+		Name:         "zhipu-relay",
+		Platform:     PlatformZhipu,
 		Type:         AccountTypeAPIKey,
-		Credentials:  map[string]any{"api_key": "ts-key", "base_url": "https://api.typesafe.ai"},
+		Credentials:  map[string]any{"api_key": "relay-key", "base_url": "https://relay.example"},
 		ProbeEnabled: &enabled,
 	}, map[string]any{})
 	require.NoError(t, err)

@@ -3,12 +3,10 @@
 package service
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -20,10 +18,10 @@ import (
 )
 
 // ---------------------------------------------------------------------------
-// Gemini 三条转发路径对每个上游错误响应只检查一次错误策略：
+// Antigravity Gemini 原生转发对每个上游错误响应只检查一次错误策略：
 //   - 重试循环内已检查的最终响应，循环外的错误处理复用该结果；
-//   - 账号级 401 规则首次命中只临时不可调度，账号上已有 401 暂停记录时才升级为 error；
-//   - 循环内未检查的最终响应（如 Claude 兼容层的非签名 400）在循环外检查。
+//   - Antigravity 的账号级 401 暂停时长由显式规则控制；
+//   - 重试后的最终响应仍须检查对应的错误策略。
 // ---------------------------------------------------------------------------
 
 type geminiSingleCheckRepoStub struct {
@@ -65,15 +63,15 @@ func (s *geminiSequenceUpstreamStub) DoWithTLS(req *http.Request, proxyURL strin
 	return s.Do(req, proxyURL, accountID, concurrency)
 }
 
-func newGeminiSingleCheckService(responses ...geminiSequenceUpstreamResponse) (*GeminiMessagesCompatService, *geminiSequenceUpstreamStub, *geminiSingleCheckRepoStub) {
+func newGeminiSingleCheckService(responses ...geminiSequenceUpstreamResponse) (*AntigravityGatewayService, *geminiSequenceUpstreamStub, *geminiSingleCheckRepoStub) {
 	repo := &geminiSingleCheckRepoStub{}
-	rateLimit := NewRateLimitService(repo, nil, &config.Config{}, nil, nil)
+	rateLimit := NewRateLimitService(repo, nil, &config.Config{}, nil)
 	upstream := &geminiSequenceUpstreamStub{responses: responses}
-	svc := &GeminiMessagesCompatService{
+	svc := &AntigravityGatewayService{
 		accountRepo:      repo,
 		httpUpstream:     upstream,
 		rateLimitService: rateLimit,
-		cfg:              &config.Config{},
+		settingService:   &SettingService{cfg: &config.Config{}},
 	}
 	return svc, upstream, repo
 }
@@ -81,9 +79,10 @@ func newGeminiSingleCheckService(responses ...geminiSequenceUpstreamResponse) (*
 func geminiAPIKeyAccountWithTempRule(rule map[string]any) *Account {
 	return &Account{
 		ID:       830,
-		Platform: PlatformGemini,
+		Platform: PlatformAntigravity,
 		Type:     AccountTypeAPIKey,
 		Credentials: map[string]any{
+			"base_url":                   "https://relay.example.com",
 			"api_key":                    "test-key",
 			"temp_unschedulable_enabled": true,
 			"temp_unschedulable_rules":   []any{rule},
@@ -102,37 +101,26 @@ func geminiAccountScoped401Rule() map[string]any {
 	}
 }
 
-// geminiSingleCheckForwarders 以三条转发路径各发一次请求，返回转发错误与 gin.Context。
+// geminiSingleCheckForwarders 覆盖流式与非流式请求的错误策略。
 var geminiSingleCheckForwarders = []struct {
 	name    string
-	forward func(t *testing.T, svc *GeminiMessagesCompatService, account *Account) (error, *gin.Context)
+	forward func(t *testing.T, svc *AntigravityGatewayService, account *Account) (error, *gin.Context)
 }{
 	{
 		name: "native",
-		forward: func(t *testing.T, svc *GeminiMessagesCompatService, account *Account) (error, *gin.Context) {
+		forward: func(t *testing.T, svc *AntigravityGatewayService, account *Account) (error, *gin.Context) {
 			c, _ := newGeminiNativeTestContext(t)
-			_, err := svc.ForwardNative(context.Background(), c, account, "gemini-2.5-flash", "generateContent", false,
-				[]byte(`{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`))
+			_, err := svc.ForwardGemini(context.Background(), c, account, "gemini-2.5-flash", "generateContent", false,
+				[]byte(`{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`), false)
 			return err, c
 		},
 	},
 	{
-		name: "claude_compat",
-		forward: func(t *testing.T, svc *GeminiMessagesCompatService, account *Account) (error, *gin.Context) {
-			c, _ := gin.CreateTestContext(httptest.NewRecorder())
-			body := []byte(`{"model":"gemini-2.5-flash","max_tokens":16,"messages":[{"role":"user","content":"hello"}]}`)
-			c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", bytes.NewReader(body))
-			_, err := svc.Forward(context.Background(), c, account, body)
-			return err, c
-		},
-	},
-	{
-		name: "chat_completions_compat",
-		forward: func(t *testing.T, svc *GeminiMessagesCompatService, account *Account) (error, *gin.Context) {
-			c, _ := gin.CreateTestContext(httptest.NewRecorder())
-			body := []byte(`{"model":"gemini-2.5-flash","messages":[{"role":"user","content":"hi"}]}`)
-			c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader(body))
-			_, err := svc.ForwardAsChatCompletions(context.Background(), c, account, body)
+		name: "stream",
+		forward: func(t *testing.T, svc *AntigravityGatewayService, account *Account) (error, *gin.Context) {
+			c, _ := newGeminiNativeTestContext(t)
+			_, err := svc.ForwardGemini(context.Background(), c, account, "gemini-2.5-flash", "streamGenerateContent", true,
+				[]byte(`{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`), false)
 			return err, c
 		},
 	},
@@ -156,7 +144,7 @@ func TestGeminiForward_First401RuleHitOnlyTempUnschedules(t *testing.T) {
 	}
 }
 
-func TestGeminiForward_Repeated401RuleHitEscalatesToError(t *testing.T) {
+func TestAntigravityGeminiForward_Repeated401RetainsExplicitRule(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	for _, fw := range geminiSingleCheckForwarders {
 		t.Run(fw.name, func(t *testing.T) {
@@ -165,38 +153,33 @@ func TestGeminiForward_Repeated401RuleHitEscalatesToError(t *testing.T) {
 
 			_, _ = fw.forward(t, svc, geminiAPIKeyAccountWithTempRule(geminiAccountScoped401Rule()))
 
-			require.Zero(t, repo.tempCalls, "已有 401 暂停记录时直接升级，不临时不可调度")
-			require.Equal(t, 1, repo.setErrCalls, "已有 401 暂停记录时应升级为 error")
-			require.Contains(t, repo.lastErrorMsg, "Authentication failed (401)")
+			require.Equal(t, 1, repo.tempCalls, "Antigravity 的重复 401 仍按显式规则暂停")
+			require.Zero(t, repo.setErrCalls)
 		})
 	}
 }
 
-func TestGeminiForward_UncheckedFinalResponseIsCheckedAfterLoop(t *testing.T) {
+func TestGeminiForward_RetriedFinalResponseChecksPolicy(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	if testing.Short() {
 		t.Skip("包含一次 1s 的重试退避")
 	}
-	// 第一次 503 在循环内检查后重试；第二次非签名 400 走 Claude 兼容层的签名分支，循环内不检查。
+	// 第一次 503 重试后，第二次 400 命中账号规则。
 	svc, upstream, repo := newGeminiSingleCheckService(
 		geminiSequenceUpstreamResponse{status: http.StatusServiceUnavailable, body: `{"error":{"code":503,"message":"backend busy","status":"UNAVAILABLE"}}`},
 		geminiSequenceUpstreamResponse{status: http.StatusBadRequest, body: `{"error":{"code":400,"message":"quota project misconfigured","status":"FAILED_PRECONDITION"}}`},
 	)
-	svc.cfg.Gateway.MaxSameAccountRetriesGemini = 1
+	svc.settingService.cfg.Gateway.MaxSameAccountRetriesGemini = 1
 	account := geminiAPIKeyAccountWithTempRule(map[string]any{
 		"error_code":       float64(400),
 		"keywords":         []any{"misconfigured"},
 		"duration_minutes": float64(30),
 		"scope":            TempUnschedScopeAccount,
 	})
-	c, _ := gin.CreateTestContext(httptest.NewRecorder())
-	body := []byte(`{"model":"gemini-2.5-flash","max_tokens":16,"messages":[{"role":"user","content":"hello"}]}`)
-	c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", bytes.NewReader(body))
-
-	_, err := svc.Forward(context.Background(), c, account, body)
+	err, _ := geminiSingleCheckForwarders[0].forward(t, svc, account)
 
 	var failoverErr *UpstreamFailoverError
 	require.True(t, errors.As(err, &failoverErr), "400 规则命中应换号，got %T: %v", err, err)
 	require.Equal(t, 2, upstream.calls)
-	require.Equal(t, 1, repo.tempCalls, "循环内未检查的最终响应应在循环外检查")
+	require.Equal(t, 1, repo.tempCalls, "最终响应应只应用一次账号规则")
 }

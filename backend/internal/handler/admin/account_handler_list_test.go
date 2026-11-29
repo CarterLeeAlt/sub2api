@@ -115,7 +115,7 @@ func setupAccountListRouter() (*gin.Engine, *stubAdminService) {
 	gin.SetMode(gin.TestMode)
 	router := gin.New()
 	adminSvc := newStubAdminService()
-	handler := NewAccountHandler(adminSvc, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	handler := newTestAccountHandler(adminSvc)
 	router.GET("/api/v1/admin/accounts", handler.List)
 	return router, adminSvc
 }

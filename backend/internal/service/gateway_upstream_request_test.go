@@ -24,13 +24,11 @@ func TestAnthropicMessagesCredentialAllowed(t *testing.T) {
 		{PlatformAnthropic, AccountTypeSetupToken, true},
 		{PlatformAnthropic, AccountTypeServiceAccount, true},
 		{PlatformAnthropic, AccountTypeBedrock, true},
-		{PlatformTypeSafe, AccountTypeOAuth, true},
 		{PlatformOpenAI, AccountTypeAPIKey, true},
 		{PlatformDeepseek, AccountTypeAPIKey, true},
 		{PlatformOpenAI, AccountTypeOAuth, false},
 		{PlatformOpenAI, AccountTypeSetupToken, false},
 		{PlatformGrok, AccountTypeOAuth, false},
-		{PlatformGemini, AccountTypeOAuth, false},
 		{PlatformAntigravity, AccountTypeOAuth, false},
 	}
 	for _, tc := range cases {

@@ -65,7 +65,7 @@ function createStreamResponse(lines: string[]) {
 function mountModal(account: Record<string, unknown> = {
   id: 42,
   name: 'Gemini Image Test',
-  platform: 'gemini',
+  platform: 'antigravity',
   type: 'apikey',
   status: 'active'
 }) {
@@ -119,7 +119,7 @@ describe('AccountTestModal', () => {
     vi.restoreAllMocks()
   })
 
-  it('gemini 图片模型测试会携带提示词并渲染图片预览', async () => {
+  it('Antigravity Gemini 图片模型测试会携带提示词并渲染图片预览', async () => {
     const wrapper = mountModal()
     await wrapper.setProps({ show: true })
     await flushPromises()

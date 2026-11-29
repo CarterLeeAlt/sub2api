@@ -18,7 +18,7 @@ import (
 type scopedContentPromoRepo struct{ service.PromoCodeRepository }
 
 func (scopedContentPromoRepo) ListUsagesByPromoCode(context.Context, int64, pagination.PaginationParams) ([]service.PromoCodeUsage, *pagination.PaginationResult, error) {
-	return []service.PromoCodeUsage{{ID: 1, PromoCodeID: 2, UserID: 3, BonusAmount: 4, User: &service.User{ID: 3, Email: "private@example.com", Balance: 999, FrozenBalance: 888, TotalRecharged: 777}}}, &pagination.PaginationResult{Total: 1}, nil
+	return []service.PromoCodeUsage{{ID: 1, PromoCodeID: 2, UserID: 3, BonusAmount: 4, User: &service.User{ID: 3, Email: "private@example.com", Balance: 999, TotalRecharged: 777}}}, &pagination.PaginationResult{Total: 1}, nil
 }
 
 type scopedContentUsers struct{ service.UserRepository }

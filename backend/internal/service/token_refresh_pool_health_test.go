@@ -128,7 +128,7 @@ type rejectedRefreshAttemptGate struct {
 }
 
 type poolHealthTokenCacheStub struct {
-	GeminiTokenCache
+	AccessTokenCache
 }
 
 type tripBeforeRateAdmissionGate struct {
@@ -371,16 +371,15 @@ func newPoolHealthService(repo *poolHealthAccountRepo, refresher *poolHealthRefr
 
 func TestTokenRefreshService_RegistrationsAreCandidateEligibilitySource(t *testing.T) {
 	cfg := &config.Config{}
-	svc := NewTokenRefreshService(nil, nil, nil, nil, nil, nil, nil, cfg, nil)
+	svc := NewTokenRefreshService(nil, nil, nil, nil, nil, nil, cfg, nil)
 
 	require.Equal(t, []string{
 		PlatformAnthropic,
 		PlatformOpenAI,
-		PlatformGemini,
 		PlatformAntigravity,
 		PlatformGrok,
 	}, svc.eligiblePlatforms())
-	require.Len(t, svc.registrations, 5)
+	require.Len(t, svc.registrations, 4)
 	for _, registration := range svc.registrations {
 		require.NotNil(t, registration.refresher)
 		require.NotNil(t, registration.executor)

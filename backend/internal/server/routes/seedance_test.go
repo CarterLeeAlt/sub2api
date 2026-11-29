@@ -26,7 +26,7 @@ func TestSeedanceNativeRoutes(t *testing.T) {
 }
 
 func TestSeedanceRejectsOtherPlatforms(t *testing.T) {
-	for _, platform := range []string{service.PlatformGrok, service.PlatformAnthropic, service.PlatformGemini} {
+	for _, platform := range []string{service.PlatformGrok, service.PlatformAnthropic, service.PlatformAntigravity} {
 		w := httptest.NewRecorder()
 		newGatewayRoutesTestRouter(platform).ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v3/contents/generations/tasks", strings.NewReader(`{"model":"seedance","content":[{}]}`)))
 		require.Equal(t, http.StatusForbidden, w.Code)

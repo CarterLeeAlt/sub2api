@@ -40,7 +40,7 @@ func TestSortAccountsByPriorityAndLastUsed_ByPriority(t *testing.T) {
 		{ID: 2, Priority: 1, LastUsedAt: testTimePtr(now)},
 		{ID: 3, Priority: 3, LastUsedAt: testTimePtr(now)},
 	}
-	sortAccountsByPriorityAndLastUsed(accounts, false)
+	sortAccountsByPriorityAndLastUsed(accounts)
 	require.Equal(t, int64(2), accounts[0].ID, "优先级最低的排第一")
 	require.Equal(t, int64(3), accounts[1].ID)
 	require.Equal(t, int64(1), accounts[2].ID)
@@ -53,19 +53,23 @@ func TestSortAccountsByPriorityAndLastUsed_SamePriorityByLastUsed(t *testing.T) 
 		{ID: 2, Priority: 1, LastUsedAt: testTimePtr(now.Add(-1 * time.Hour))},
 		{ID: 3, Priority: 1, LastUsedAt: nil},
 	}
-	sortAccountsByPriorityAndLastUsed(accounts, false)
+	sortAccountsByPriorityAndLastUsed(accounts)
 	require.Equal(t, int64(3), accounts[0].ID, "nil LastUsedAt 排最前")
 	require.Equal(t, int64(2), accounts[1].ID, "更早使用的排前面")
 	require.Equal(t, int64(1), accounts[2].ID)
 }
 
-func TestSortAccountsByPriorityAndLastUsed_PreferOAuth(t *testing.T) {
+func TestSortAccountsByPriorityAndLastUsed_AccountTypesShareTieBreaker(t *testing.T) {
 	accounts := []*Account{
 		{ID: 1, Priority: 1, LastUsedAt: nil, Type: AccountTypeAPIKey},
 		{ID: 2, Priority: 1, LastUsedAt: nil, Type: AccountTypeOAuth},
 	}
-	sortAccountsByPriorityAndLastUsed(accounts, true)
-	require.Equal(t, int64(2), accounts[0].ID, "preferOAuth 时 OAuth 账号排前面")
+	seen := map[int64]bool{}
+	for range 100 {
+		sortAccountsByPriorityAndLastUsed(accounts)
+		seen[accounts[0].ID] = true
+	}
+	require.Len(t, seen, 2, "同优先级和使用时间的不同账号类型均可排在第一位")
 }
 
 func TestSortAccountsByPriorityAndLastUsed_StableSort(t *testing.T) {
@@ -82,7 +86,7 @@ func TestSortAccountsByPriorityAndLastUsed_StableSort(t *testing.T) {
 	for i := 0; i < 100; i++ {
 		cpy := make([]*Account, len(accounts))
 		copy(cpy, accounts)
-		sortAccountsByPriorityAndLastUsed(cpy, false)
+		sortAccountsByPriorityAndLastUsed(cpy)
 		seenFirst[cpy[0].ID] = true
 
 		ids := map[int64]bool{}
@@ -102,7 +106,7 @@ func TestSortAccountsByPriorityAndLastUsed_MixedPriorityAndTime(t *testing.T) {
 		{ID: 3, Priority: 1, LastUsedAt: testTimePtr(now.Add(-1 * time.Hour))},
 		{ID: 4, Priority: 2, LastUsedAt: testTimePtr(now.Add(-2 * time.Hour))},
 	}
-	sortAccountsByPriorityAndLastUsed(accounts, false)
+	sortAccountsByPriorityAndLastUsed(accounts)
 	// 优先级1排前：nil < earlier
 	require.Equal(t, int64(3), accounts[0].ID, "优先级1 + 更早")
 	require.Equal(t, int64(2), accounts[1].ID, "优先级1 + 现在")
@@ -154,13 +158,13 @@ func TestFilterByMinLoadRate_SelectsMinLoadRate(t *testing.T) {
 // --- selectByLRU ---
 
 func TestSelectByLRU_Empty(t *testing.T) {
-	result := selectByLRU(nil, false)
+	result := selectByLRU(nil)
 	require.Nil(t, result)
 }
 
 func TestSelectByLRU_Single(t *testing.T) {
 	accounts := []accountWithLoad{makeAccWithLoad(1, 1, 10, nil, AccountTypeAPIKey)}
-	result := selectByLRU(accounts, false)
+	result := selectByLRU(accounts)
 	require.NotNil(t, result)
 	require.Equal(t, int64(1), result.account.ID)
 }
@@ -172,7 +176,7 @@ func TestSelectByLRU_NilLastUsedAtWins(t *testing.T) {
 		makeAccWithLoad(2, 1, 10, nil, AccountTypeAPIKey),
 		makeAccWithLoad(3, 1, 10, testTimePtr(now.Add(-1*time.Hour)), AccountTypeAPIKey),
 	}
-	result := selectByLRU(accounts, false)
+	result := selectByLRU(accounts)
 	require.NotNil(t, result)
 	require.Equal(t, int64(2), result.account.ID)
 }
@@ -184,12 +188,12 @@ func TestSelectByLRU_EarliestTimeWins(t *testing.T) {
 		makeAccWithLoad(2, 1, 10, testTimePtr(now.Add(-1*time.Hour)), AccountTypeAPIKey),
 		makeAccWithLoad(3, 1, 10, testTimePtr(now.Add(-2*time.Hour)), AccountTypeAPIKey),
 	}
-	result := selectByLRU(accounts, false)
+	result := selectByLRU(accounts)
 	require.NotNil(t, result)
 	require.Equal(t, int64(3), result.account.ID)
 }
 
-func TestSelectByLRU_TiePreferOAuth(t *testing.T) {
+func TestSelectByLRU_TieIncludesBothAccountTypes(t *testing.T) {
 	now := time.Now()
 	// 账号 1/2 LastUsedAt 相同，且同为最小值。
 	accounts := []accountWithLoad{
@@ -197,10 +201,12 @@ func TestSelectByLRU_TiePreferOAuth(t *testing.T) {
 		makeAccWithLoad(2, 1, 10, testTimePtr(now), AccountTypeOAuth),
 		makeAccWithLoad(3, 1, 10, testTimePtr(now.Add(1*time.Hour)), AccountTypeAPIKey),
 	}
-	for i := 0; i < 50; i++ {
-		result := selectByLRU(accounts, true)
+	seen := map[int64]bool{}
+	for i := 0; i < 100; i++ {
+		result := selectByLRU(accounts)
 		require.NotNil(t, result)
-		require.Equal(t, AccountTypeOAuth, result.account.Type)
-		require.Equal(t, int64(2), result.account.ID)
+		require.Contains(t, []int64{1, 2}, result.account.ID)
+		seen[result.account.ID] = true
 	}
+	require.Len(t, seen, 2)
 }

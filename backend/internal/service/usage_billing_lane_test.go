@@ -9,7 +9,6 @@ import (
 	"math/rand"
 	"sort"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -35,7 +34,6 @@ type laneTestRepo struct {
 	batchPanic  bool
 	applyPanic  map[string]bool
 	outcomeErrs map[string]error
-	holdCalls   atomic.Int32
 	// deadlines 记录每条单条 Apply 收到的上下文截止时间。
 	deadlines map[string]time.Time
 }
@@ -145,21 +143,6 @@ func (r *laneTestRepo) ApplyBatch(_ context.Context, cmds []*UsageBillingCommand
 	return out, nil
 }
 
-func (r *laneTestRepo) ReserveBatchImageBalance(context.Context, *BatchImageBalanceHoldCommand) (*BatchImageBalanceHoldResult, error) {
-	r.holdCalls.Add(1)
-	return &BatchImageBalanceHoldResult{Applied: true}, nil
-}
-
-func (r *laneTestRepo) CaptureBatchImageBalance(context.Context, *BatchImageBalanceHoldCommand) (*BatchImageBalanceHoldResult, error) {
-	r.holdCalls.Add(1)
-	return &BatchImageBalanceHoldResult{Applied: true}, nil
-}
-
-func (r *laneTestRepo) ReleaseBatchImageBalance(context.Context, *BatchImageBalanceHoldCommand) (*BatchImageBalanceHoldResult, error) {
-	r.holdCalls.Add(1)
-	return &BatchImageBalanceHoldResult{Applied: true}, nil
-}
-
 func (r *laneTestRepo) block(requestID string) chan struct{} {
 	ch := make(chan struct{})
 	r.mu.Lock()
@@ -233,20 +216,6 @@ func collectResults(t *testing.T, out <-chan laneTestResult, n int) map[string]l
 		}
 	}
 	return results
-}
-
-func TestUsageBillingLane_HoldMethodsPassThrough(t *testing.T) {
-	repo := newLaneTestRepo()
-	c := newLaneTestCombiner(repo, 8)
-	ctx := context.Background()
-
-	_, err := c.ReserveBatchImageBalance(ctx, &BatchImageBalanceHoldCommand{})
-	require.NoError(t, err)
-	_, err = c.CaptureBatchImageBalance(ctx, &BatchImageBalanceHoldCommand{})
-	require.NoError(t, err)
-	_, err = c.ReleaseBatchImageBalance(ctx, &BatchImageBalanceHoldCommand{})
-	require.NoError(t, err)
-	require.EqualValues(t, 3, repo.holdCalls.Load())
 }
 
 func TestUsageBillingLane_MissingRequestIDAppliesDirectly(t *testing.T) {

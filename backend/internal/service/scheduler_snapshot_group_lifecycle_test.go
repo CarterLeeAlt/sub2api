@@ -328,7 +328,7 @@ func schedulerCanonicalAccountQueryCount() int {
 	count := 0
 	for _, platform := range schedulerSnapshotPlatforms() {
 		count++
-		if platform == PlatformAnthropic || platform == PlatformGemini {
+		if platform == PlatformAnthropic {
 			count++
 		}
 	}
@@ -458,7 +458,6 @@ func TestSchedulerGroupLifecycleActiveReopensAndRebuildsAllCurrentBuckets(t *tes
 	}
 	require.Contains(t, bucketStrings(current), SchedulerBucket{GroupID: groupID, Platform: PlatformAntigravity, Mode: SchedulerModeForced}.String())
 	require.Contains(t, bucketStrings(current), SchedulerBucket{GroupID: groupID, Platform: PlatformAnthropic, Mode: SchedulerModeMixed}.String())
-	require.Contains(t, bucketStrings(current), SchedulerBucket{GroupID: groupID, Platform: PlatformGemini, Mode: SchedulerModeMixed}.String())
 	acquires, releases, listCalls := cache.lifecycleCounts()
 	require.Equal(t, 1, acquires)
 	require.Equal(t, 1, releases)

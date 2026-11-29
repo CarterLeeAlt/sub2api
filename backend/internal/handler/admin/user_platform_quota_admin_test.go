@@ -99,7 +99,7 @@ func TestUpdateUserPlatformQuotas_Success(t *testing.T) {
 	body := `{"quotas":[
 		{"platform":"anthropic","daily_limit_usd":10.0,"weekly_limit_usd":null,"monthly_limit_usd":100.0},
 		{"platform":"openai","daily_limit_usd":80.0,"weekly_limit_usd":300.0,"monthly_limit_usd":null},
-		{"platform":"gemini","daily_limit_usd":null,"weekly_limit_usd":null,"monthly_limit_usd":null},
+		{"platform":"zhipu","daily_limit_usd":null,"weekly_limit_usd":null,"monthly_limit_usd":null},
 		{"platform":"antigravity","daily_limit_usd":null,"weekly_limit_usd":null,"monthly_limit_usd":null},
 		{"platform":"grok","daily_limit_usd":null,"weekly_limit_usd":null,"monthly_limit_usd":null}
 	]}`
@@ -122,7 +122,7 @@ func TestUpdateUserPlatformQuotas_Success(t *testing.T) {
 			t.Errorf("platform %q has no configured limit and must not be upserted", r.Platform)
 		}
 	}
-	// 缓存失效：按全部允许平台统一失效（含 kimi/zhipu/deepseek）。
+	// 缓存失效覆盖全部允许的平台。
 	if len(cache.deleteCalls) != len(service.AllowedQuotaPlatforms) {
 		t.Errorf("expected %d cache delete calls, got %d: %+v", len(service.AllowedQuotaPlatforms), len(cache.deleteCalls), cache.deleteCalls)
 	}
@@ -154,7 +154,7 @@ func TestUpdateUserPlatformQuotas_AllUnlimitedClearsRows(t *testing.T) {
 
 	repo = &upsertCapturingQuotaRepo{}
 	h = buildTestHandler(repo, &billingCacheStub{})
-	c, w = putReq(t, `{"quotas":[{"platform":"gemini","daily_limit_usd":0}]}`)
+	c, w = putReq(t, `{"quotas":[{"platform":"zhipu","daily_limit_usd":0}]}`)
 	h.UpdateUserPlatformQuotas(c)
 	if w.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
@@ -162,7 +162,7 @@ func TestUpdateUserPlatformQuotas_AllUnlimitedClearsRows(t *testing.T) {
 	if len(repo.upsertCalls) != 1 || len(repo.upsertCalls[0].records) != 1 {
 		t.Fatalf("zero limit is a configured limit and must be upserted: %+v", repo.upsertCalls)
 	}
-	if r := repo.upsertCalls[0].records[0]; r.Platform != "gemini" || r.DailyLimitUSD == nil || *r.DailyLimitUSD != 0 {
+	if r := repo.upsertCalls[0].records[0]; r.Platform != "zhipu" || r.DailyLimitUSD == nil || *r.DailyLimitUSD != 0 {
 		t.Errorf("unexpected record: %+v", r)
 	}
 }

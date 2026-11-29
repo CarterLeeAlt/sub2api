@@ -9,7 +9,6 @@ import (
 	"errors"
 	"net/http"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -31,7 +30,7 @@ import (
 // 匹配格式: /Users/xxx/.gemini/tmp/[64位十六进制哈希]
 var geminiCLITmpDirRegex = regexp.MustCompile(`/\.gemini/tmp/([A-Fa-f0-9]{64})`)
 
-// GeminiV1BetaListModels proxies:
+// GeminiV1BetaListModels lists the group's Antigravity models in Gemini format:
 // GET /v1beta/models
 func (h *GatewayHandler) GeminiV1BetaListModels(c *gin.Context) {
 	apiKey, ok := middleware.GetAPIKeyFromContext(c)
@@ -39,204 +38,22 @@ func (h *GatewayHandler) GeminiV1BetaListModels(c *gin.Context) {
 		googleError(c, http.StatusUnauthorized, "Invalid API key")
 		return
 	}
-	// 检查平台：优先使用强制平台（/antigravity 路由），否则要求 gemini 分组（composite 分组允许路由到 antigravity）
-	forcePlatform, hasForcePlatform := middleware.GetForcePlatformFromContext(c)
+	forcePlatform, _ := middleware.GetForcePlatformFromContext(c)
 	effectivePlatform := effectiveAPIKeyPlatform(c, apiKey)
-	if !hasForcePlatform && effectivePlatform != service.PlatformGemini &&
-		!servesCompositeAntigravityGemini(apiKey, effectivePlatform) {
-		googleError(c, http.StatusBadRequest, "API key group platform is not gemini")
+	if forcePlatform != service.PlatformAntigravity && effectivePlatform != service.PlatformAntigravity && effectivePlatform != service.PlatformComposite {
+		googleError(c, http.StatusBadRequest, "Gemini protocol requires an Antigravity route")
 		return
 	}
 
-	// 分组级模型白名单开启时过滤 models[].name（名字形如 models/xxx）。
-	filterGeminiModels := func(models []gemini.Model) []gemini.Model {
-		if apiKey.Group == nil || !apiKey.Group.ModelAllowlistEnabled() {
-			return models
-		}
-		filtered := make([]gemini.Model, 0, len(models))
-		for _, model := range models {
-			if apiKey.Group.ModelAllowlist.Allows(model.Name) {
-				filtered = append(filtered, model)
-			}
-		}
-		return filtered
-	}
-
-	agModelIDs, err := h.geminiCompatService.AntigravityGeminiModelIDs(c.Request.Context(), apiKey.GroupID, forcePlatform != service.PlatformAntigravity)
+	agModels, err := h.gatewayService.GetAntigravityGeminiModels(c.Request.Context(), apiKey.Group, "", forcePlatform == service.PlatformAntigravity)
 	if err != nil {
-		googleError(c, http.StatusServiceUnavailable, "Unable to list Antigravity models")
+		googleError(c, http.StatusServiceUnavailable, "Failed to load Gemini models")
 		return
 	}
-	agModels := make([]gemini.Model, 0, len(agModelIDs))
-	for _, id := range agModelIDs {
-		agModels = append(agModels, gemini.FallbackModel(id))
-	}
-	if forcePlatform == service.PlatformAntigravity {
-		c.JSON(http.StatusOK, gemini.ModelsListResponse{Models: filterGeminiModels(agModels)})
-		return
-	}
-
-	// 分组内 Gemini 账号都声明了 model_mapping 时，列表与 /v1/models 同源（含白名单口径），不透传单个账号的上游列表。
-	if declared, err := h.geminiCompatService.DeclaredModelIDs(c.Request.Context(), apiKey.GroupID); err == nil && len(declared) > 0 {
-		ids := append([]string{}, declared...)
-		for _, id := range agModelIDs {
-			if !slices.Contains(declared, id) {
-				ids = append(ids, id)
-			}
-		}
-		if apiKey.Group != nil && apiKey.Group.ModelAllowlistEnabled() {
-			ids = apiKey.Group.ModelAllowlist.FilterForListing(ids)
-		}
-		declaredModels := make([]gemini.Model, 0, len(ids))
-		for _, id := range ids {
-			declaredModels = append(declaredModels, gemini.FallbackModel(id))
-		}
-		c.JSON(http.StatusOK, gemini.ModelsListResponse{Models: declaredModels})
-		return
-	}
-
-	account, err := h.geminiCompatService.SelectAccountForModelsEndpoints(c.Request.Context(), apiKey.GroupID)
-	if err != nil {
-		if len(agModels) > 0 {
-			c.JSON(http.StatusOK, gemini.ModelsListResponse{Models: filterGeminiModels(agModels)})
-			return
-		}
-		markOpsRoutingCapacityLimitedIfNoAvailable(c, err)
-		googleError(c, http.StatusServiceUnavailable, "No available Gemini accounts: "+err.Error())
-		return
-	}
-
-	res, err := h.geminiCompatService.ForwardListModels(c.Request.Context(), account)
-	if err != nil {
-		googleError(c, http.StatusBadGateway, err.Error())
-		return
-	}
-	if shouldFallbackGeminiModels(res) {
-		c.JSON(http.StatusOK, gemini.ModelsListResponse{Models: filterGeminiModels(mergeGeminiModelLists(gemini.DefaultModels(), agModels))})
-		return
-	}
-	if res.StatusCode == http.StatusOK && len(agModels) > 0 {
-		if merged, ok := appendUpstreamGeminiModels(res.Body, agModels); ok {
-			res.Body = merged
-		}
-	}
-
-	if apiKey.Group != nil && apiKey.Group.ModelAllowlistEnabled() {
-		if filtered, dropped, ok := filterUpstreamGeminiModelsBody(res.Body, apiKey.Group.ModelAllowlist); ok && dropped {
-			// 只在确有条目被过滤时替换响应体；全命中或解析失败时保持原始响应，
-			// 统一经 writeUpstreamResponse 写出（保留全部上游响应头）。
-			res.Body = filtered
-		}
-	}
-	writeUpstreamResponse(c, res)
+	c.JSON(http.StatusOK, gemini.ModelsListResponse{Models: agModels})
 }
 
-// mergeGeminiModelLists keeps native metadata when both sources advertise a model.
-func mergeGeminiModelLists(native, extra []gemini.Model) []gemini.Model {
-	result := append([]gemini.Model{}, native...)
-	seen := make(map[string]bool, len(native))
-	for _, model := range native {
-		seen[model.Name] = true
-	}
-	for _, model := range extra {
-		if !seen[model.Name] {
-			result = append(result, model)
-			seen[model.Name] = true
-		}
-	}
-	return result
-}
-
-// appendUpstreamGeminiModels preserves unknown model metadata and envelope fields.
-func appendUpstreamGeminiModels(body []byte, extra []gemini.Model) ([]byte, bool) {
-	var envelope map[string]json.RawMessage
-	if json.Unmarshal(body, &envelope) != nil || envelope == nil {
-		return body, false
-	}
-	var models []json.RawMessage
-	raw, exists := envelope["models"]
-	if !exists || json.Unmarshal(raw, &models) != nil {
-		return body, false
-	}
-	seen := make(map[string]bool, len(models))
-	for _, raw := range models {
-		var model struct {
-			Name string `json:"name"`
-		}
-		if json.Unmarshal(raw, &model) != nil {
-			return body, false
-		}
-		seen[model.Name] = true
-	}
-	changed := false
-	for _, model := range extra {
-		if seen[model.Name] {
-			continue
-		}
-		raw, err := json.Marshal(model)
-		if err != nil {
-			return body, false
-		}
-		models = append(models, raw)
-		seen[model.Name] = true
-		changed = true
-	}
-	if !changed {
-		return body, true
-	}
-	envelope["models"], _ = json.Marshal(models)
-	merged, err := json.Marshal(envelope)
-	return merged, err == nil
-}
-
-// filterUpstreamGeminiModelsBody 按白名单过滤上游 /v1beta/models 响应中的
-// models[].name，其余信封字段（如 nextPageToken）原样保留。
-// 返回值：filtered 为过滤后的响应体；dropped 表示是否有条目被移除（全命中时
-// 为 false，调用方应保持原始响应以完整透传上游头）；ok=false 表示解析失败，
-// 调用方同样应透传原始响应。
-func filterUpstreamGeminiModelsBody(body []byte, allowlist service.GroupModelAllowlist) (filtered []byte, dropped bool, ok bool) {
-	var envelope map[string]json.RawMessage
-	if err := json.Unmarshal(body, &envelope); err != nil {
-		return nil, false, false
-	}
-	rawModels, hasModels := envelope["models"]
-	if !hasModels {
-		return body, false, true
-	}
-	type geminiModelName struct {
-		Name string `json:"name"`
-	}
-	var models []json.RawMessage
-	if err := json.Unmarshal(rawModels, &models); err != nil {
-		return nil, false, false
-	}
-	kept := make([]json.RawMessage, 0, len(models))
-	for _, raw := range models {
-		var model geminiModelName
-		if err := json.Unmarshal(raw, &model); err != nil {
-			return nil, false, false
-		}
-		if allowlist.Allows(model.Name) {
-			kept = append(kept, raw)
-		}
-	}
-	if len(kept) == len(models) {
-		// 全部命中时直接透传原始响应体。
-		return body, false, true
-	}
-	mergedModels, err := json.Marshal(kept)
-	if err != nil {
-		return nil, false, false
-	}
-	envelope["models"] = mergedModels
-	merged, err := json.Marshal(envelope)
-	if err != nil {
-		return nil, false, false
-	}
-	return merged, true, true
-}
-
-// GeminiV1BetaGetModel proxies:
+// GeminiV1BetaGetModel retrieves an entry from the group's Gemini model catalog:
 // GET /v1beta/models/{model}
 func (h *GatewayHandler) GeminiV1BetaGetModel(c *gin.Context) {
 	apiKey, ok := middleware.GetAPIKeyFromContext(c)
@@ -244,12 +61,10 @@ func (h *GatewayHandler) GeminiV1BetaGetModel(c *gin.Context) {
 		googleError(c, http.StatusUnauthorized, "Invalid API key")
 		return
 	}
-	// 检查平台：优先使用强制平台（/antigravity 路由），否则要求 gemini 分组（composite 分组允许路由到 antigravity）
-	forcePlatform, hasForcePlatform := middleware.GetForcePlatformFromContext(c)
+	forcePlatform, _ := middleware.GetForcePlatformFromContext(c)
 	effectivePlatform := effectiveAPIKeyPlatform(c, apiKey)
-	if !hasForcePlatform && effectivePlatform != service.PlatformGemini &&
-		!servesCompositeAntigravityGemini(apiKey, effectivePlatform) {
-		googleError(c, http.StatusBadRequest, "API key group platform is not gemini")
+	if forcePlatform != service.PlatformAntigravity && effectivePlatform != service.PlatformAntigravity && effectivePlatform != service.PlatformComposite {
+		googleError(c, http.StatusBadRequest, "Gemini protocol requires an Antigravity route")
 		return
 	}
 
@@ -264,56 +79,17 @@ func (h *GatewayHandler) GeminiV1BetaGetModel(c *gin.Context) {
 		googleError(c, http.StatusBadRequest, "Invalid model in URL")
 		return
 	}
-	if resolvedModel, ok := service.ResolvedUpstreamModelFromContext(c.Request.Context()); ok && strings.TrimSpace(resolvedModel) != "" {
-		modelName = strings.TrimSpace(resolvedModel)
-	}
-	if !hasForcePlatform && servesCompositeAntigravityGemini(apiKey, effectivePlatform) && !isAntigravityGeminiModel(modelName) {
-		googleError(c, http.StatusBadRequest, "API key group platform is not gemini")
-		return
-	}
-
-	// 强制 antigravity 模式或 composite 路由到 antigravity：返回 antigravity 模型信息
-	if forcePlatform == service.PlatformAntigravity || effectivePlatform == service.PlatformAntigravity {
-		c.JSON(http.StatusOK, antigravity.FallbackGeminiModel(modelName))
-		return
-	}
-
-	// 分组内 Gemini 账号都声明了 model_mapping 时，按列表接口的同一来源判断模型是否存在。
-	if declared, err := h.geminiCompatService.DeclaredModelIDs(c.Request.Context(), apiKey.GroupID); err == nil && len(declared) > 0 {
-		if agModelIDs, agErr := h.geminiCompatService.AntigravityGeminiModelIDs(c.Request.Context(), apiKey.GroupID, true); agErr == nil {
-			if service.DeclaredModelsCover(declared, modelName) || service.DeclaredModelsCover(agModelIDs, modelName) {
-				c.JSON(http.StatusOK, gemini.FallbackModel(modelName))
-				return
-			}
-			googleError(c, http.StatusNotFound, "models/"+modelName+" is not found")
-			return
-		}
-	}
-
-	account, err := h.geminiCompatService.SelectAccountForModelsEndpoints(c.Request.Context(), apiKey.GroupID)
+	models, err := h.gatewayService.GetAntigravityGeminiModels(c.Request.Context(), apiKey.Group, modelName, forcePlatform == service.PlatformAntigravity)
 	if err != nil {
-		// 没有 gemini 账户，检查是否有 antigravity 账户可用
-		hasAntigravity, _ := h.geminiCompatService.HasAntigravityAccounts(c.Request.Context(), apiKey.GroupID)
-		if hasAntigravity {
-			// antigravity 账户使用静态模型信息
-			c.JSON(http.StatusOK, gemini.FallbackModel(modelName))
-			return
-		}
-		markOpsRoutingCapacityLimitedIfNoAvailable(c, err)
-		googleError(c, http.StatusServiceUnavailable, "No available Gemini accounts: "+err.Error())
+		googleError(c, http.StatusServiceUnavailable, "Failed to load Gemini model")
+		return
+	}
+	if len(models) == 0 {
+		googleError(c, http.StatusNotFound, "Model not found")
 		return
 	}
 
-	res, err := h.geminiCompatService.ForwardGetModel(c.Request.Context(), account, modelName)
-	if err != nil {
-		googleError(c, http.StatusBadGateway, err.Error())
-		return
-	}
-	if shouldFallbackGeminiModel(modelName, res) {
-		c.JSON(http.StatusOK, gemini.FallbackModel(modelName))
-		return
-	}
-	writeUpstreamResponse(c, res)
+	c.JSON(http.StatusOK, models[0])
 }
 
 // GeminiV1BetaModels proxies Gemini native REST endpoints like:
@@ -338,14 +114,12 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 		zap.Any("group_id", apiKey.GroupID),
 	)
 
-	// 检查平台：优先使用强制平台（/antigravity 路由，中间件已设置 request.Context），否则要求 gemini 分组（composite 分组允许路由到 antigravity）
+	// Gemini 原生协议由 Antigravity 账号提供。
 	effectivePlatform := effectiveAPIKeyPlatform(c, apiKey)
-	if !middleware.HasForcePlatform(c) {
-		if effectivePlatform != service.PlatformGemini &&
-			!servesCompositeAntigravityGemini(apiKey, effectivePlatform) {
-			googleError(c, http.StatusBadRequest, "API key group platform is not gemini")
-			return
-		}
+	forcePlatform, _ := middleware.GetForcePlatformFromContext(c)
+	if forcePlatform != service.PlatformAntigravity && effectivePlatform != service.PlatformAntigravity {
+		googleError(c, http.StatusBadRequest, "Gemini protocol requires an Antigravity route")
+		return
 	}
 
 	modelName, action, err := parseGeminiModelAction(strings.TrimPrefix(c.Param("modelAction"), "/"))
@@ -363,11 +137,6 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 	if resolvedModel, ok := service.ResolvedUpstreamModelFromContext(c.Request.Context()); ok && strings.TrimSpace(resolvedModel) != "" {
 		modelName = strings.TrimSpace(resolvedModel)
 	}
-	if !middleware.HasForcePlatform(c) && servesCompositeAntigravityGemini(apiKey, effectivePlatform) && !isAntigravityGeminiModel(modelName) {
-		googleError(c, http.StatusBadRequest, "API key group platform is not gemini")
-		return
-	}
-
 	stream := action == "streamGenerateContent"
 	reqLog = reqLog.With(zap.String("model", modelName), zap.String("action", action), zap.Bool("stream", stream))
 
@@ -405,12 +174,6 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 
 	if channelMapping.Mapped {
 		modelName = channelMapping.MappedModel
-	}
-
-	// 引用显式缓存的请求只能发往持有该缓存的账号，且不参与会话粘性与换号。
-	cachedContentBinding, body, ok := h.resolveGeminiCachedContentBinding(c, reqLog, apiKey, modelName, body)
-	if !ok {
-		return
 	}
 
 	// Get subscription (may be nil)
@@ -462,11 +225,8 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 
 	// 3) select account (sticky session based on request body)
 	// 优先使用 Gemini CLI 的会话标识（privileged-user-id + tmp 目录哈希）
-	sessionHash := ""
-	if cachedContentBinding == nil {
-		sessionHash = extractGeminiCLISessionHash(c, body)
-	}
-	if sessionHash == "" && cachedContentBinding == nil {
+	sessionHash := extractGeminiCLISessionHash(c, body)
+	if sessionHash == "" {
 		// 其他客户端：按 API Key + 模型 + tools + systemInstruction + 第一条 user contents 的 parts 生成内容哈希
 		sessionHash = service.GenerateGeminiContentSessionHash(apiKey.ID, reqModel, body)
 	}
@@ -495,7 +255,7 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 	var geminiPrefixHash string
 	var geminiSessionUUID string
 	var matchedDigestChain string
-	useDigestFallback := sessionBoundAccountID == 0 && cachedContentBinding == nil
+	useDigestFallback := sessionBoundAccountID == 0
 
 	if useDigestFallback {
 		// 解析 Gemini 请求体
@@ -560,19 +320,6 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 	cleanedForUnknownBinding := false
 
 	maxAccountSwitches := h.maxAccountSwitchesGemini
-	var cachedContentExclusions map[int64]struct{}
-	if cachedContentBinding != nil {
-		// 缓存只存在于绑定账号：排除分组内其余账号，失败不换号。
-		maxAccountSwitches = 0
-		sessionBoundAccountID = cachedContentBinding.AccountID
-		c.Request = c.Request.WithContext(service.WithGeminiCachedContentBound(c.Request.Context()))
-		cachedContentExclusions, err = h.gatewayService.GeminiExplicitCacheExclusions(c.Request.Context(), apiKey.GroupID, cachedContentBinding.AccountID)
-		if err != nil {
-			reqLog.Warn("gemini.cached_content.list_accounts_failed", zap.Error(err))
-			googleError(c, http.StatusServiceUnavailable, geminiCachedContentUnavailableMessage)
-			return
-		}
-	}
 	fs := NewFailoverState(maxAccountSwitches, hasBoundSession)
 
 	// 单账号分组首次 503 就不设模型限流标记，避免设 29s 限流导致后续请求连续快速失败；
@@ -581,36 +328,14 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 
 	for {
 		excludedAccountIDs := fs.FailedAccountIDs
-		if cachedContentExclusions != nil {
-			excludedAccountIDs = mergeAccountIDSets(cachedContentExclusions, fs.FailedAccountIDs)
-		}
 		selection, err := h.gatewayService.SelectAccountWithLoadAwareness(c.Request.Context(), apiKey.GroupID, sessionKey, modelName, excludedAccountIDs, "", int64(0)) // Gemini 不使用会话限制
-		if err == nil && cachedContentBinding != nil && selection.Account.ID != cachedContentBinding.AccountID {
-			if selection.Acquired && selection.ReleaseFunc != nil {
-				selection.ReleaseFunc()
-			}
-			err = service.ErrNoAvailableAccounts
-		}
 		if err != nil {
 			if failoverClientGone(c) {
 				reqLog.Info("gemini.account_select_aborted_client_disconnected", zap.Error(err))
 				return
 			}
-			if cachedContentBinding != nil {
-				if fs.LastFailoverErr != nil {
-					h.handleGeminiCachedContentFailoverExhausted(c, fs.LastFailoverErr)
-					return
-				}
-				reqLog.Info("gemini.cached_content.bound_account_unavailable", zap.Int64("account_id", cachedContentBinding.AccountID), zap.Error(err))
-				markOpsRoutingCapacityLimited(c)
-				googleError(c, http.StatusServiceUnavailable, geminiCachedContentUnavailableMessage)
-				return
-			}
 			if len(fs.FailedAccountIDs) == 0 {
-				diagPlatform := service.PlatformGemini
-				if p := effectiveAPIKeyPlatform(c, apiKey); p == service.PlatformAntigravity {
-					diagPlatform = service.PlatformAntigravity
-				}
+				diagPlatform := service.PlatformAntigravity
 				cls := classifyNoAccountErrorFromGin(c, h.gatewayService, apiKey, modelName, modelName, diagPlatform)
 				if !cls.ModelNotFound {
 					markOpsRoutingCapacityLimitedIfNoAvailable(c, err)
@@ -718,11 +443,6 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 				accountReleaseFunc()
 			}
 			reqLog.Debug("gemini.account_slot_profit_vetoed", zap.Int64("account_id", account.ID), zap.String("reason", reason))
-			if cachedContentBinding != nil {
-				markOpsRoutingCapacityLimited(c)
-				googleError(c, http.StatusServiceUnavailable, geminiCachedContentUnavailableMessage)
-				return
-			}
 			if fs.RecordProfitVeto(account.ID) == FailoverExhausted {
 				reqLog.Warn("gemini.profit_veto_attempts_exhausted", zap.Int("profit_veto_count", fs.ProfitVetoCount()))
 				markOpsRoutingCapacityLimited(c)
@@ -750,21 +470,17 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 			requestCtx = service.WithAccountSwitchCount(requestCtx, fs.SwitchCount, h.metadataBridgeEnabled())
 		}
 		sessionGroupID := derefGroupID(apiKey.GroupID)
-		if account.Platform == service.PlatformAntigravity && account.Type != service.AccountTypeAPIKey {
-			result, err = h.antigravityGatewayService.ForwardGemini(
-				requestCtx,
-				c,
-				account,
-				modelName,
-				action,
-				stream,
-				body,
-				hasBoundSession,
-				service.WithForwardGeminiSession(sessionGroupID, sessionKey),
-			)
-		} else {
-			result, err = h.geminiCompatService.ForwardNative(requestCtx, c, account, modelName, action, stream, body)
-		}
+		result, err = h.antigravityGatewayService.ForwardGemini(
+			requestCtx,
+			c,
+			account,
+			modelName,
+			action,
+			stream,
+			body,
+			hasBoundSession,
+			service.WithForwardGeminiSession(sessionGroupID, sessionKey),
+		)
 		if accountReleaseFunc != nil {
 			accountReleaseFunc()
 		}
@@ -776,10 +492,6 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 				case FailoverContinue:
 					continue
 				case FailoverExhausted:
-					if cachedContentBinding != nil {
-						h.handleGeminiCachedContentFailoverExhausted(c, fs.LastFailoverErr)
-						return
-					}
 					h.handleGeminiFailoverExhausted(c, fs.LastFailoverErr)
 					return
 				case FailoverCanceled:
@@ -889,7 +601,7 @@ func (h *GatewayHandler) handleGeminiFailoverExhausted(c *gin.Context, failoverE
 
 	// 先检查透传规则
 	if h.errorPassthroughService != nil && len(responseBody) > 0 {
-		if rule := h.errorPassthroughService.MatchRule(service.PlatformGemini, statusCode, responseBody); rule != nil {
+		if rule := h.errorPassthroughService.MatchRule(service.PlatformAntigravity, statusCode, responseBody); rule != nil {
 			// 确定响应状态码
 			respCode := statusCode
 			if !rule.PassthroughCode && rule.ResponseCode != nil {
@@ -989,56 +701,6 @@ func googleConcurrencyError(c *gin.Context, err error, slotType string) {
 	googleErrorWithType(c, status, errType, code, message)
 }
 
-func writeUpstreamResponse(c *gin.Context, res *service.UpstreamHTTPResult) {
-	if res == nil {
-		googleError(c, http.StatusBadGateway, "Empty upstream response")
-		return
-	}
-	for k, vv := range res.Headers {
-		// Avoid overriding content-length and hop-by-hop headers.
-		if strings.EqualFold(k, "Content-Length") || strings.EqualFold(k, "Transfer-Encoding") || strings.EqualFold(k, "Connection") {
-			continue
-		}
-		for _, v := range vv {
-			c.Writer.Header().Add(k, v)
-		}
-	}
-	contentType := res.Headers.Get("Content-Type")
-	if contentType == "" {
-		contentType = "application/json"
-	}
-	c.Data(res.StatusCode, contentType, res.Body)
-}
-
-func shouldFallbackGeminiModels(res *service.UpstreamHTTPResult) bool {
-	if res == nil {
-		return true
-	}
-	if res.StatusCode != http.StatusUnauthorized && res.StatusCode != http.StatusForbidden {
-		return false
-	}
-	if strings.Contains(strings.ToLower(res.Headers.Get("Www-Authenticate")), "insufficient_scope") {
-		return true
-	}
-	if strings.Contains(strings.ToLower(string(res.Body)), "insufficient authentication scopes") {
-		return true
-	}
-	if strings.Contains(strings.ToLower(string(res.Body)), "access_token_scope_insufficient") {
-		return true
-	}
-	return false
-}
-
-func shouldFallbackGeminiModel(modelName string, res *service.UpstreamHTTPResult) bool {
-	if shouldFallbackGeminiModels(res) {
-		return true
-	}
-	if res == nil || res.StatusCode != http.StatusNotFound {
-		return false
-	}
-	return gemini.HasFallbackModel(modelName)
-}
-
 // extractGeminiCLISessionHash 从 Gemini CLI 请求中提取会话标识。
 // 组合 x-gemini-api-privileged-user-id header 和请求体中的 tmp 目录哈希。
 //
@@ -1097,17 +759,4 @@ func derefGroupID(groupID *int64) int64 {
 		return 0
 	}
 	return *groupID
-}
-
-func servesCompositeAntigravityGemini(apiKey *service.APIKey, effectivePlatform string) bool {
-	return apiKey.Group != nil && apiKey.Group.Platform == service.PlatformComposite && effectivePlatform == service.PlatformAntigravity
-}
-
-func isAntigravityGeminiModel(model string) bool {
-	trimmed := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(model, "models/")))
-	if trimmed == "" || strings.HasPrefix(trimmed, "claude-") {
-		return false
-	}
-	detected, ok := service.DetectModelPlatform(trimmed)
-	return ok && detected == service.PlatformGemini
 }

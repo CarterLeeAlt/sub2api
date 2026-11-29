@@ -11,72 +11,34 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-type geminiTokenCacheStub struct {
+type accessTokenCacheStub struct {
 	deletedKeys []string
 	deleteErr   error
 }
 
-func (s *geminiTokenCacheStub) GetAccessToken(ctx context.Context, cacheKey string) (string, error) {
+func (s *accessTokenCacheStub) GetAccessToken(ctx context.Context, cacheKey string) (string, error) {
 	return "", nil
 }
 
-func (s *geminiTokenCacheStub) SetAccessToken(ctx context.Context, cacheKey string, token string, ttl time.Duration) error {
+func (s *accessTokenCacheStub) SetAccessToken(ctx context.Context, cacheKey string, token string, ttl time.Duration) error {
 	return nil
 }
 
-func (s *geminiTokenCacheStub) DeleteAccessToken(ctx context.Context, cacheKey string) error {
+func (s *accessTokenCacheStub) DeleteAccessToken(ctx context.Context, cacheKey string) error {
 	s.deletedKeys = append(s.deletedKeys, cacheKey)
 	return s.deleteErr
 }
 
-func (s *geminiTokenCacheStub) AcquireRefreshLock(ctx context.Context, cacheKey string, ttl time.Duration) (bool, error) {
+func (s *accessTokenCacheStub) AcquireRefreshLock(ctx context.Context, cacheKey string, ttl time.Duration) (bool, error) {
 	return true, nil
 }
 
-func (s *geminiTokenCacheStub) ReleaseRefreshLock(ctx context.Context, cacheKey string) error {
+func (s *accessTokenCacheStub) ReleaseRefreshLock(ctx context.Context, cacheKey string) error {
 	return nil
 }
 
-func TestCompositeTokenCacheInvalidator_Gemini(t *testing.T) {
-	cache := &geminiTokenCacheStub{}
-	invalidator := NewCompositeTokenCacheInvalidator(cache)
-	account := &Account{
-		ID:       10,
-		Platform: PlatformGemini,
-		Type:     AccountTypeOAuth,
-		Credentials: map[string]any{
-			"project_id": "project-x",
-		},
-	}
-
-	err := invalidator.InvalidateToken(context.Background(), account)
-	require.NoError(t, err)
-	// 新行为：同时删除基于 project_id 和 account_id 的缓存键
-	// 这是为了处理：首次获取 token 时可能没有 project_id，之后自动检测到后会使用新 key
-	// 键格式包含 account.ID：project_id 可被多个账号共享，键必须按账号隔离。
-	require.Equal(t, []string{"gemini:account:10:project:project-x", "gemini:account:10"}, cache.deletedKeys)
-}
-
-func TestCompositeTokenCacheInvalidator_GeminiWithoutProjectID(t *testing.T) {
-	cache := &geminiTokenCacheStub{}
-	invalidator := NewCompositeTokenCacheInvalidator(cache)
-	account := &Account{
-		ID:       10,
-		Platform: PlatformGemini,
-		Type:     AccountTypeOAuth,
-		Credentials: map[string]any{
-			"access_token": "gemini-token",
-		},
-	}
-
-	err := invalidator.InvalidateToken(context.Background(), account)
-	require.NoError(t, err)
-	// 没有 project_id 时，两个 key 相同，去重后只删除一个
-	require.Equal(t, []string{"gemini:account:10"}, cache.deletedKeys)
-}
-
 func TestCompositeTokenCacheInvalidator_Antigravity(t *testing.T) {
-	cache := &geminiTokenCacheStub{}
+	cache := &accessTokenCacheStub{}
 	invalidator := NewCompositeTokenCacheInvalidator(cache)
 	account := &Account{
 		ID:       99,
@@ -94,7 +56,7 @@ func TestCompositeTokenCacheInvalidator_Antigravity(t *testing.T) {
 }
 
 func TestCompositeTokenCacheInvalidator_AntigravityWithoutProjectID(t *testing.T) {
-	cache := &geminiTokenCacheStub{}
+	cache := &accessTokenCacheStub{}
 	invalidator := NewCompositeTokenCacheInvalidator(cache)
 	account := &Account{
 		ID:       99,
@@ -112,7 +74,7 @@ func TestCompositeTokenCacheInvalidator_AntigravityWithoutProjectID(t *testing.T
 }
 
 func TestCompositeTokenCacheInvalidator_OpenAI(t *testing.T) {
-	cache := &geminiTokenCacheStub{}
+	cache := &accessTokenCacheStub{}
 	invalidator := NewCompositeTokenCacheInvalidator(cache)
 	account := &Account{
 		ID:       500,
@@ -129,7 +91,7 @@ func TestCompositeTokenCacheInvalidator_OpenAI(t *testing.T) {
 }
 
 func TestCompositeTokenCacheInvalidator_Claude(t *testing.T) {
-	cache := &geminiTokenCacheStub{}
+	cache := &accessTokenCacheStub{}
 	invalidator := NewCompositeTokenCacheInvalidator(cache)
 	account := &Account{
 		ID:       600,
@@ -146,7 +108,7 @@ func TestCompositeTokenCacheInvalidator_Claude(t *testing.T) {
 }
 
 func TestCompositeTokenCacheInvalidator_SkipNonOAuth(t *testing.T) {
-	cache := &geminiTokenCacheStub{}
+	cache := &accessTokenCacheStub{}
 	invalidator := NewCompositeTokenCacheInvalidator(cache)
 
 	tests := []struct {
@@ -154,10 +116,10 @@ func TestCompositeTokenCacheInvalidator_SkipNonOAuth(t *testing.T) {
 		account *Account
 	}{
 		{
-			name: "gemini_api_key",
+			name: "antigravity_api_key",
 			account: &Account{
 				ID:       1,
-				Platform: PlatformGemini,
+				Platform: PlatformAntigravity,
 				Type:     AccountTypeAPIKey,
 			},
 		},
@@ -198,7 +160,7 @@ func TestCompositeTokenCacheInvalidator_SkipNonOAuth(t *testing.T) {
 }
 
 func TestCompositeTokenCacheInvalidator_SkipUnsupportedPlatform(t *testing.T) {
-	cache := &geminiTokenCacheStub{}
+	cache := &accessTokenCacheStub{}
 	invalidator := NewCompositeTokenCacheInvalidator(cache)
 	account := &Account{
 		ID:       100,
@@ -215,7 +177,7 @@ func TestCompositeTokenCacheInvalidator_NilCache(t *testing.T) {
 	invalidator := NewCompositeTokenCacheInvalidator(nil)
 	account := &Account{
 		ID:       2,
-		Platform: PlatformGemini,
+		Platform: PlatformAntigravity,
 		Type:     AccountTypeOAuth,
 	}
 
@@ -224,7 +186,7 @@ func TestCompositeTokenCacheInvalidator_NilCache(t *testing.T) {
 }
 
 func TestCompositeTokenCacheInvalidator_NilAccount(t *testing.T) {
-	cache := &geminiTokenCacheStub{}
+	cache := &accessTokenCacheStub{}
 	invalidator := NewCompositeTokenCacheInvalidator(cache)
 
 	err := invalidator.InvalidateToken(context.Background(), nil)
@@ -236,7 +198,7 @@ func TestCompositeTokenCacheInvalidator_NilInvalidator(t *testing.T) {
 	var invalidator *CompositeTokenCacheInvalidator
 	account := &Account{
 		ID:       5,
-		Platform: PlatformGemini,
+		Platform: PlatformAntigravity,
 		Type:     AccountTypeOAuth,
 	}
 
@@ -246,7 +208,7 @@ func TestCompositeTokenCacheInvalidator_NilInvalidator(t *testing.T) {
 
 func TestCompositeTokenCacheInvalidator_DeleteError(t *testing.T) {
 	expectedErr := errors.New("redis connection failed")
-	cache := &geminiTokenCacheStub{deleteErr: expectedErr}
+	cache := &accessTokenCacheStub{deleteErr: expectedErr}
 	invalidator := NewCompositeTokenCacheInvalidator(cache)
 
 	tests := []struct {
@@ -283,21 +245,17 @@ func TestCompositeTokenCacheInvalidator_DeleteError(t *testing.T) {
 
 func TestCompositeTokenCacheInvalidator_AllPlatformsIntegration(t *testing.T) {
 	// 测试所有平台的缓存键生成和删除
-	cache := &geminiTokenCacheStub{}
+	cache := &accessTokenCacheStub{}
 	invalidator := NewCompositeTokenCacheInvalidator(cache)
 
 	accounts := []*Account{
-		{ID: 1, Platform: PlatformGemini, Type: AccountTypeOAuth, Credentials: map[string]any{"project_id": "gemini-proj"}},
 		{ID: 2, Platform: PlatformAntigravity, Type: AccountTypeOAuth, Credentials: map[string]any{"project_id": "ag-proj"}},
 		{ID: 3, Platform: PlatformOpenAI, Type: AccountTypeOAuth},
 		{ID: 4, Platform: PlatformAnthropic, Type: AccountTypeOAuth},
 	}
 
-	// 新行为：Gemini 和 Antigravity 会同时删除基于 project_id 和 account_id 的键
-	// Gemini 键格式包含 account.ID：project_id 可被多个账号共享，键必须按账号隔离。
+	// Antigravity 同时清理 project_id 与 account_id 缓存键。
 	expectedKeys := []string{
-		"gemini:account:1:project:gemini-proj",
-		"gemini:account:1",
 		"ag:ag-proj",
 		"ag:account:2",
 		"openai:account:3",

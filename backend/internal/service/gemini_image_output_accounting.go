@@ -70,11 +70,8 @@ func observedGeminiImageOutputs(c *gin.Context) int {
 
 // resolveGeminiImageCount 决定本次请求按几张图计费。
 //
-// 优先用上游真正返回的图片数：走 GeminiMessagesCompatService 的账号多是
-// API Key + 自定义模型映射，客户端请求名和上游模型名都可能是站长自取的别名
-// （issue #5358 里的 nana-banana-2），isImageGenerationModel 的白名单必然判不出，
-// 于是 ImageCount=0，calculateRecordUsageCost 整条按次计费分支不触发，
-// 生图请求全部记 $0。
+// 优先用上游真正返回的图片数：API Key + 自定义模型映射可能使用未知别名，
+// 仅依赖模型名识别会漏记按次图片费用。
 //
 // 只有响应里数不出图时（例如聚合函数丢掉了图片 part）才退回既有的模型名
 // 启发式，保证老行为不回退；这里额外也认映射后的上游模型名，与 shouldSkipCodexPlanGatedImageModelCooldown 对

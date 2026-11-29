@@ -11,8 +11,7 @@ import (
 )
 
 // 周期任务对 coding plan 账号的额度探测行为（runOnce 集成路径）：
-//   - kimi coding 账号（含已被阈值停调的）→ 额度探测被调用；
-//   - 智谱 coding 账号 → 额度探测被调用（智谱不进 kimi/deepseek 余额循环）；
+//   - 智谱 coding 账号（含已被阈值停调的）→ 额度探测被调用；
 //   - payg 账号不经过额度探测（走余额路径，本测试不放 payg 账号避免真实网络）；
 //   - 非激活账号完全跳过。
 
@@ -45,23 +44,17 @@ func (r *fakeCNCheckRepo) ListByPlatform(ctx context.Context, platform string) (
 }
 
 func TestCNProviderBalanceCheckRunOnceProbesCodingPlanQuota(t *testing.T) {
-	kimiActive := Account{ID: 1, Platform: PlatformKimi, Type: AccountTypeAPIKey, Status: StatusActive,
+	zhipuActive := Account{ID: 1, Platform: PlatformZhipu, Type: AccountTypeAPIKey, Status: StatusActive,
 		Credentials: map[string]any{"account_mode": "coding"}}
 	// 已被阈值停调的 coding 账号也要刷新快照（决定是否续停）。
-	kimiPaused := Account{ID: 2, Platform: PlatformKimi, Type: AccountTypeAPIKey, Status: StatusActive, Schedulable: false,
+	zhipuPaused := Account{ID: 2, Platform: PlatformZhipu, Type: AccountTypeAPIKey, Status: StatusActive, Schedulable: false,
 		Credentials: map[string]any{"account_mode": "coding"}}
 	// 非激活账号跳过。
-	kimiInactive := Account{ID: 3, Platform: PlatformKimi, Type: AccountTypeAPIKey, Status: StatusDisabled,
-		Credentials: map[string]any{"account_mode": "coding"}}
-	zhipuCoding := Account{ID: 4, Platform: PlatformZhipu, Type: AccountTypeAPIKey, Status: StatusActive,
-		Credentials: map[string]any{"account_mode": "coding"}}
-	minimaxCoding := Account{ID: 5, Platform: PlatformMiniMax, Type: AccountTypeAPIKey, Status: StatusActive,
+	zhipuInactive := Account{ID: 3, Platform: PlatformZhipu, Type: AccountTypeAPIKey, Status: StatusDisabled,
 		Credentials: map[string]any{"account_mode": "coding"}}
 
 	repo := &fakeCNCheckRepo{byPlatform: map[string][]Account{
-		PlatformKimi:    {kimiActive, kimiPaused, kimiInactive},
-		PlatformZhipu:   {zhipuCoding},
-		PlatformMiniMax: {minimaxCoding},
+		PlatformZhipu: {zhipuActive, zhipuPaused, zhipuInactive},
 	}}
 	prober := &fakeCNQuotaProber{}
 	svc := &CNProviderBalanceCheckService{
@@ -72,7 +65,7 @@ func TestCNProviderBalanceCheckRunOnceProbesCodingPlanQuota(t *testing.T) {
 
 	svc.runOnce()
 
-	require.ElementsMatch(t, []int64{1, 2, 4, 5}, prober.probedIDs())
+	require.ElementsMatch(t, []int64{1, 2}, prober.probedIDs())
 }
 
 // runOnceZhipuQuota 在 quotaService 缺失时安全跳过（Start 门控不启动的老部署路径）。
@@ -103,19 +96,20 @@ func (r *recordingCNBalanceLoadRepo) GetByID(ctx context.Context, id int64) (*Ac
 // （CN_BALANCE_URL_REJECTED），周期任务必须整体跳过——不进额度目标，也不进
 // payg 检查队列。
 func TestCNProviderBalanceCheckRunOnceSkipsOllamaCloudUsageAccounts(t *testing.T) {
-	// 对照组：普通 kimi coding 账号仍进额度探测。
-	kimiCoding := Account{ID: 1, Platform: PlatformKimi, Type: AccountTypeAPIKey, Status: StatusActive,
+	// 对照组：普通智谱 coding 账号仍进额度探测。
+	zhipuCoding := Account{ID: 1, Platform: PlatformZhipu, Type: AccountTypeAPIKey, Status: StatusActive,
 		Credentials: map[string]any{"account_mode": "coding"}}
-	// ollama.com 挂 kimi：coding 模式不进额度目标。
-	ollamaKimiCoding := Account{ID: 2, Platform: PlatformKimi, Type: AccountTypeAPIKey, Status: StatusActive,
+	// ollama.com 挂智谱：coding 模式不进额度目标。
+	ollamaZhipuCoding := Account{ID: 2, Platform: PlatformZhipu, Type: AccountTypeAPIKey, Status: StatusActive,
 		Credentials: map[string]any{"account_mode": "coding", "base_url": "https://ollama.com"}}
-	// ollama.com 挂 kimi：payg 模式不进 payg 检查队列。
-	ollamaKimiPayg := Account{ID: 3, Platform: PlatformKimi, Type: AccountTypeAPIKey, Status: StatusActive, Schedulable: true,
+	// ollama.com 挂 DeepSeek：payg 模式不进余额检查队列。
+	ollamaDeepseekPayg := Account{ID: 3, Platform: PlatformDeepseek, Type: AccountTypeAPIKey, Status: StatusActive, Schedulable: true,
 		Credentials: map[string]any{"base_url": "https://ollama.com", "api_key": "sk-ollama"}}
 
 	loadRepo := &recordingCNBalanceLoadRepo{}
 	repo := &fakeCNCheckRepo{byPlatform: map[string][]Account{
-		PlatformKimi: {kimiCoding, ollamaKimiCoding, ollamaKimiPayg},
+		PlatformZhipu:    {zhipuCoding, ollamaZhipuCoding},
+		PlatformDeepseek: {ollamaDeepseekPayg},
 	}}
 	prober := &fakeCNQuotaProber{}
 	svc := &CNProviderBalanceCheckService{

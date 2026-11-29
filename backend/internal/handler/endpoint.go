@@ -16,7 +16,6 @@ import (
 
 const (
 	EndpointMessages             = "/v1/messages"
-	EndpointSystemOne            = "/v1/systemone"
 	EndpointChatCompletions      = "/v1/chat/completions"
 	EndpointEmbeddings           = "/v1/embeddings"
 	EndpointAlphaSearch          = "/v1/alpha/search"
@@ -32,7 +31,6 @@ const (
 	EndpointVideos               = "/v1/videos"
 	EndpointSeedanceTasks        = "/api/v3/contents/generations/tasks"
 	EndpointGeminiModels         = "/v1beta/models"
-	EndpointGeminiCachedContents = "/v1beta/cachedContents"
 )
 
 const EndpointAntigravityGenerateContent = "/v1internal:streamGenerateContent"
@@ -97,8 +95,6 @@ func NormalizeInboundEndpoint(path string) string {
 		return EndpointChatCompletions
 	case strings.Contains(path, EndpointMessages):
 		return EndpointMessages
-	case strings.Contains(path, EndpointSystemOne):
-		return EndpointSystemOne
 	case strings.Contains(path, EndpointImagesGenerations) || strings.Contains(path, "/images/generations"):
 		return EndpointImagesGenerations
 	case strings.Contains(path, EndpointImagesEdits) || strings.Contains(path, "/images/edits"):
@@ -119,8 +115,6 @@ func NormalizeInboundEndpoint(path string) string {
 		return EndpointResponses
 	case strings.Contains(path, EndpointGeminiModels):
 		return EndpointGeminiModels
-	case strings.Contains(path, EndpointGeminiCachedContents):
-		return EndpointGeminiCachedContents
 	default:
 		return path
 	}
@@ -229,15 +223,6 @@ func DeriveUpstreamEndpoint(inbound, rawRequestPath, platform string) string {
 
 	case service.PlatformAnthropic:
 		return EndpointMessages
-
-	case service.PlatformTypeSafe:
-		return EndpointSystemOne
-
-	case service.PlatformGemini:
-		if inbound == EndpointGeminiCachedContents {
-			return EndpointGeminiCachedContents
-		}
-		return EndpointGeminiModels
 
 	case service.PlatformAntigravity:
 		// Antigravity accounts serve both Claude and Gemini.

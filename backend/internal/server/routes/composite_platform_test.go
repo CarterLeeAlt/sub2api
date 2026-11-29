@@ -324,7 +324,7 @@ func TestCompositeGeminiTargetPlatformMiddlewareUsesPathRoute(t *testing.T) {
 				GroupID:        1,
 				PublicModel:    "openrouter/gemini-pro",
 				MatchType:      service.CompositeRouteMatchExact,
-				TargetPlatform: service.PlatformGemini,
+				TargetPlatform: service.PlatformAntigravity,
 				UpstreamModel:  "gemini-2.5-pro",
 				Endpoint:       service.CompositeRouteEndpointGemini,
 				Priority:       100,
@@ -344,7 +344,7 @@ func TestCompositeGeminiTargetPlatformMiddlewareUsesPathRoute(t *testing.T) {
 	router.POST("/v1beta/models/*modelAction", func(c *gin.Context) {
 		platform, ok := service.ResolvedTargetPlatformFromContext(c.Request.Context())
 		require.True(t, ok)
-		require.Equal(t, service.PlatformGemini, platform)
+		require.Equal(t, service.PlatformAntigravity, platform)
 
 		upstreamModel, ok := service.ResolvedUpstreamModelFromContext(c.Request.Context())
 		require.True(t, ok)

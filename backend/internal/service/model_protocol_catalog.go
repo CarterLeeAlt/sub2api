@@ -14,7 +14,7 @@ import (
 	"github.com/tidwall/gjson"
 )
 
-// 上游模型目录中的协议能力。部分聚合平台（Command Code）在 {Chat Completions 基址}/models
+// 上游模型目录中的协议能力。聚合平台可在 {Chat Completions 基址}/models
 // 的每个模型上给出 supported_endpoints，例如：
 //
 //	{"id":"deepseek/deepseek-v4-flash","supported_endpoints":["/chat/completions","/responses"]}
@@ -223,7 +223,6 @@ func modelProtocolCatalogHeaders(account *Account, url string) http.Header {
 	if apiKey := strings.TrimSpace(account.GetOpenAIProtocolAPIKey()); apiKey != "" {
 		headers.Set("Authorization", "Bearer "+apiKey)
 	}
-	applyOpenCodeUpstreamUserAgent(account, url, headers)
 	// 目录是账号级共享缓存，由后台刷新：不携带任何用户身份，含变量的覆写头不发送。
 	account.ApplyHeaderOverrides(context.Background(), headers)
 	return headers

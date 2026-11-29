@@ -159,7 +159,7 @@ func TestRateLimitService_ApplyAccountSchedulingThreshold_SetsTempUnschedulable(
 	settingsRepo.data[SettingKeyAccountSchedulingThresholds] = `{"openai":80}`
 
 	accountRepo := &rateLimitAccountRepoStub{}
-	rl := NewRateLimitService(accountRepo, nil, &config.Config{}, nil, nil)
+	rl := NewRateLimitService(accountRepo, nil, &config.Config{}, nil)
 	rl.SetSettingService(NewSettingService(settingsRepo, &config.Config{}))
 
 	until := time.Now().UTC().Add(6 * time.Hour)
@@ -199,7 +199,7 @@ func TestRateLimitService_ApplyAccountSchedulingThreshold_UsesAccountOverrideInR
 	settingsRepo.data[SettingKeyAccountSchedulingThresholds] = `{"openai":90}`
 
 	accountRepo := &rateLimitAccountRepoStub{}
-	rl := NewRateLimitService(accountRepo, nil, &config.Config{}, nil, nil)
+	rl := NewRateLimitService(accountRepo, nil, &config.Config{}, nil)
 	rl.SetSettingService(NewSettingService(settingsRepo, &config.Config{}))
 
 	until := time.Now().UTC().Add(6 * time.Hour)
@@ -247,7 +247,7 @@ func TestRateLimitService_ApplyAccountSchedulingThreshold_RechecksCanonicalOverr
 		Extra:       shallowCopyMap(metadataAccount.Extra),
 	}}
 	blocker := &thresholdPauseRuntimeBlocker{}
-	rl := NewRateLimitService(repo, nil, &config.Config{}, nil, nil)
+	rl := NewRateLimitService(repo, nil, &config.Config{}, nil)
 	rl.SetSettingService(NewSettingService(settingsRepo, &config.Config{}))
 	rl.SetAccountRuntimeBlocker(blocker)
 
@@ -281,7 +281,7 @@ func TestRateLimitService_ApplyAccountSchedulingThreshold_CASLosesToOverrideSave
 	}
 	blocker := &thresholdPauseRuntimeBlocker{}
 	cache := &thresholdPauseCacheRecorder{}
-	rl := NewRateLimitService(repo, nil, &config.Config{}, nil, cache)
+	rl := NewRateLimitService(repo, nil, &config.Config{}, cache)
 	rl.SetSettingService(NewSettingService(settingsRepo, &config.Config{}))
 	rl.SetAccountRuntimeBlocker(blocker)
 
@@ -312,7 +312,7 @@ func TestRateLimitService_ApplyAccountSchedulingThreshold_PublishesOnlyAfterDura
 	repo := &versionedThresholdPauseRepoStub{current: &canonical, apply: true}
 	blocker := &thresholdPauseRuntimeBlocker{}
 	cache := &thresholdPauseCacheRecorder{}
-	rl := NewRateLimitService(repo, nil, &config.Config{}, nil, cache)
+	rl := NewRateLimitService(repo, nil, &config.Config{}, cache)
 	rl.SetSettingService(NewSettingService(settingsRepo, &config.Config{}))
 	rl.SetAccountRuntimeBlocker(blocker)
 
@@ -363,7 +363,7 @@ func TestRateLimitService_ApplyAccountSchedulingThreshold_FableOnlyLimitsFableMo
 	settingsRepo.data[SettingKeyAccountSchedulingThresholds] = `{"anthropic":100}`
 
 	accountRepo := &fableSchedulingThresholdRepoStub{}
-	rl := NewRateLimitService(accountRepo, nil, &config.Config{}, nil, nil)
+	rl := NewRateLimitService(accountRepo, nil, &config.Config{}, nil)
 	rl.SetSettingService(NewSettingService(settingsRepo, &config.Config{}))
 
 	until := time.Now().UTC().Add(4 * 24 * time.Hour).Truncate(time.Second)
@@ -409,7 +409,7 @@ func TestRateLimitService_ApplyAccountSchedulingThreshold_SkipsDuplicateTempUnsc
 	settingsRepo.data[SettingKeyAccountSchedulingThresholds] = `{"openai":80}`
 
 	accountRepo := &rateLimitAccountRepoStub{}
-	rl := NewRateLimitService(accountRepo, nil, &config.Config{}, nil, nil)
+	rl := NewRateLimitService(accountRepo, nil, &config.Config{}, nil)
 	rl.SetSettingService(NewSettingService(settingsRepo, &config.Config{}))
 
 	until := time.Now().UTC().Add(6 * time.Hour).Truncate(time.Second)
@@ -451,7 +451,7 @@ func TestRateLimitService_ApplyAccountSchedulingThreshold_UnsupportedPlatformDoe
 	settingsRepo.data[SettingKeyAccountSchedulingThresholds] = `{"openai":80}`
 
 	accountRepo := &rateLimitAccountRepoStub{}
-	rl := NewRateLimitService(accountRepo, nil, &config.Config{}, nil, nil)
+	rl := NewRateLimitService(accountRepo, nil, &config.Config{}, nil)
 	rl.SetSettingService(NewSettingService(settingsRepo, &config.Config{}))
 
 	account := &Account{
@@ -495,7 +495,7 @@ func TestRateLimitService_ReconcileAccountSchedulingThresholdPolicy_ClearsDisabl
 	repo := &thresholdPauseReconcileRepoStub{updated: true}
 	cache := &thresholdPauseCacheRecorder{}
 	blocker := &thresholdPauseRuntimeBlocker{}
-	rl := NewRateLimitService(repo, nil, &config.Config{}, nil, cache)
+	rl := NewRateLimitService(repo, nil, &config.Config{}, cache)
 	rl.SetSettingService(NewSettingService(settingsRepo, &config.Config{}))
 	rl.SetAccountRuntimeBlocker(blocker)
 
@@ -533,7 +533,7 @@ func TestRateLimitService_ReconcileAccountSchedulingThresholdPolicy_RewritesChan
 	repo := &thresholdPauseReconcileRepoStub{updated: true}
 	cache := &thresholdPauseCacheRecorder{}
 	blocker := &thresholdPauseRuntimeBlocker{}
-	rl := NewRateLimitService(repo, nil, &config.Config{}, nil, cache)
+	rl := NewRateLimitService(repo, nil, &config.Config{}, cache)
 	rl.SetSettingService(NewSettingService(settingsRepo, &config.Config{}))
 	rl.SetAccountRuntimeBlocker(blocker)
 
@@ -563,7 +563,7 @@ func TestRateLimitService_ReconcileAccountSchedulingThresholdPolicy_PreservesOth
 		until := time.Now().UTC().Add(time.Hour)
 		account := &Account{ID: 3003, Platform: PlatformOpenAI, Credentials: map[string]any{"account_scheduling_threshold": 100}, TempUnschedulableUntil: &until, TempUnschedulableReason: BuildTempUnschedReasonPayload("oauth_401", "unauthorized")}
 		repo := &thresholdPauseReconcileRepoStub{updated: true}
-		rl := NewRateLimitService(repo, nil, &config.Config{}, nil, nil)
+		rl := NewRateLimitService(repo, nil, &config.Config{}, nil)
 		rl.SetSettingService(NewSettingService(settingsRepo, &config.Config{}))
 
 		require.NoError(t, rl.ReconcileAccountSchedulingThresholdPolicy(context.Background(), account))
@@ -578,7 +578,7 @@ func TestRateLimitService_ReconcileAccountSchedulingThresholdPolicy_PreservesOth
 		repo := &thresholdPauseReconcileRepoStub{updated: false}
 		cache := &thresholdPauseCacheRecorder{}
 		blocker := &thresholdPauseRuntimeBlocker{}
-		rl := NewRateLimitService(repo, nil, &config.Config{}, nil, cache)
+		rl := NewRateLimitService(repo, nil, &config.Config{}, cache)
 		rl.SetSettingService(NewSettingService(settingsRepo, &config.Config{}))
 		rl.SetAccountRuntimeBlocker(blocker)
 
@@ -625,7 +625,7 @@ func TestRateLimitService_ReconcileActiveAccountSchedulingThresholdPolicies_Clea
 		},
 	}
 	cache := &thresholdPauseCacheRecorder{}
-	rl := NewRateLimitService(repo, nil, &config.Config{}, nil, cache)
+	rl := NewRateLimitService(repo, nil, &config.Config{}, cache)
 	rl.SetSettingService(NewSettingService(settingsRepo, &config.Config{}))
 
 	count, err := rl.ReconcileActiveAccountSchedulingThresholdPolicies(context.Background())
@@ -657,7 +657,7 @@ func TestRateLimitService_ReconcileAccountSchedulingThresholdPolicyIfSnapshotUnc
 	}
 	repo := &thresholdPauseReconcileRepoStub{updated: false}
 	cache := &thresholdPauseCacheRecorder{}
-	rl := NewRateLimitService(repo, nil, &config.Config{}, nil, cache)
+	rl := NewRateLimitService(repo, nil, &config.Config{}, cache)
 	rl.SetSettingService(NewSettingService(settingsRepo, &config.Config{}))
 
 	err := rl.ReconcileAccountSchedulingThresholdPolicyIfSnapshotUnchanged(
@@ -693,7 +693,7 @@ func TestRateLimitService_ReconcileActiveAccountSchedulingThresholdPolicies_Pagi
 		}
 	}
 	repo := &thresholdPauseReconcileRepoStub{updated: true, activeAccounts: accounts}
-	rl := NewRateLimitService(repo, nil, &config.Config{}, nil, nil)
+	rl := NewRateLimitService(repo, nil, &config.Config{}, nil)
 	rl.SetSettingService(NewSettingService(settingsRepo, &config.Config{}))
 
 	count, err := rl.ReconcileActiveAccountSchedulingThresholdPolicies(context.Background())
@@ -730,7 +730,7 @@ func TestRateLimitService_StartAccountSchedulingThresholdReconciliation_RetriesI
 	accountSchedulingThresholdsCache.Store(&cachedAccountSchedulingThresholds{})
 	settingsRepo := newMockSettingRepo()
 	repo := &thresholdStartupRetryRepo{failUntil: 2, succeeded: make(chan struct{})}
-	rl := NewRateLimitService(repo, nil, &config.Config{}, nil, nil)
+	rl := NewRateLimitService(repo, nil, &config.Config{}, nil)
 	rl.thresholdRetryBase = time.Millisecond
 	rl.SetSettingService(NewSettingService(settingsRepo, &config.Config{}))
 

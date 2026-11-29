@@ -19,7 +19,7 @@ import (
 // catalog 为上游模型目录给出的该模型支持的协议（见 model_protocol_catalog.go），未知时为 nil。
 //
 // 优先级：
-//  1. 按模型分流的供应商（多模型聚合平台，如 OpenCode、Command Code）：显式
+//  1. 按模型分流的供应商：显式
 //     api_protocol 直接生效；否则先得到该模型支持的协议集合（见 modelProtocolSet），
 //     入站协议在集合中时同协议直通，不在时走集合首项（首选协议）。
 //  2. adaptive（按入站协议分流）：供应商提供入站协议的原生端点则走同协议，

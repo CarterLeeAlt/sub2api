@@ -30,8 +30,8 @@ func TestTransportErrorHandlers_ClientDisconnectRecordsNoOpsEvent(t *testing.T) 
 			s := &GatewayService{accountRepo: &transportTempUnschedRepoStub{}}
 			return s.handleUpstreamTransportError(ctx, c, account, clientErr, OpsUpstreamErrorEvent{})
 		}},
-		{"gemini", func(ctx context.Context, c *gin.Context) error {
-			s := &GeminiMessagesCompatService{accountRepo: &transportTempUnschedRepoStub{}}
+		{"antigravity_gemini_proxy", func(ctx context.Context, c *gin.Context) error {
+			s := &AntigravityGatewayService{accountRepo: &transportTempUnschedRepoStub{}}
 			return s.handleUpstreamTransportError(ctx, c, account, clientErr)
 		}},
 		{"openai", func(ctx context.Context, c *gin.Context) error {

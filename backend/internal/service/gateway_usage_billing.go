@@ -242,8 +242,7 @@ func isForcedUsageBillingRequestID(requestID string) bool {
 	return strings.HasPrefix(id, "web_search:") ||
 		strings.HasPrefix(id, "grok-video:") ||
 		strings.HasPrefix(id, "grok_audio:") ||
-		strings.HasPrefix(id, "grok_realtime:") ||
-		strings.HasPrefix(id, GeminiCachedContentUsageRequestIDPrefix)
+		strings.HasPrefix(id, "grok_realtime:")
 }
 
 // StableGrokAudioBillingRequestID is the durable usage_logs / dedup key for one
@@ -804,7 +803,6 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 
 	multiplier, imageMultiplier, pricingAt := s.recordUsageMultipliers(ctx, apiKey, user, input.PricingAt)
 	billingModel := s.recordUsageBillingModel(ctx, apiKey, result, input.ChannelUsageFields)
-	cacheStorageCost := s.cacheStorageCost(result, billingModel)
 
 	// 确定 RequestedModel（渠道映射前的原始模型）
 	requestedModel := result.Model
@@ -822,7 +820,7 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 		input.BillingModelSource,
 		result.UpstreamResponseModel,
 		result.UpstreamResponseModelConflict,
-		result.ImageCount > 0 || result.AudioUsage != nil || result.SearchCount > 0 || result.CacheStorageTokenHours > 0,
+		result.ImageCount > 0 || result.AudioUsage != nil || result.SearchCount > 0,
 	); responseModel != "" && !strings.EqualFold(responseModel, strings.TrimSpace(billingModel)) {
 		if identified, responseChannelPriced := s.hasIdentifiedResponseModelPricing(ctx, responseModel, apiKey); identified {
 			responseCost := s.calculateRecordUsageCost(ctx, result, apiKey, responseModel, multiplier, imageMultiplier, pricingAt)
@@ -848,18 +846,16 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 	usageLog := s.buildRecordUsageLog(ctx, input, result, apiKey, user, account, subscription,
 		requestedModel, multiplier, imageMultiplier, accountRateMultiplier, billingType, cacheTTLOverridden, cost)
 
-	// 计算账号统计定价费用（使用最终上游模型匹配自定义规则）。纯存储费不是一次模型请求，
-	// 账号统计成本回落 total_cost（官方存储价）。
-	if apiKey.GroupID != nil && !isCacheStorageOnlyResult(result) {
+	// 计算账号统计定价费用（使用最终上游模型匹配自定义规则）。
+	if apiKey.GroupID != nil {
 		applyAccountStatsCost(ctx, usageLog, s.channelService, s.billingService,
 			account.ID, *apiKey.GroupID, result.UpstreamModel, result.Model,
 			// Anthropic's input_tokens excludes cache_read and cache_creation (billed separately);
 			// OpenAI gateway uses actualInputTokens which also excludes cache_read for the same reason.
 			result.Usage.billingUsageTokens(),
-			cost.TotalCost-cacheStorageCost, pricingAt,
-			accountStatsLongContextPricingEnabled(nil), result.upstreamPriceFactor(),
+			cost.TotalCost, pricingAt,
+			accountStatsLongContextPricingEnabled(nil),
 		)
-		addCacheStorageToAccountStatsCost(usageLog, cacheStorageCost)
 	}
 
 	simpleModeKeyRateLimitOnly := simpleModeKeyRateLimitBillingEnabled(s.cfg, apiKey)
@@ -948,86 +944,6 @@ func (s *GatewayService) recordUsageBillingModel(ctx context.Context, apiKey *AP
 	return s.billableModelWithFallback(ctx, apiKey, billingModel, result.UpstreamModel, result.Model)
 }
 
-// cacheStoragePrice 返回计费模型的显式缓存存储单价；计费模型未配置时依次回退到实际转发模型与请求模型。
-func (s *GatewayService) cacheStoragePrice(result *ForwardResult, billingModel string) float64 {
-	if s.billingService == nil {
-		return 0
-	}
-	for _, model := range []string{billingModel, result.UpstreamModel, result.Model} {
-		if strings.TrimSpace(model) == "" {
-			continue
-		}
-		if price := s.billingService.CacheStoragePricePerTokenHour(model); price > 0 {
-			return price
-		}
-	}
-	return 0
-}
-
-// cacheStorageCost 返回 result 的显式缓存存储费（USD，倍率前）。
-func (s *GatewayService) cacheStorageCost(result *ForwardResult, billingModel string) float64 {
-	if result.CacheStorageTokenHours <= 0 {
-		return 0
-	}
-	return result.CacheStorageTokenHours * s.cacheStoragePrice(result, billingModel)
-}
-
-// isCacheStorageOnlyResult 判断 result 是否只有显式缓存存储费（延长有效期）：不含 token 用量，不算一次模型请求。
-func isCacheStorageOnlyResult(result *ForwardResult) bool {
-	u := result.Usage
-	return result.CacheStorageTokenHours > 0 && u.InputTokens == 0 && u.OutputTokens == 0 &&
-		u.CacheCreationInputTokens == 0 && u.CacheReadInputTokens == 0 && u.ImageOutputTokens == 0 &&
-		result.ImageCount == 0 && result.AudioUsage == nil && result.SearchCount == 0
-}
-
-// CacheStoragePriced 判断 RecordUsage 对 input.Result 采用的计费模型（含回退候选）是否配置了显式缓存存储单价。
-func (s *GatewayService) CacheStoragePriced(ctx context.Context, input *RecordUsageInput) bool {
-	billingModel := s.recordUsageBillingModel(ctx, input.APIKey, input.Result, input.ChannelUsageFields)
-	return s.cacheStoragePrice(input.Result, billingModel) > 0
-}
-
-// QuoteUsageCost 按与 RecordUsage 相同的倍率、计费模型与定价计算 input.Result 的应付金额（倍率后 USD），不记录也不扣费。
-func (s *GatewayService) QuoteUsageCost(ctx context.Context, input *RecordUsageInput) float64 {
-	user := input.User
-	if user == nil {
-		user = input.APIKey.User
-	}
-	multiplier, imageMultiplier, pricingAt := s.recordUsageMultipliers(ctx, input.APIKey, user, input.PricingAt)
-	billingModel := s.recordUsageBillingModel(ctx, input.APIKey, input.Result, input.ChannelUsageFields)
-	cost := s.calculateRecordUsageCost(ctx, input.Result, input.APIKey, billingModel, multiplier, imageMultiplier, pricingAt)
-	if cost == nil {
-		return 0
-	}
-	return cost.ActualCost
-}
-
-// addCacheStorageToAccountStatsCost 把显式缓存存储费按官方价叠加到账号统计成本。
-// 账号统计定价只覆盖 token 部分；统计成本为空时成本统计回落 total_cost，其中已含存储费。
-func addCacheStorageToAccountStatsCost(usageLog *UsageLog, storageCost float64) {
-	if usageLog == nil || usageLog.AccountStatsCost == nil || storageCost <= 0 {
-		return
-	}
-	cost := *usageLog.AccountStatsCost + storageCost
-	usageLog.AccountStatsCost = &cost
-}
-
-// upstreamPriceFactorApplies 判断上游端点价格倍数是否作用于本次 token 费用：只作用于默认模型价（LiteLLM/fallback）。
-// 管理员配置的分组价、渠道价视为最终价，不再叠加倍数，与账号统计成本只在默认价档位加价的口径一致。
-func (s *GatewayService) upstreamPriceFactorApplies(ctx context.Context, result *ForwardResult, apiKey *APIKey, billingModel string) bool {
-	if result.upstreamPriceFactor() == 1 {
-		return false
-	}
-	return s.resolveChannelPricing(ctx, billingModel, apiKey) == nil
-}
-
-// applyUpstreamPriceFactor 把上游端点价格倍数作用于按 token 计费的费用，按次等其他计费模式不受影响。
-func applyUpstreamPriceFactor(cost *CostBreakdown, result *ForwardResult) {
-	if cost == nil || (cost.BillingMode != "" && cost.BillingMode != string(BillingModeToken)) {
-		return
-	}
-	applyCostBreakdownMultiplier(cost, result.upstreamPriceFactor())
-}
-
 // calculateRecordUsageCost 根据请求类型计算费用。
 func (s *GatewayService) calculateRecordUsageCost(
 	ctx context.Context,
@@ -1069,16 +985,8 @@ func (s *GatewayService) calculateRecordUsageCost(
 		return s.billingService.CalculateAudioCost(result.AudioUsage.Mode, result.AudioUsage.DurationOrUnits, cfg, multiplier)
 	}
 
-	// Token 计费；SearchCount 为叠加 surcharge（不替代 token）。纯存储费不是一次模型请求，不计 token / 按次费用。
-	var tokenCost *CostBreakdown
-	if isCacheStorageOnlyResult(result) {
-		tokenCost = &CostBreakdown{}
-	} else {
-		tokenCost = s.calculateTokenCost(ctx, result, apiKey, billingModel, multiplier, pricingAt)
-		if s.upstreamPriceFactorApplies(ctx, result, apiKey, billingModel) {
-			applyUpstreamPriceFactor(tokenCost, result)
-		}
-	}
+	// Token 计费；SearchCount 为叠加 surcharge（不替代 token）。
+	tokenCost := s.calculateTokenCost(ctx, result, apiKey, billingModel, multiplier, pricingAt)
 	if result.SearchCount > 0 {
 		price := groupSearchPricePer1kFromAPIKey(apiKey)
 		if price != nil && *price == 0 {
@@ -1092,14 +1000,6 @@ func (s *GatewayService) calculateRecordUsageCost(
 			tokenCost.TotalCost += searchCost.TotalCost
 			tokenCost.ActualCost += searchCost.ActualCost
 		}
-	}
-	// 显式缓存存储费同为叠加 surcharge，与 token 费用使用同一计费模型与倍率。
-	if storageCost := s.cacheStorageCost(result, billingModel); storageCost > 0 {
-		if tokenCost == nil {
-			tokenCost = &CostBreakdown{}
-		}
-		tokenCost.TotalCost += storageCost
-		tokenCost.ActualCost += storageCost * multiplier
 	}
 	return tokenCost
 }

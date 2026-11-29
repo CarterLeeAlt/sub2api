@@ -209,7 +209,7 @@ function buildVertexAccount() {
     id: 2,
     name: 'Vertex SA',
     notes: '',
-    platform: 'gemini',
+    platform: 'anthropic',
     type: 'service_account',
     credentials: {
       service_account_json: '{"type":"service_account","client_email":"sa@example.iam.gserviceaccount.com","private_key":"-----BEGIN PRIVATE KEY-----\\nMIIE\\n-----END PRIVATE KEY-----\\n"}',
@@ -670,80 +670,6 @@ describe('EditAccountModal', () => {
     })
   })
 
-  it('preserves OpenCode Zen account type and endpoints on submit', async () => {
-    const account = buildAccount()
-    account.platform = 'opencode_go'
-    account.credentials = {
-      api_key: 'sk-opencode',
-      account_mode: 'zen',
-      api_protocol: 'adaptive',
-      base_url: 'https://opencode.ai/zen/v1',
-      api_base_urls: {
-        chat_completions: 'https://opencode.ai/zen/v1',
-        anthropic: 'https://opencode.ai/zen',
-        responses: 'https://opencode.ai/zen/v1'
-      },
-      protocol_rules: [
-        { pattern: 'grok-*', protocol: 'responses' },
-        { pattern: 'gpt-*', protocol: 'responses' },
-        { pattern: 'muse-spark-*', protocol: 'responses' },
-        { pattern: 'claude-*', protocol: 'anthropic' },
-        { pattern: 'qwen*', protocol: 'anthropic' }
-      ]
-    }
-    updateAccountMock.mockReset().mockResolvedValue(account)
-    checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
-
-    const wrapper = mountModal(account)
-    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
-
-    expect(updateAccountMock).toHaveBeenCalledTimes(1)
-    expect(updateAccountMock.mock.calls[0]?.[1]?.credentials).toMatchObject({
-      account_mode: 'zen',
-      api_protocol: 'adaptive',
-      base_url: 'https://opencode.ai/zen/v1',
-      api_base_urls: {
-        chat_completions: 'https://opencode.ai/zen/v1',
-        anthropic: 'https://opencode.ai/zen',
-        responses: 'https://opencode.ai/zen/v1'
-      },
-      protocol_rules: [
-        { pattern: 'grok-*', protocol: 'responses' },
-        { pattern: 'gpt-*', protocol: 'responses' },
-        { pattern: 'muse-spark-*', protocol: 'responses' },
-        { pattern: 'claude-*', protocol: 'anthropic' },
-        { pattern: 'qwen*', protocol: 'anthropic' }
-      ]
-    })
-  })
-
-  it('treats a legacy OpenCode account without account_mode as GO', async () => {
-    const account = buildAccount()
-    account.platform = 'opencode_go'
-    account.credentials = {
-      api_key: 'sk-opencode',
-      api_protocol: 'adaptive',
-      base_url: 'https://opencode.ai/zen/go/v1',
-      api_base_urls: {
-        chat_completions: 'https://opencode.ai/zen/go/v1',
-        anthropic: 'https://opencode.ai/zen/go',
-        responses: 'https://opencode.ai/zen/go/v1'
-      }
-    }
-    updateAccountMock.mockReset().mockResolvedValue(account)
-    checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
-
-    const wrapper = mountModal(account)
-    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
-
-    expect(updateAccountMock).toHaveBeenCalledTimes(1)
-    expect(updateAccountMock.mock.calls[0]?.[1]?.credentials).toMatchObject({
-      account_mode: 'go',
-      api_protocol: 'adaptive',
-      base_url: 'https://opencode.ai/zen/go/v1'
-    })
-  })
-
   describe('providers using the generic form', () => {
     beforeEach(() => {
       setPlatformCatalog({
@@ -787,7 +713,7 @@ describe('EditAccountModal', () => {
       resetPlatformCatalog()
     })
 
-    function commandCodeAccount() {
+    function modelRoutedAccount() {
       const account = buildAccount()
       account.platform = 'acme_router'
       account.credentials = {
@@ -806,7 +732,7 @@ describe('EditAccountModal', () => {
     }
 
     it('preserves stored endpoints and rules on submit', async () => {
-      const wrapper = mountModal(commandCodeAccount())
+      const wrapper = mountModal(modelRoutedAccount())
       await wrapper.get('form#edit-account-form').trigger('submit.prevent')
 
       expect(updateAccountMock).toHaveBeenCalledTimes(1)
@@ -824,7 +750,7 @@ describe('EditAccountModal', () => {
     })
 
     it('offers the provider modes and keeps customised endpoints when switching mode', async () => {
-      const wrapper = mountModal(commandCodeAccount())
+      const wrapper = mountModal(modelRoutedAccount())
       const modeButtons = wrapper.get('[data-testid="edit-generic-account-mode"]').findAll('button')
       expect(modeButtons.map(button => button.text())).toEqual(['standard', 'team'])
       await modeButtons[1].trigger('click')
@@ -842,18 +768,18 @@ describe('EditAccountModal', () => {
     })
   })
 
-  it('preserves adaptive Kimi Responses endpoint on submit', async () => {
+  it('preserves adaptive DeepSeek Responses endpoint on submit', async () => {
     const account = buildAccount()
-    account.platform = 'kimi'
+    account.platform = 'deepseek'
     account.credentials = {
-      api_key: 'sk-kimi',
+      api_key: 'sk-deepseek',
       account_mode: 'payg',
       api_protocol: 'adaptive',
-      base_url: 'https://api.moonshot.cn/v1',
+      base_url: 'https://api.deepseek.com',
       api_base_urls: {
-        chat_completions: 'https://api.moonshot.cn/v1',
-        anthropic: 'https://api.moonshot.cn/anthropic',
-        responses: 'https://api.moonshot.cn/v1'
+        chat_completions: 'https://api.deepseek.com',
+        anthropic: 'https://api.deepseek.com/anthropic',
+        responses: 'https://api.deepseek.com'
       }
     }
     updateAccountMock.mockReset().mockResolvedValue(account)
@@ -866,11 +792,11 @@ describe('EditAccountModal', () => {
     expect(updateAccountMock.mock.calls[0]?.[1]?.credentials).toMatchObject({
       account_mode: 'payg',
       api_protocol: 'adaptive',
-      base_url: 'https://api.moonshot.cn/v1',
+      base_url: 'https://api.deepseek.com',
       api_base_urls: {
-        chat_completions: 'https://api.moonshot.cn/v1',
-        anthropic: 'https://api.moonshot.cn/anthropic',
-        responses: 'https://api.moonshot.cn/v1'
+        chat_completions: 'https://api.deepseek.com',
+        anthropic: 'https://api.deepseek.com/anthropic',
+        responses: 'https://api.deepseek.com'
       }
     })
   })
@@ -2059,62 +1985,6 @@ describe('EditAccountModal', () => {
     expect(updateAccountMock).not.toHaveBeenCalled()
   })
 
-  it('keeps the redacted Vertex API key when saving without entering a new one', async () => {
-    const account = buildVertexAccount()
-    account.credentials = {
-      auth_mode: 'apikey',
-      project_id: 'demo-project',
-      location: 'us-central1',
-      tier_id: 'vertex'
-    }
-    account.credentials_status = { has_api_key: true }
-    updateAccountMock.mockReset()
-    checkMixedChannelRiskMock.mockReset()
-    checkMixedChannelRiskMock.mockResolvedValue({ has_risk: false })
-    updateAccountMock.mockResolvedValue(account)
-
-    const wrapper = mountModal(account)
-    expect(wrapper.find('[data-testid="edit-vertex-api-key-input"]').exists()).toBe(true)
-    await wrapper.get('[data-testid="edit-vertex-api-key-project-id-input"]').setValue('')
-    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
-
-    expect(updateAccountMock).toHaveBeenCalledTimes(1)
-    const credentials = updateAccountMock.mock.calls[0]?.[1]?.credentials
-    expect(credentials).toMatchObject({ auth_mode: 'apikey', location: 'us-central1', tier_id: 'vertex' })
-    expect(credentials).not.toHaveProperty('api_key')
-    expect(credentials).not.toHaveProperty('project_id')
-  })
-
-  it('submits a rotated Vertex API key', async () => {
-    const account = buildVertexAccount()
-    account.credentials = { auth_mode: 'apikey', location: 'global', tier_id: 'vertex' }
-    account.credentials_status = { has_api_key: true }
-    updateAccountMock.mockReset()
-    checkMixedChannelRiskMock.mockReset()
-    checkMixedChannelRiskMock.mockResolvedValue({ has_risk: false })
-    updateAccountMock.mockResolvedValue(account)
-
-    const wrapper = mountModal(account)
-    await wrapper.get('[data-testid="edit-vertex-api-key-input"]').setValue(' rotated-key ')
-    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
-
-    expect(updateAccountMock).toHaveBeenCalledTimes(1)
-    expect(updateAccountMock.mock.calls[0]?.[1]?.credentials?.api_key).toBe('rotated-key')
-  })
-
-  it('blocks Vertex API key save when no key exists and none is entered', async () => {
-    const account = buildVertexAccount()
-    account.credentials = { auth_mode: 'apikey', location: 'global', tier_id: 'vertex' }
-    updateAccountMock.mockReset()
-    checkMixedChannelRiskMock.mockReset()
-    checkMixedChannelRiskMock.mockResolvedValue({ has_risk: false })
-
-    const wrapper = mountModal(account)
-    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
-
-    expect(updateAccountMock).not.toHaveBeenCalled()
-  })
-
   it('loads and submits Antigravity configured project fallback', async () => {
     const account = buildAntigravityAccount('configured-project')
     updateAccountMock.mockReset()
@@ -2166,78 +2036,6 @@ describe('EditAccountModal', () => {
 
     expect(updateAccountMock).toHaveBeenCalledTimes(1)
     expect(updateAccountMock.mock.calls[0]?.[1]?.credentials?.account_mode).toBe('payg')
-  })
-})
-
-describe('EditAccountModal gemini explicit cache upstream switch', () => {
-  function buildGeminiApiKeyAccount(credentials: Record<string, unknown>) {
-    return {
-      id: 21,
-      name: 'Gemini upstream gateway',
-      notes: '',
-      platform: 'gemini',
-      type: 'apikey',
-      credentials: { api_key: 'sk-upstream', ...credentials },
-      credentials_status: { has_api_key: true },
-      extra: {},
-      proxy_id: null,
-      concurrency: 1,
-      priority: 1,
-      rate_multiplier: 1,
-      status: 'active',
-      group_ids: [],
-      expires_at: null,
-      auto_pause_on_expired: false
-    } as any
-  }
-
-  beforeEach(() => {
-    authIsSimpleMode.value = true
-    updateAccountMock.mockReset()
-    checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
-  })
-
-  it('hides the switch for the official AI Studio address', () => {
-    const wrapper = mountModal(buildGeminiApiKeyAccount({ base_url: 'https://generativelanguage.googleapis.com' }))
-    expect(wrapper.find('[data-testid="explicit-cache-upstream-section"]').exists()).toBe(false)
-  })
-
-  it('loads and saves the switch and ttl limit for a custom upstream', async () => {
-    const account = buildGeminiApiKeyAccount({
-      base_url: 'https://upstream.example.com',
-      explicit_cache_upstream: true,
-      explicit_cache_upstream_max_ttl_seconds: 1800
-    })
-    updateAccountMock.mockResolvedValue(account)
-    const wrapper = mountModal(account)
-
-    expect(wrapper.find('[data-testid="explicit-cache-upstream-section"]').exists()).toBe(true)
-    expect(wrapper.get('[data-testid="explicit-cache-upstream-toggle"]').attributes('aria-checked')).toBe('true')
-    const ttlInput = wrapper.get('[data-testid="explicit-cache-upstream-max-ttl"]')
-    expect((ttlInput.element as HTMLInputElement).value).toBe('1800')
-
-    await ttlInput.setValue('3600')
-    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
-    expect(updateAccountMock.mock.calls[0]?.[1]?.credentials).toMatchObject({
-      explicit_cache_upstream: true,
-      explicit_cache_upstream_max_ttl_seconds: 3600
-    })
-  })
-
-  it('removes both fields when the switch is turned off', async () => {
-    const account = buildGeminiApiKeyAccount({
-      base_url: 'https://upstream.example.com',
-      explicit_cache_upstream: true,
-      explicit_cache_upstream_max_ttl_seconds: 1800
-    })
-    updateAccountMock.mockResolvedValue(account)
-    const wrapper = mountModal(account)
-
-    await wrapper.get('[data-testid="explicit-cache-upstream-toggle"]').trigger('click')
-    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
-    const credentials = updateAccountMock.mock.calls[0]?.[1]?.credentials
-    expect(credentials).not.toHaveProperty('explicit_cache_upstream')
-    expect(credentials).not.toHaveProperty('explicit_cache_upstream_max_ttl_seconds')
   })
 })
 

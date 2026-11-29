@@ -492,7 +492,7 @@ func TestSchedulerRebuildBatchKeepsMixedAndDifferentKeysIndependent(t *testing.T
 		{GroupID: groupID, Platform: PlatformAnthropic, Mode: SchedulerModeForced},
 		{GroupID: groupID, Platform: PlatformAnthropic, Mode: SchedulerModeMixed},
 		{GroupID: groupID + 1, Platform: PlatformAnthropic, Mode: SchedulerModeSingle},
-		{GroupID: groupID, Platform: PlatformGemini, Mode: SchedulerModeForced},
+		{GroupID: groupID, Platform: PlatformAntigravity, Mode: SchedulerModeForced},
 		{GroupID: 0, Platform: PlatformOpenAI, Mode: SchedulerModeSingle},
 		{GroupID: -1, Platform: PlatformOpenAI, Mode: SchedulerModeForced},
 	}
@@ -504,7 +504,7 @@ func TestSchedulerRebuildBatchKeepsMixedAndDifferentKeysIndependent(t *testing.T
 	require.Equal(t, 1, repo.callCount(batchAccountQueryKey{groupID: groupID, platform: PlatformAnthropic}))
 	require.Equal(t, 1, repo.callCount(batchAccountQueryKey{groupID: groupID, platform: PlatformAnthropic, mixed: true}))
 	require.Equal(t, 1, repo.callCount(batchAccountQueryKey{groupID: groupID + 1, platform: PlatformAnthropic}))
-	require.Equal(t, 1, repo.callCount(batchAccountQueryKey{groupID: groupID, platform: PlatformGemini}))
+	require.Equal(t, 1, repo.callCount(batchAccountQueryKey{groupID: groupID, platform: PlatformAntigravity}))
 	require.Equal(t, 2, repo.callCount(batchAccountQueryKey{platform: PlatformOpenAI}), "group0 and a negative historical group must not share")
 	for _, bucket := range buckets {
 		locks, attempts, version, _ := cache.bucketState(bucket)

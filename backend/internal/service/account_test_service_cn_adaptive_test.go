@@ -34,7 +34,7 @@ func adaptiveCNAccountTestAccount(id int64, platform string) *Account {
 
 func adaptiveCNAccountTestService(account *Account, responses ...*http.Response) (*AccountTestService, *httpUpstreamRecorder) {
 	repo := &openAIAccountTestRepo{
-		mockAccountRepoForGemini: mockAccountRepoForGemini{
+		accountRepositoryStub: accountRepositoryStub{
 			accountsByID: map[int64]*Account{account.ID: account},
 		},
 	}
@@ -128,30 +128,6 @@ func TestAccountTestService_AdaptiveDeepSeekAlsoTestsResponsesEndpoint(t *testin
 	require.Contains(t, recorder.Body.String(), "已通过原生 /responses 验证")
 }
 
-func TestAccountTestService_AdaptiveKimiAlsoTestsResponsesEndpoint(t *testing.T) {
-	account := adaptiveCNAccountTestAccount(306, PlatformKimi)
-	svc, upstream := adaptiveCNAccountTestService(
-		account,
-		adaptiveCNChatTestResponse(),
-		adaptiveCNAnthropicTestResponse(),
-		adaptiveCNResponsesTestResponse(),
-	)
-	c, recorder := newTestContext()
-
-	err := svc.TestAccountConnection(c, account.ID, "k3-256k", "", AccountTestModeDefault)
-
-	require.NoError(t, err)
-	require.Len(t, upstream.requests, 3)
-	require.Equal(t, "http://responses.example/v1/responses", upstream.requests[2].URL.String())
-	require.Equal(t, HTTPUpstreamProfileOpenAI, HTTPUpstreamProfileFromContext(upstream.requests[2].Context()))
-	require.Equal(t, "Bearer sk-adaptive-test", upstream.requests[2].Header.Get("Authorization"))
-	require.True(t, gjson.GetBytes(upstream.bodies[2], "stream").Bool())
-	require.False(t, gjson.GetBytes(upstream.bodies[2], "store").Bool())
-	require.False(t, gjson.GetBytes(upstream.bodies[2], "instructions").Exists())
-	require.Equal(t, 1, strings.Count(recorder.Body.String(), `"type":"test_complete"`))
-	require.Contains(t, recorder.Body.String(), "已通过原生 /responses 验证")
-}
-
 func TestAccountTestService_AdaptiveStopsAndNamesFailingEndpoint(t *testing.T) {
 	account := adaptiveCNAccountTestAccount(303, PlatformDeepseek)
 	svc, upstream := adaptiveCNAccountTestService(
@@ -171,7 +147,7 @@ func TestAccountTestService_AdaptiveStopsAndNamesFailingEndpoint(t *testing.T) {
 }
 
 func TestAccountTestService_AdaptiveRejectsInvalidAnthropicSuccessBody(t *testing.T) {
-	account := adaptiveCNAccountTestAccount(305, PlatformKimi)
+	account := adaptiveCNAccountTestAccount(305, PlatformZhipu)
 	svc, upstream := adaptiveCNAccountTestService(
 		account,
 		adaptiveCNChatTestResponse(),
@@ -179,7 +155,7 @@ func TestAccountTestService_AdaptiveRejectsInvalidAnthropicSuccessBody(t *testin
 	)
 	c, recorder := newTestContext()
 
-	err := svc.TestAccountConnection(c, account.ID, "kimi-k2.5", "", AccountTestModeDefault)
+	err := svc.TestAccountConnection(c, account.ID, "glm-4.7", "", AccountTestModeDefault)
 
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "Adaptive Anthropic stream ended before message_stop")
@@ -274,8 +250,8 @@ func TestAccountTestService_AnthropicProtocolRejectsOpenAICompatBaseURL(t *testi
 }
 
 func TestAccountTestService_AnthropicProtocol401MarksAccountError(t *testing.T) {
-	account := anthropicProtocolCNAccount(314, PlatformKimi, map[string]any{
-		"base_url": "https://api.moonshot.cn/anthropic",
+	account := anthropicProtocolCNAccount(314, PlatformZhipu, map[string]any{
+		"base_url": "https://open.bigmodel.cn/api/anthropic",
 	})
 	svc, _ := adaptiveCNAccountTestService(
 		account,
@@ -283,7 +259,7 @@ func TestAccountTestService_AnthropicProtocol401MarksAccountError(t *testing.T) 
 	)
 	c, _ := newTestContext()
 
-	err := svc.TestAccountConnection(c, account.ID, "kimi-k2.5", "", AccountTestModeDefault)
+	err := svc.TestAccountConnection(c, account.ID, "glm-4.7", "", AccountTestModeDefault)
 
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "Anthropic endpoint returned 401")

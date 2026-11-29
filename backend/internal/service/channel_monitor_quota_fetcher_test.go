@@ -148,7 +148,7 @@ func TestQuotaFetcher_CodingPlanAccountUsesCNQuota(t *testing.T) {
 	fetcher, _, cnQuota, cnBalance, accounts := newQuotaFetcherTestSetup(t)
 	accounts.accounts[9] = &Account{
 		ID:          9,
-		Platform:    domain.PlatformKimi,
+		Platform:    domain.PlatformZhipu,
 		Credentials: map[string]any{"account_mode": AccountModeCoding},
 	}
 	cnQuota.result = &CNProviderQuotaProbeResult{
@@ -171,30 +171,6 @@ func TestQuotaFetcher_CodingPlanAccountUsesCNQuota(t *testing.T) {
 	require.Equal(t, "weekly", snapshot.Tiers[1].Window)
 	require.Equal(t, 1, cnQuota.calls)
 	require.Equal(t, 0, cnBalance.calls)
-}
-
-func TestQuotaFetcher_MiniMaxCodingPlanUsesCNQuota(t *testing.T) {
-	fetcher, usage, cnQuota, cnBalance, accounts := newQuotaFetcherTestSetup(t)
-	accounts.accounts[19] = &Account{
-		ID:          19,
-		Platform:    domain.PlatformMiniMax,
-		Credentials: map[string]any{"account_mode": AccountModeCoding},
-	}
-	cnQuota.result = &CNProviderQuotaProbeResult{
-		Success:         true,
-		CredentialValid: true,
-		Tiers: []CNQuotaTier{
-			{Window: "5h", UsedPercent: 12},
-		},
-	}
-
-	snapshot := fetcher.Fetch(context.Background(), 19)
-
-	require.True(t, snapshot.Success)
-	require.Equal(t, "cn_quota", snapshot.Source)
-	require.Equal(t, 1, cnQuota.calls)
-	require.Equal(t, 0, cnBalance.calls)
-	require.Equal(t, 0, usage.getCalls())
 }
 
 func TestQuotaFetcher_PayGAccountUsesCNBalance(t *testing.T) {
@@ -246,7 +222,7 @@ func TestQuotaFetcher_LoadsAccountOnceAndPassesItThrough(t *testing.T) {
 
 	t.Run("cn coding plan", func(t *testing.T) {
 		fetcher, _, cnQuota, _, accounts := newQuotaFetcherTestSetup(t)
-		acc := &Account{ID: 22, Platform: domain.PlatformKimi, Credentials: map[string]any{"account_mode": AccountModeCoding}}
+		acc := &Account{ID: 22, Platform: domain.PlatformZhipu, Credentials: map[string]any{"account_mode": AccountModeCoding}}
 		accounts.accounts[22] = acc
 		cnQuota.result = &CNProviderQuotaProbeResult{Success: true}
 
@@ -404,7 +380,7 @@ func TestQuotaFetcher_CNQuotaCredentialInvalidByStatusCode(t *testing.T) {
 
 func TestQuotaFetcher_CNBalanceHTTP403MarksCredentialInvalid(t *testing.T) {
 	fetcher, _, _, cnBalance, accounts := newQuotaFetcherTestSetup(t)
-	accounts.accounts[6] = &Account{ID: 6, Platform: domain.PlatformKimi}
+	accounts.accounts[6] = &Account{ID: 6, Platform: domain.PlatformDeepseek}
 	cnBalance.result = &CNProviderBalanceResult{Success: false, StatusCode: 403, Error: "forbidden"}
 
 	snapshot := fetcher.Fetch(context.Background(), 6)
@@ -462,7 +438,7 @@ func TestQuotaFetcher_CNBalanceLowMarksDegraded(t *testing.T) {
 			fetcher.balanceThreshold = 10
 			accounts.accounts[tc.accountID] = &Account{
 				ID:          tc.accountID,
-				Platform:    domain.PlatformKimi,
+				Platform:    domain.PlatformDeepseek,
 				Credentials: map[string]any{"account_mode": AccountModePayG},
 			}
 			cnBalance.result = tc.result
@@ -638,16 +614,13 @@ func TestUsageQuotaTiers_MapsAllWindowKinds(t *testing.T) {
 	remaining := int64(400)
 	resetUnix := int64(1777283883)
 	usage := &UsageInfo{
-		FiveHour:          &UsageProgress{Utilization: 50},
-		SevenDay:          &UsageProgress{Utilization: 60},
-		SevenDaySonnet:    &UsageProgress{Utilization: 70},
-		SevenDayFable:     &UsageProgress{Utilization: 80},
-		ThirtyDay:         &UsageProgress{Utilization: 20},
-		GeminiSharedDaily: &UsageProgress{Utilization: 11},
-		GeminiProDaily:    &UsageProgress{Utilization: 22},
-		GeminiFlashDaily:  &UsageProgress{Utilization: 33},
-		GrokRequestQuota:  &xai.QuotaWindow{Limit: &limit, Remaining: &remaining, ResetUnix: &resetUnix},
-		GrokTokenQuota:    &xai.QuotaWindow{Limit: &limit, Remaining: &remaining, ResetAt: "2026-08-19T00:00:00Z"},
+		FiveHour:         &UsageProgress{Utilization: 50},
+		SevenDay:         &UsageProgress{Utilization: 60},
+		SevenDaySonnet:   &UsageProgress{Utilization: 70},
+		SevenDayFable:    &UsageProgress{Utilization: 80},
+		ThirtyDay:        &UsageProgress{Utilization: 20},
+		GrokRequestQuota: &xai.QuotaWindow{Limit: &limit, Remaining: &remaining, ResetUnix: &resetUnix},
+		GrokTokenQuota:   &xai.QuotaWindow{Limit: &limit, Remaining: &remaining, ResetAt: "2026-08-19T00:00:00Z"},
 		AntigravityQuota: map[string]*AntigravityModelQuota{
 			"gemini-3-pro":   {Utilization: 45},
 			"gemini-3-flash": {Utilization: 55},
@@ -656,8 +629,8 @@ func TestUsageQuotaTiers_MapsAllWindowKinds(t *testing.T) {
 
 	tiers := usageQuotaTiers(usage)
 
-	// 5h/7d/7d-sonnet/7d-fable/30d + gemini×3 + grok×2 + antigravity×2
-	require.Len(t, tiers, 12)
+	// 5h/7d/7d-sonnet/7d-fable/30d + grok×2 + antigravity×2
+	require.Len(t, tiers, 9)
 
 	byKey := make(map[string]domain.MonitorQuotaTier, len(tiers))
 	for _, tier := range tiers {
@@ -673,9 +646,6 @@ func TestUsageQuotaTiers_MapsAllWindowKinds(t *testing.T) {
 	require.Contains(t, byKey, "7d-sonnet")
 	require.Contains(t, byKey, "7d-fable")
 	require.Contains(t, byKey, "30d")
-	require.Contains(t, byKey, "daily/shared")
-	require.Contains(t, byKey, "daily/pro")
-	require.Contains(t, byKey, "daily/flash")
 	require.Contains(t, byKey, "daily/requests")
 	require.Contains(t, byKey, "daily/tokens")
 	require.Contains(t, byKey, "total/gemini-3-pro")

@@ -14,7 +14,7 @@ func TestAccountFromServiceShallow_ServiceAccountQuota(t *testing.T) {
 	t.Run("no limit omits quota fields", func(t *testing.T) {
 		out := AccountFromServiceShallow(&service.Account{
 			ID:       1,
-			Platform: service.PlatformGemini,
+			Platform: service.PlatformAnthropic,
 			Type:     service.AccountTypeServiceAccount,
 			Extra:    map[string]any{"quota_used": 12.5},
 		})
@@ -34,7 +34,7 @@ func TestAccountFromServiceShallow_ServiceAccountQuota(t *testing.T) {
 	t.Run("with limits outputs limits and usage", func(t *testing.T) {
 		out := AccountFromServiceShallow(&service.Account{
 			ID:       3,
-			Platform: service.PlatformGemini,
+			Platform: service.PlatformAnthropic,
 			Type:     service.AccountTypeServiceAccount,
 			Extra: map[string]any{
 				"quota_used":        30.0,
@@ -53,7 +53,7 @@ func TestAccountFromServiceShallow_ServiceAccountQuota(t *testing.T) {
 	t.Run("lite list item keeps quota fields", func(t *testing.T) {
 		item := AccountListItemFromAccount(AccountFromServiceShallow(&service.Account{
 			ID:       4,
-			Platform: service.PlatformGemini,
+			Platform: service.PlatformAnthropic,
 			Type:     service.AccountTypeServiceAccount,
 			Extra:    map[string]any{"quota_used": 7.25, "quota_limit": 290.0},
 		}))

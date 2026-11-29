@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -21,7 +20,6 @@ import (
 // 国产供应商 payg（按量付费）账号余额探测服务。
 //
 // 仅覆盖有公开余额端点的供应商：
-//   - Kimi/Moonshot：GET https://api.moonshot.cn/v1/users/me/balance (Bearer) → data.available_balance
 //   - DeepSeek：     GET https://api.deepseek.com/user/balance (Bearer) → balance_infos[].total_balance + is_available
 //
 // 智谱（zhipu）无公开余额端点（OpenAPI 规格验证），仅靠响应式 429/402（见
@@ -53,14 +51,14 @@ type CNProviderBalanceResult struct {
 	Balance    float64                  `json:"balance"`
 	Currency   string                   `json:"currency,omitempty"`
 	Balances   []CNProviderBalanceEntry `json:"balances,omitempty"`
-	Available  bool                     `json:"available"` // 健康标记（deepseek is_available；kimi 无此概念恒 true）
+	Available  bool                     `json:"available"` // deepseek is_available 健康标记
 	StatusCode int                      `json:"status_code,omitempty"`
 	FetchedAt  int64                    `json:"fetched_at"`
 	Persisted  bool                     `json:"persisted"`
 	Error      string                   `json:"error,omitempty"`
 }
 
-// CNProviderBalanceService 探测 Kimi / DeepSeek payg 账号的账户余额。
+// CNProviderBalanceService 探测 DeepSeek 与聚合平台 payg 账号的账户余额。
 type CNProviderBalanceService struct {
 	accountRepo  AccountRepository
 	proxyRepo    ProxyRepository
@@ -125,14 +123,8 @@ func (s *CNProviderBalanceService) QueryBalanceForAccount(ctx context.Context, a
 }
 
 func (s *CNProviderBalanceService) queryBalanceForAccount(ctx context.Context, account *Account) (*CNProviderBalanceResult, error) {
-	if account.IsCommandCode() {
-		return s.queryCommandCodeBalance(ctx, account)
-	}
-	if account.IsCline() {
-		return s.queryClineBalance(ctx, account)
-	}
 	provider := account.Platform
-	if provider != PlatformKimi && provider != PlatformDeepseek {
+	if provider != PlatformDeepseek {
 		return nil, infraerrors.New(http.StatusBadRequest, "CN_BALANCE_NO_ENDPOINT", "account provider has no balance endpoint")
 	}
 
@@ -186,55 +178,31 @@ func (s *CNProviderBalanceService) queryBalanceForAccount(ctx context.Context, a
 
 	var entries []CNProviderBalanceEntry
 	available := true
-	switch provider {
-	case PlatformKimi:
-		// Moonshot：code==0 成功；data.available_balance（number），单币种 CNY。
-		if !gjson.ValidBytes(bodyBytes) {
-			result.Error = "Invalid balance response: malformed JSON"
-			return result, nil
-		}
-		if code := gjson.GetBytes(bodyBytes, "code"); code.Exists() {
-			value, valid := cnParseF64(code.Value())
-			if !valid || value != 0 {
-				result.Error = "Balance API returned an error"
-				return result, nil
-			}
-		}
-		balance, ok := cnParseF64(gjson.GetBytes(bodyBytes, "data.available_balance").Value())
-		if !ok || math.IsNaN(balance) || math.IsInf(balance, 0) {
-			result.Error = "Invalid balance response: missing or invalid available_balance"
-			return result, nil
-		}
-		entries = append(entries, CNProviderBalanceEntry{Currency: "CNY", Balance: balance})
-	case PlatformDeepseek:
-		// is_available 缺省视为 true（健康）；显式存在时取其值。
-		if v := gjson.GetBytes(bodyBytes, "is_available"); v.Exists() {
-			available = v.Bool()
-		}
-		// balance_infos 逐条解析：双币种账号同时返回 CNY + USD（数组顺序即
-		// 主次序，首条为主币种）。
-		balanceInfos := gjson.GetBytes(bodyBytes, "balance_infos")
-		if !balanceInfos.Exists() || !balanceInfos.IsArray() {
-			result.Error = "Invalid balance response: missing balance_infos"
-			return result, nil
-		}
-		balanceInfos.ForEach(func(_, info gjson.Result) bool {
-			currency := strings.ToUpper(strings.TrimSpace(info.Get("currency").String()))
-			totalBalance := info.Get("total_balance")
-			balance, ok := cnParseF64(totalBalance.Value())
-			if !totalBalance.Exists() || !ok {
-				return true
-			}
-			if currency == "" {
-				currency = "CNY"
-			}
-			entries = append(entries, CNProviderBalanceEntry{Currency: currency, Balance: balance})
+	// is_available 缺省视为 true；balance_infos 的首项为主币种。
+	if v := gjson.GetBytes(bodyBytes, "is_available"); v.Exists() {
+		available = v.Bool()
+	}
+	balanceInfos := gjson.GetBytes(bodyBytes, "balance_infos")
+	if !balanceInfos.Exists() || !balanceInfos.IsArray() {
+		result.Error = "Invalid balance response: missing balance_infos"
+		return result, nil
+	}
+	balanceInfos.ForEach(func(_, info gjson.Result) bool {
+		currency := strings.ToUpper(strings.TrimSpace(info.Get("currency").String()))
+		totalBalance := info.Get("total_balance")
+		balance, ok := cnParseF64(totalBalance.Value())
+		if !totalBalance.Exists() || !ok {
 			return true
-		})
-		if len(entries) == 0 {
-			result.Error = "Invalid balance response: no valid balance entries"
-			return result, nil
 		}
+		if currency == "" {
+			currency = "CNY"
+		}
+		entries = append(entries, CNProviderBalanceEntry{Currency: currency, Balance: balance})
+		return true
+	})
+	if len(entries) == 0 {
+		result.Error = "Invalid balance response: no valid balance entries"
+		return result, nil
 	}
 	result.Balances = entries
 	result.Balance = entries[0].Balance
@@ -289,20 +257,6 @@ func validatePayGAccount(account *Account) error {
 	if account == nil {
 		return infraerrors.New(http.StatusNotFound, "CN_BALANCE_ACCOUNT_NOT_FOUND", "account not found")
 	}
-	// Cline 积分余额只查官方主机。
-	if account.IsCline() {
-		if !account.clineAccountAPISupported() {
-			return infraerrors.New(http.StatusBadRequest, "CN_BALANCE_NO_ENDPOINT", "cline balance is only available for api key accounts on the official host")
-		}
-		return nil
-	}
-	// Command Code 积分余额与套餐窗口同源，只查官方主机。
-	if account.IsCommandCode() {
-		if !account.commandCodeUsageSupported() {
-			return infraerrors.New(http.StatusBadRequest, "CN_BALANCE_NO_ENDPOINT", "command code balance is only available for api key accounts on the official host")
-		}
-		return nil
-	}
 	if !account.IsCNProvider() {
 		return infraerrors.New(http.StatusBadRequest, "CN_BALANCE_INVALID_PLATFORM", "account is not a CN provider account")
 	}
@@ -331,12 +285,9 @@ func (s *CNProviderBalanceService) resolveProxyURL(ctx context.Context, account 
 
 // cnBalanceURL 解析账号的余额端点。
 //
-//   - Kimi：固定 https://api.moonshot.cn/v1/users/me/balance（与 base_url 无关，Moonshot 仅此一处）
 //   - DeepSeek：基于 base_url 拼接 /user/balance（支持自定义域名）
 func cnBalanceURL(account *Account) string {
 	switch account.Platform {
-	case PlatformKimi:
-		return "https://api.moonshot.cn/v1/users/me/balance"
 	case PlatformDeepseek:
 		// Anthropic 协议账号的凭证 base_url 指向 /anthropic 端点，余额探测需回退
 		// 到 OpenAI 格式 base（协议感知）再拼接 /user/balance。

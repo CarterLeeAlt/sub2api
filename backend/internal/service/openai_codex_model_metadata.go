@@ -165,9 +165,7 @@ func codexModelRoutingAccountIDs(group *Group, modelID string) []int64 {
 }
 
 func codexAccountServesPlatformModel(account *Account, platform, modelID string) bool {
-	return account.Platform == platform ||
-		(account.Platform == PlatformAntigravity && mixedListingAccountAllowed(platform, account) &&
-			mixedListingModelAllowed(platform, modelID))
+	return account.Platform == platform
 }
 
 func groupCodexModelMetadata(

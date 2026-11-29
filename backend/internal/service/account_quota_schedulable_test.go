@@ -118,7 +118,7 @@ func TestAccountIsSchedulable_QuotaExceeded(t *testing.T) {
 			account: &Account{
 				Status:      StatusActive,
 				Schedulable: true,
-				Platform:    PlatformGemini,
+				Platform:    PlatformAnthropic,
 				Type:        AccountTypeServiceAccount,
 				Extra: map[string]any{
 					"quota_limit": 50.0,
@@ -132,7 +132,7 @@ func TestAccountIsSchedulable_QuotaExceeded(t *testing.T) {
 			account: &Account{
 				Status:      StatusActive,
 				Schedulable: true,
-				Platform:    PlatformGemini,
+				Platform:    PlatformAnthropic,
 				Type:        AccountTypeServiceAccount,
 				Extra: map[string]any{
 					"quota_daily_limit": 10.0,
@@ -147,7 +147,7 @@ func TestAccountIsSchedulable_QuotaExceeded(t *testing.T) {
 			account: &Account{
 				Status:      StatusActive,
 				Schedulable: true,
-				Platform:    PlatformGemini,
+				Platform:    PlatformAnthropic,
 				Type:        AccountTypeServiceAccount,
 				Extra: map[string]any{
 					"quota_used": 9999.0,

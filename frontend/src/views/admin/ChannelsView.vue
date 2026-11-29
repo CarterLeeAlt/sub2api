@@ -668,9 +668,6 @@ const appStore = useAppStore()
 const WEB_SEARCH_EMULATION_PLATFORMS: ReadonlySet<string> = new Set([
   'anthropic',
   'openai',
-  'command_code',
-  'opencode_go',
-  'minimax',
   'zhipu',
 ])
 

@@ -16,44 +16,12 @@ import (
 	"testing"
 	"time"
 
-	coderws "github.com/coder/websocket"
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	coderws "github.com/coder/websocket"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
 )
-
-// ---------------------------------------------------------------------------
-// 回归④（P3-8）：批量生图仅支持按张计费——token 计价不得作为每张单价返回。
-// ---------------------------------------------------------------------------
-
-// 危险形态的存在性证明：渠道 token 计费 + 显式 image output 价会让
-// ResolvedPricing 携带 token 粒度的图片输出价（历史上 BatchImageUnitPrice
-// 的 token 分支把它当"每张单价"返回，估价/冻结/结算全链路近乎免费出图）。
-func TestBatchImageUnitPrice_TokenBillingModelIsRejected(t *testing.T) {
-	_, resolver := newTokenCostTestEnv(t, "gemini", []ChannelModelPricing{{
-		Platform:         "gemini",
-		Models:           []string{"token-image-model"},
-		BillingMode:      BillingModeToken,
-		ImageOutputPrice: float64Ptr(4e-5), // $40 / 1M tokens
-	}}, nil)
-	groupID := int64(100)
-	resolved := resolver.Resolve(context.Background(), PricingInput{Model: "token-image-model", GroupID: &groupID})
-	require.Equal(t, BillingModeToken, resolved.Mode, "前置：渠道 token 计费配置真实生效")
-	require.NotNil(t, resolved.BasePricing)
-	require.True(t, resolved.BasePricing.ImageOutputPriceExplicit, "前置：显式 image per-token 价真实存在")
-	require.Greater(t, resolved.BasePricing.ImageOutputPricePerToken, 0.0)
-
-	// 语义锁：无论形态如何，BatchImageUnitPrice 对 token 计费模型必须拒绝，
-	// 永远不得把每 token 价当每张价返回。
-	pricer := &BatchImageModelPricingResolver{Resolver: resolver}
-	unit, err := pricer.BatchImageUnitPrice(context.Background(), &BatchImageJob{
-		Provider: BatchImageProviderGeminiAPI,
-		Model:    "token-image-model",
-	})
-	require.ErrorIs(t, err, ErrBatchImageSettlementPricingMissing)
-	require.Equal(t, 0.0, unit)
-}
 
 // ---------------------------------------------------------------------------
 // 回归⑤（P2-3）：WS ingress 的生图 turn 必须占 ImageConcurrency 槽位，
@@ -299,8 +267,8 @@ func TestPassthroughStreaming_ZeroOutputBareErrorTerminalHasNoKeepaliveInterleav
 	c.Writer = writer
 
 	svc := &OpenAIGatewayService{cfg: &config.Config{Gateway: config.GatewayConfig{
-		MaxLineSize:              defaultMaxLineSize,
-		StreamKeepaliveInterval:  1,
+		MaxLineSize:               defaultMaxLineSize,
+		StreamKeepaliveInterval:   1,
 		StreamDataIntervalTimeout: 0,
 	}}}
 	account := &Account{ID: 1, Platform: PlatformOpenAI, Name: "keepalive-terminal-test"}

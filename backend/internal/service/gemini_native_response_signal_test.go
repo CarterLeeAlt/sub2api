@@ -4,7 +4,6 @@ package service
 
 import (
 	"context"
-	"encoding/json"
 	"io"
 	"net/http"
 	"strings"
@@ -42,15 +41,16 @@ func geminiSignalTestAccount() *Account {
 	return &Account{
 		ID:       703,
 		Name:     "gemini-signal-test",
-		Platform: PlatformGemini,
+		Platform: PlatformAntigravity,
 		Type:     AccountTypeAPIKey,
 		Credentials: map[string]any{
-			"api_key": "test-key",
+			"api_key":  "test-key",
+			"base_url": "https://relay.example.com",
 		},
 	}
 }
 
-func newGeminiSignalService(contentType string, body string) *GeminiMessagesCompatService {
+func newGeminiSignalService(contentType string, body string) *AntigravityGatewayService {
 	httpStub := &geminiCompatHTTPUpstreamStub{
 		response: &http.Response{
 			StatusCode: http.StatusOK,
@@ -58,10 +58,10 @@ func newGeminiSignalService(contentType string, body string) *GeminiMessagesComp
 			Body:       io.NopCloser(strings.NewReader(body)),
 		},
 	}
-	return &GeminiMessagesCompatService{
+	return &AntigravityGatewayService{
 		httpUpstream:     httpStub,
-		cfg:              &config.Config{},
-		rateLimitService: NewRateLimitService(&errorPolicyRepoStub{}, nil, &config.Config{}, nil, nil),
+		settingService:   &SettingService{cfg: &config.Config{}},
+		rateLimitService: NewRateLimitService(&errorPolicyRepoStub{}, nil, &config.Config{}, nil),
 	}
 }
 
@@ -85,7 +85,7 @@ func TestGeminiForwardNative_StreamProhibitedContentMarksInBandErrorAndKeepsBill
 	svc := newGeminiSignalService("text/event-stream; charset=utf-8", geminiSignalTestProhibitedSSE)
 	c, rec := newGeminiNativeTestContext(t)
 
-	result, err := svc.ForwardNative(context.Background(), c, geminiSignalTestAccount(),
+	result, err := svc.forwardGeminiProxy(context.Background(), c, geminiSignalTestAccount(),
 		"gemini-3.7-flash", "streamGenerateContent", true, geminiSignalTestRequest())
 	require.NoError(t, err)
 	require.NotNil(t, result)
@@ -126,7 +126,7 @@ data: {"error":{"code":429,"message":"Resource has been exhausted (e.g. check qu
 	svc := newGeminiSignalService("text/event-stream", body)
 	c, rec := newGeminiNativeTestContext(t)
 
-	result, err := svc.ForwardNative(context.Background(), c, geminiSignalTestAccount(),
+	result, err := svc.forwardGeminiProxy(context.Background(), c, geminiSignalTestAccount(),
 		"gemini-3.7-flash", "streamGenerateContent", true, geminiSignalTestRequest())
 	require.NoError(t, err)
 	require.NotNil(t, result)
@@ -152,7 +152,7 @@ data: {"error":{"code":429,"message":"Resource has been exhausted (e.g. check qu
 	require.Len(t, events, 1)
 	require.Equal(t, "stream_failed", events[0].Kind)
 	require.Equal(t, int64(703), events[0].AccountID)
-	require.Equal(t, PlatformGemini, events[0].Platform)
+	require.Equal(t, PlatformAntigravity, events[0].Platform)
 	require.Equal(t, http.StatusTooManyRequests, events[0].UpstreamStatusCode)
 	require.Equal(t, "upstream-req-1", events[0].UpstreamRequestID)
 }
@@ -165,7 +165,7 @@ func TestGeminiForwardNative_StreamPromptBlockedMarksContentPolicy(t *testing.T)
 	svc := newGeminiSignalService("text/event-stream", body)
 	c, rec := newGeminiNativeTestContext(t)
 
-	result, err := svc.ForwardNative(context.Background(), c, geminiSignalTestAccount(),
+	result, err := svc.forwardGeminiProxy(context.Background(), c, geminiSignalTestAccount(),
 		"gemini-3.7-flash", "streamGenerateContent", true, geminiSignalTestRequest())
 	require.NoError(t, err)
 	require.Equal(t, body, rec.Body.String())
@@ -190,7 +190,7 @@ func TestGeminiForwardNative_StreamPromptBlockedWithOnlyCachedTokensKeepsInputNo
 	svc := newGeminiSignalService("text/event-stream", body)
 	c, rec := newGeminiNativeTestContext(t)
 
-	result, err := svc.ForwardNative(context.Background(), c, geminiSignalTestAccount(),
+	result, err := svc.forwardGeminiProxy(context.Background(), c, geminiSignalTestAccount(),
 		"gemini-3.5-flash-lite", "streamGenerateContent", true, geminiSignalTestRequest())
 	require.NoError(t, err)
 	require.Equal(t, body, rec.Body.String())
@@ -208,7 +208,7 @@ func TestGeminiForwardNative_EmptyStreamMarksUpstreamFailure(t *testing.T) {
 	svc := newGeminiSignalService("text/event-stream", "")
 	c, rec := newGeminiNativeTestContext(t)
 
-	result, err := svc.ForwardNative(context.Background(), c, geminiSignalTestAccount(),
+	result, err := svc.forwardGeminiProxy(context.Background(), c, geminiSignalTestAccount(),
 		"gemini-3.7-flash", "streamGenerateContent", true, geminiSignalTestRequest())
 	require.NoError(t, err)
 	require.NotNil(t, result)
@@ -234,7 +234,7 @@ func TestGeminiForwardNative_NormalStreamLeavesNoMark(t *testing.T) {
 	svc := newGeminiSignalService("text/event-stream", geminiSignalTestStopSSE)
 	c, rec := newGeminiNativeTestContext(t)
 
-	result, err := svc.ForwardNative(context.Background(), c, geminiSignalTestAccount(),
+	result, err := svc.forwardGeminiProxy(context.Background(), c, geminiSignalTestAccount(),
 		"gemini-3.7-flash", "streamGenerateContent", true, geminiSignalTestRequest())
 	require.NoError(t, err)
 	require.Equal(t, geminiSignalTestStopSSE, rec.Body.String())
@@ -251,7 +251,7 @@ func TestGeminiForwardNative_NonStreamProhibitedContentMarksInBandError(t *testi
 	svc := newGeminiSignalService("application/json", body)
 	c, rec := newGeminiNativeTestContext(t)
 
-	result, err := svc.ForwardNative(context.Background(), c, geminiSignalTestAccount(),
+	result, err := svc.forwardGeminiProxy(context.Background(), c, geminiSignalTestAccount(),
 		"gemini-3.7-flash", "generateContent", false, geminiSignalTestRequest())
 	require.NoError(t, err)
 	require.NotNil(t, result)
@@ -276,7 +276,7 @@ func TestGeminiForwardNative_NonStreamErrorEnvelopeOn200MarksUpstreamFailure(t *
 	svc := newGeminiSignalService("application/json", body)
 	c, rec := newGeminiNativeTestContext(t)
 
-	result, err := svc.ForwardNative(context.Background(), c, geminiSignalTestAccount(),
+	result, err := svc.forwardGeminiProxy(context.Background(), c, geminiSignalTestAccount(),
 		"gemini-3.7-flash", "generateContent", false, geminiSignalTestRequest())
 	require.NoError(t, err)
 	require.NotNil(t, result)
@@ -306,7 +306,7 @@ data: {"error":{"code":503,"message":"The model is overloaded. Please try again 
 	svc := newGeminiSignalService("text/event-stream", body)
 	c, rec := newGeminiNativeTestContext(t)
 
-	_, err := svc.ForwardNative(context.Background(), c, geminiSignalTestAccount(),
+	_, err := svc.forwardGeminiProxy(context.Background(), c, geminiSignalTestAccount(),
 		"gemini-3.7-flash", "streamGenerateContent", true, geminiSignalTestRequest())
 	require.NoError(t, err)
 	require.Equal(t, body, rec.Body.String())
@@ -335,7 +335,7 @@ func TestGeminiForwardNative_StreamNonSSEJSONBodyIsInspected(t *testing.T) {
 `
 		svc := newGeminiSignalService("application/json", body)
 		c, rec := newGeminiNativeTestContext(t)
-		_, err := svc.ForwardNative(context.Background(), c, geminiSignalTestAccount(),
+		_, err := svc.forwardGeminiProxy(context.Background(), c, geminiSignalTestAccount(),
 			"gemini-3.7-flash", "streamGenerateContent", true, geminiSignalTestRequest())
 		require.NoError(t, err)
 		require.Equal(t, body, rec.Body.String())
@@ -348,7 +348,7 @@ func TestGeminiForwardNative_StreamNonSSEJSONBodyIsInspected(t *testing.T) {
 		body := `{"error":{"code":429,"message":"quota","status":"RESOURCE_EXHAUSTED"}}` + "\n"
 		svc := newGeminiSignalService("application/json", body)
 		c, _ := newGeminiNativeTestContext(t)
-		_, err := svc.ForwardNative(context.Background(), c, geminiSignalTestAccount(),
+		_, err := svc.forwardGeminiProxy(context.Background(), c, geminiSignalTestAccount(),
 			"gemini-3.7-flash", "streamGenerateContent", true, geminiSignalTestRequest())
 		require.NoError(t, err)
 		streamErrs := GetOpsStreamErrors(c)
@@ -360,7 +360,7 @@ func TestGeminiForwardNative_StreamNonSSEJSONBodyIsInspected(t *testing.T) {
 		body := `{"candidates":[{"content":{"parts":[{"text":"hello"}],"role":"model"},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":1}}` + "\n"
 		svc := newGeminiSignalService("application/json", body)
 		c, _ := newGeminiNativeTestContext(t)
-		_, err := svc.ForwardNative(context.Background(), c, geminiSignalTestAccount(),
+		_, err := svc.forwardGeminiProxy(context.Background(), c, geminiSignalTestAccount(),
 			"gemini-3.7-flash", "streamGenerateContent", true, geminiSignalTestRequest())
 		require.NoError(t, err)
 		require.Empty(t, GetOpsStreamErrors(c))
@@ -374,7 +374,7 @@ func TestGeminiForwardNative_StreamOversizedNonSSEBodyLeavesNoMark(t *testing.T)
 	body := `{"candidates":[{"content":{"parts":[{"text":"` + filler + `"}],"role":"model"},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":1}}` + "\n"
 	svc := newGeminiSignalService("application/json", body)
 	c, rec := newGeminiNativeTestContext(t)
-	_, err := svc.ForwardNative(context.Background(), c, geminiSignalTestAccount(),
+	_, err := svc.forwardGeminiProxy(context.Background(), c, geminiSignalTestAccount(),
 		"gemini-3.7-flash", "streamGenerateContent", true, geminiSignalTestRequest())
 	require.NoError(t, err)
 	require.Equal(t, len(body), rec.Body.Len())
@@ -393,7 +393,7 @@ func TestGeminiForwardNative_StreamNonSSEEmptyBodyIsEmpty(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			svc := newGeminiSignalService("application/json", body)
 			c, rec := newGeminiNativeTestContext(t)
-			_, err := svc.ForwardNative(context.Background(), c, geminiSignalTestAccount(),
+			_, err := svc.forwardGeminiProxy(context.Background(), c, geminiSignalTestAccount(),
 				"gemini-3.7-flash", "streamGenerateContent", true, geminiSignalTestRequest())
 			require.NoError(t, err)
 			require.Equal(t, body, rec.Body.String())
@@ -416,7 +416,7 @@ func TestGeminiForwardNative_StreamWithoutDataEventsIsEmpty(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			svc := newGeminiSignalService("text/event-stream", body)
 			c, rec := newGeminiNativeTestContext(t)
-			_, err := svc.ForwardNative(context.Background(), c, geminiSignalTestAccount(),
+			_, err := svc.forwardGeminiProxy(context.Background(), c, geminiSignalTestAccount(),
 				"gemini-3.7-flash", "streamGenerateContent", true, geminiSignalTestRequest())
 			require.NoError(t, err)
 			require.Equal(t, body, rec.Body.String())
@@ -436,7 +436,7 @@ func TestGeminiForwardNative_StreamOtherFinishReasonLeavesNoMark(t *testing.T) {
 `
 	svc := newGeminiSignalService("text/event-stream", body)
 	c, _ := newGeminiNativeTestContext(t)
-	result, err := svc.ForwardNative(context.Background(), c, geminiSignalTestAccount(),
+	result, err := svc.forwardGeminiProxy(context.Background(), c, geminiSignalTestAccount(),
 		"gemini-3.7-flash", "streamGenerateContent", true, geminiSignalTestRequest())
 	require.NoError(t, err)
 	require.Equal(t, 2, result.Usage.OutputTokens)
@@ -451,7 +451,7 @@ func TestGeminiForwardNative_StreamMalformedFunctionCallLeavesNoMark(t *testing.
 `
 	svc := newGeminiSignalService("text/event-stream", body)
 	c, _ := newGeminiNativeTestContext(t)
-	result, err := svc.ForwardNative(context.Background(), c, geminiSignalTestAccount(),
+	result, err := svc.forwardGeminiProxy(context.Background(), c, geminiSignalTestAccount(),
 		"gemini-3.7-flash", "streamGenerateContent", true, geminiSignalTestRequest())
 	require.NoError(t, err)
 	require.Equal(t, 2, result.Usage.OutputTokens)
@@ -469,7 +469,7 @@ func TestGeminiForwardNative_NonStreamEmptyBodyMarksEmptyResponse(t *testing.T) 
 		t.Run(name, func(t *testing.T) {
 			svc := newGeminiSignalService("application/json", body)
 			c, rec := newGeminiNativeTestContext(t)
-			result, err := svc.ForwardNative(context.Background(), c, geminiSignalTestAccount(),
+			result, err := svc.forwardGeminiProxy(context.Background(), c, geminiSignalTestAccount(),
 				"gemini-3.7-flash", "generateContent", false, geminiSignalTestRequest())
 			require.NoError(t, err)
 			require.NotNil(t, result)
@@ -491,35 +491,10 @@ func TestGeminiForwardNative_CountTokensBodyLeavesNoMark(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	svc := newGeminiSignalService("application/json", `{"totalTokens":12}`)
 	c, rec := newGeminiNativeTestContext(t)
-	_, err := svc.ForwardNative(context.Background(), c, geminiSignalTestAccount(),
+	_, err := svc.forwardGeminiProxy(context.Background(), c, geminiSignalTestAccount(),
 		"gemini-3.7-flash", "countTokens", false, geminiSignalTestRequest())
 	require.NoError(t, err)
 	require.Equal(t, `{"totalTokens":12}`, rec.Body.String())
 	require.Empty(t, GetOpsStreamErrors(c))
 	require.Empty(t, upstreamErrorEventsFromContext(t, c))
-}
-
-func TestCollectGeminiSSEObserved_SeesTerminalChunkEvenWhenAggregateDropsIt(t *testing.T) {
-	var observed []string
-	collected, usage, stats, err := collectGeminiSSEObserved(nil, strings.NewReader(geminiSignalTestProhibitedSSE), false, func(raw []byte) {
-		observed = append(observed, string(raw))
-	})
-	require.NoError(t, err)
-	require.Len(t, observed, 3)
-	require.Equal(t, 3, stats.dataEvents)
-	require.Empty(t, stats.fallback.Bytes())
-	require.Equal(t, 21775, usage.InputTokens)
-
-	var hit bool
-	for _, raw := range observed {
-		if sig, ok := detectGeminiResponseSignal([]byte(raw)); ok {
-			hit = true
-			require.Equal(t, geminiSignalContentFilter, sig.Kind)
-		}
-	}
-	require.True(t, hit)
-	// 聚合结果沿用"最后一个带 parts 的块"，本身不携带末块的 finishReason；检测必须逐事件进行。
-	aggregated, err := json.Marshal(collected)
-	require.NoError(t, err)
-	require.NotContains(t, string(aggregated), "PROHIBITED_CONTENT")
 }

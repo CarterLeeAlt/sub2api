@@ -132,7 +132,7 @@ func deleteOpenAIResponsesNoneReasoningEffortFromObject(account *Account, body m
 }
 
 // normalizeDeepSeekResponsesRequestBody 适配无状态 CN Responses 端点：
-// 强制 store=false 并清除 previous_response_id（DeepSeek / Kimi 官方
+// 强制 store=false 并清除 previous_response_id（DeepSeek 官方
 // Responses 均不支持服务端状态存储，携带这些字段会被拒绝）。
 //
 // DeepSeek 另需把兼容格式的图片输入归一化为官方 image_url 字段；openai

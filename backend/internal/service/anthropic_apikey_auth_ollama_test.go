@@ -151,22 +151,22 @@ func TestSetAnthropicAPIKeyAuthHeader_CNAdaptiveBaseURL(t *testing.T) {
 	adaptiveOllamaAnthropic := &Account{
 		ID:       902,
 		Name:     "adaptive-ollama-anthropic",
-		Platform: PlatformKimi,
+		Platform: PlatformZhipu,
 		Type:     AccountTypeAPIKey,
 		Credentials: map[string]any{
-			"api_key":      "kimi-key",
+			"api_key":      "zhipu-key",
 			"api_protocol": APIProtocolAdaptive,
 			"api_base_urls": map[string]any{
 				APIProtocolAnthropic:       "https://ollama.com",
-				APIProtocolChatCompletions: "https://api.moonshot.cn",
+				APIProtocolChatCompletions: "https://open.bigmodel.cn",
 			},
 		},
 	}
 	anthropicBase := adaptiveOllamaAnthropic.GetCNProtocolBaseURL(APIProtocolAnthropic)
 	require.Equal(t, "https://ollama.com", anthropicBase)
 	header := http.Header{}
-	setAnthropicAPIKeyAuthHeader(header, adaptiveOllamaAnthropic, "kimi-key", anthropicBase)
-	require.Equal(t, "Bearer kimi-key", header.Get("Authorization"))
+	setAnthropicAPIKeyAuthHeader(header, adaptiveOllamaAnthropic, "zhipu-key", anthropicBase)
+	require.Equal(t, "Bearer zhipu-key", header.Get("Authorization"))
 	require.Empty(t, header.Get("x-api-key"))
 
 	// 反向：CC 地址挂 ollama.com，anthropic 分协议地址非 ollama → 不误判，
@@ -174,32 +174,32 @@ func TestSetAnthropicAPIKeyAuthHeader_CNAdaptiveBaseURL(t *testing.T) {
 	adaptiveOllamaCC := &Account{
 		ID:       903,
 		Name:     "adaptive-ollama-cc",
-		Platform: PlatformKimi,
+		Platform: PlatformZhipu,
 		Type:     AccountTypeAPIKey,
 		Credentials: map[string]any{
-			"api_key":      "kimi-key",
+			"api_key":      "zhipu-key",
 			"api_protocol": APIProtocolAdaptive,
 			"api_base_urls": map[string]any{
-				APIProtocolAnthropic:       "https://api.moonshot.cn/anthropic",
+				APIProtocolAnthropic:       "https://open.bigmodel.cn/api/anthropic",
 				APIProtocolChatCompletions: "https://ollama.com/v1",
 			},
 		},
 	}
 	anthropicBase = adaptiveOllamaCC.GetCNProtocolBaseURL(APIProtocolAnthropic)
-	require.Equal(t, "https://api.moonshot.cn/anthropic", anthropicBase)
+	require.Equal(t, "https://open.bigmodel.cn/api/anthropic", anthropicBase)
 	header = http.Header{}
-	setAnthropicAPIKeyAuthHeader(header, adaptiveOllamaCC, "kimi-key", anthropicBase)
+	setAnthropicAPIKeyAuthHeader(header, adaptiveOllamaCC, "zhipu-key", anthropicBase)
 	require.Empty(t, header.Get("Authorization"))
-	require.Equal(t, "kimi-key", header.Get("x-api-key"))
+	require.Equal(t, "zhipu-key", header.Get("x-api-key"))
 
 	// anthropic 协议（非 adaptive）：凭证 base_url 指向 ollama.com → Bearer。
 	anthropicProtocolOllama := &Account{
 		ID:       904,
 		Name:     "anthropic-protocol-ollama",
-		Platform: PlatformKimi,
+		Platform: PlatformZhipu,
 		Type:     AccountTypeAPIKey,
 		Credentials: map[string]any{
-			"api_key":      "kimi-key",
+			"api_key":      "zhipu-key",
 			"api_protocol": APIProtocolAnthropic,
 			"base_url":     "https://ollama.com",
 		},
@@ -207,26 +207,26 @@ func TestSetAnthropicAPIKeyAuthHeader_CNAdaptiveBaseURL(t *testing.T) {
 	anthropicBase = anthropicProtocolOllama.GetAnthropicProtocolBaseURL()
 	require.Equal(t, "https://ollama.com", anthropicBase)
 	header = http.Header{}
-	setAnthropicAPIKeyAuthHeader(header, anthropicProtocolOllama, "kimi-key", anthropicBase)
-	require.Equal(t, "Bearer kimi-key", header.Get("Authorization"))
+	setAnthropicAPIKeyAuthHeader(header, anthropicProtocolOllama, "zhipu-key", anthropicBase)
+	require.Equal(t, "Bearer zhipu-key", header.Get("Authorization"))
 	require.Empty(t, header.Get("x-api-key"))
 
-	// 同协议但 base 为 kimi 官方 → 保持 x-api-key。
-	anthropicProtocolKimi := &Account{
+	// 同协议但 base 为智谱官方 → 保持 x-api-key。
+	anthropicProtocolZhipu := &Account{
 		ID:       905,
-		Name:     "anthropic-protocol-kimi",
-		Platform: PlatformKimi,
+		Name:     "anthropic-protocol-zhipu",
+		Platform: PlatformZhipu,
 		Type:     AccountTypeAPIKey,
 		Credentials: map[string]any{
-			"api_key":      "kimi-key",
+			"api_key":      "zhipu-key",
 			"api_protocol": APIProtocolAnthropic,
-			"base_url":     "https://api.moonshot.cn/anthropic",
+			"base_url":     "https://open.bigmodel.cn/api/anthropic",
 		},
 	}
 	header = http.Header{}
-	setAnthropicAPIKeyAuthHeader(header, anthropicProtocolKimi, "kimi-key", anthropicProtocolKimi.GetAnthropicProtocolBaseURL())
+	setAnthropicAPIKeyAuthHeader(header, anthropicProtocolZhipu, "zhipu-key", anthropicProtocolZhipu.GetAnthropicProtocolBaseURL())
 	require.Empty(t, header.Get("Authorization"))
-	require.Equal(t, "kimi-key", header.Get("x-api-key"))
+	require.Equal(t, "zhipu-key", header.Get("x-api-key"))
 }
 
 // TestGatewayService_AnthropicPassthrough_OllamaCloudBearer：经 passthrough
@@ -305,7 +305,7 @@ func TestOpenAIGatewayService_NativeAnthropicBridge_OllamaCloudBearer(t *testing
 	account := &Account{
 		ID:       906,
 		Name:     "anthropic-protocol-ollama-bridge",
-		Platform: PlatformKimi,
+		Platform: PlatformZhipu,
 		Type:     AccountTypeAPIKey,
 		Credentials: map[string]any{
 			"api_key":      "ollama-cloud-key",
@@ -318,14 +318,14 @@ func TestOpenAIGatewayService_NativeAnthropicBridge_OllamaCloudBearer(t *testing
 	require.Equal(t, "https://ollama.com/v1/messages", targetURL)
 
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
-	body := []byte(`{"model":"kimi-k2-thinking","max_tokens":64,"messages":[{"role":"user","content":"hi"}]}`)
+	body := []byte(`{"model":"glm-5.2","max_tokens":64,"messages":[{"role":"user","content":"hi"}]}`)
 	req, _, err := svc.buildNativeAnthropicUpstreamRequest(context.Background(), c, account, body, "ollama-cloud-key", targetURL)
 	require.NoError(t, err)
 	require.Equal(t, "Bearer ollama-cloud-key", req.Header.Get("Authorization"))
 	require.Empty(t, req.Header.Get("x-api-key"))
 
 	// 非 Ollama 上游：保持 x-api-key，无 Authorization。
-	account.Credentials["base_url"] = "https://api.moonshot.cn/anthropic"
+	account.Credentials["base_url"] = "https://open.bigmodel.cn/api/anthropic"
 	targetURL, err = svc.nativeAnthropicTargetURL(account)
 	require.NoError(t, err)
 	req, _, err = svc.buildNativeAnthropicUpstreamRequest(context.Background(), c, account, body, "ollama-cloud-key", targetURL)

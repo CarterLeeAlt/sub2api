@@ -11,7 +11,7 @@ import (
 )
 
 type resetAccountQuotaRepoStub struct {
-	mockAccountRepoForGemini
+	accountRepositoryStub
 	account             *Account
 	getByIDErr          error
 	resetErr            error

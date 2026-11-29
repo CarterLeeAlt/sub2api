@@ -283,7 +283,6 @@ func (h *SettingHandler) GetSettings(c *gin.Context) {
 		EnableModelFallback:                                    settings.EnableModelFallback,
 		FallbackModelAnthropic:                                 settings.FallbackModelAnthropic,
 		FallbackModelOpenAI:                                    settings.FallbackModelOpenAI,
-		FallbackModelGemini:                                    settings.FallbackModelGemini,
 		FallbackModelAntigravity:                               settings.FallbackModelAntigravity,
 		EnableIdentityPatch:                                    settings.EnableIdentityPatch,
 		IdentityPatchPrompt:                                    settings.IdentityPatchPrompt,

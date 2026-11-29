@@ -112,7 +112,7 @@ func schedulerBucketsForTest(groupIDs []int64, platforms ...string) []SchedulerB
 				SchedulerBucket{GroupID: groupID, Platform: platform, Mode: SchedulerModeSingle},
 				SchedulerBucket{GroupID: groupID, Platform: platform, Mode: SchedulerModeForced},
 			)
-			if platform == PlatformAnthropic || platform == PlatformGemini {
+			if platform == PlatformAnthropic {
 				buckets = append(buckets, SchedulerBucket{GroupID: groupID, Platform: platform, Mode: SchedulerModeMixed})
 			}
 		}
@@ -187,7 +187,7 @@ func TestSchedulerMetadataEventRefreshesAccountWithoutRebuildingBuckets(t *testi
 }
 
 func TestSchedulerBulkAccountEventScopesCNRebuildToFreshPlatform(t *testing.T) {
-	for _, platform := range []string{PlatformKimi, PlatformZhipu, PlatformDeepseek, PlatformMiniMax, PlatformOpenCodeGo} {
+	for _, platform := range []string{PlatformZhipu, PlatformDeepseek} {
 		t.Run(platform, func(t *testing.T) {
 			cache := newBulkEventSnapshotCache()
 			repo := newBulkEventAccountRepo(&Account{ID: 1, Platform: platform, GroupIDs: []int64{12}})
@@ -265,7 +265,7 @@ func TestSchedulerBulkAccountEventConservativelyExpandsAntigravityPlatforms(t *t
 
 	require.NoError(t, err)
 	require.ElementsMatch(t,
-		schedulerBucketsForTest([]int64{21, 22}, PlatformAnthropic, PlatformGemini, PlatformAntigravity),
+		schedulerBucketsForTest([]int64{21, 22}, PlatformAnthropic, PlatformAntigravity),
 		cache.capturedBuckets(),
 	)
 }

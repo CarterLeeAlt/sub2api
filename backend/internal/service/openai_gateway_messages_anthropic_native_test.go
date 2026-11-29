@@ -23,8 +23,8 @@ import (
 func nativeAnthropicTestAccount() *Account {
 	return &Account{
 		ID:          702,
-		Name:        "kimi-native",
-		Platform:    PlatformKimi,
+		Name:        "zhipu-native",
+		Platform:    PlatformZhipu,
 		Type:        AccountTypeAPIKey,
 		Concurrency: 1,
 		Credentials: map[string]any{

@@ -9,7 +9,7 @@ import (
 
 func TestMergeWebSearchEmulationDimensions_MissingDimensionsInherited(t *testing.T) {
 	existing := map[string]any{
-		featureKeyWebSearchEmulation: map[string]any{"openai": true, "command_code": true},
+		featureKeyWebSearchEmulation: map[string]any{"openai": true, "grok": true},
 	}
 	incoming := map[string]any{
 		featureKeyWebSearchEmulation: map[string]any{"anthropic": false},
@@ -20,7 +20,7 @@ func TestMergeWebSearchEmulationDimensions_MissingDimensionsInherited(t *testing
 	require.True(t, ok)
 	require.Equal(t, false, dims["anthropic"])
 	require.Equal(t, true, dims["openai"])
-	require.Equal(t, true, dims["command_code"])
+	require.Equal(t, true, dims["grok"])
 }
 
 func TestMergeWebSearchEmulationDimensions_RequestValueWins(t *testing.T) {
@@ -86,7 +86,7 @@ func TestChannelService_ApplyUpdateInputMergesWebSearchEmulationDimensions(t *te
 	svc := &ChannelService{}
 	channel := &Channel{
 		FeaturesConfig: map[string]any{
-			featureKeyWebSearchEmulation: map[string]any{"anthropic": false, "openai": true, "command_code": true},
+			featureKeyWebSearchEmulation: map[string]any{"anthropic": false, "openai": true, "grok": true},
 		},
 	}
 
@@ -100,14 +100,14 @@ func TestChannelService_ApplyUpdateInputMergesWebSearchEmulationDimensions(t *te
 	require.True(t, ok)
 	require.Equal(t, false, dims["anthropic"])
 	require.Equal(t, true, dims["openai"])
-	require.Equal(t, true, dims["command_code"])
+	require.Equal(t, true, dims["grok"])
 }
 
 func TestChannelService_ApplyUpdateInputInheritsWebSearchEmulationWhenKeyAbsent(t *testing.T) {
 	svc := &ChannelService{}
 	channel := &Channel{
 		FeaturesConfig: map[string]any{
-			featureKeyWebSearchEmulation: map[string]any{"openai": true, "command_code": true},
+			featureKeyWebSearchEmulation: map[string]any{"openai": true, "grok": true},
 			"bedrock_cc_compat":          map[string]any{"anthropic": true},
 		},
 	}
@@ -121,7 +121,7 @@ func TestChannelService_ApplyUpdateInputInheritsWebSearchEmulationWhenKeyAbsent(
 	dims, ok := channel.FeaturesConfig[featureKeyWebSearchEmulation].(map[string]any)
 	require.True(t, ok)
 	require.Equal(t, true, dims["openai"])
-	require.Equal(t, true, dims["command_code"])
+	require.Equal(t, true, dims["grok"])
 
 	// Other keys keep the historical whole-block replacement semantics.
 	bedrock, ok := channel.FeaturesConfig["bedrock_cc_compat"].(map[string]any)

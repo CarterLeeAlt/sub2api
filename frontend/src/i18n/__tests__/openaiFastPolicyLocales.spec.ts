@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest'
 
-import en from '../locales/en'
 import zh from '../locales/zh'
 
 describe('OpenAI Fast/Flex policy locale keys', () => {
@@ -13,18 +12,6 @@ describe('OpenAI Fast/Flex policy locale keys', () => {
       userDeleted: '（已删除）',
       userIdFallback: '用户 #{id}',
       removeUser: '移除用户'
-    })
-  })
-
-  it('exposes user scope copy at the runtime en path', () => {
-    expect(en.admin.settings.openaiFastPolicy).toMatchObject({
-      userIds: 'Specific users',
-      userIdsHint: 'Type any part of a user email to search. Leave empty to apply to all Sub2API users. Selected users match requests from their API keys and take precedence over global rules.',
-      userSearchPlaceholder: 'Search by user email',
-      userSearchEmpty: 'No matching users found',
-      userDeleted: '(deleted)',
-      userIdFallback: 'User #{id}',
-      removeUser: 'Remove user'
     })
   })
 
@@ -43,18 +30,5 @@ describe('OpenAI Fast/Flex policy locale keys', () => {
     )
     expect(zh.admin.settings.openaiFastPolicy.modelWhitelistHint).not.toContain('白名单')
 
-    expect(en.admin.settings.openaiFastPolicy).toMatchObject({
-      tierAll: 'All tier values',
-      tierUltrafast: 'ultrafast',
-      tierMissing: 'Omitted tier',
-      modelWhitelist: 'Target models',
-      fallbackAction: 'Other models action',
-      summaryTargetModels: 'Target models',
-      summaryOtherModels: 'Other models'
-    })
-    expect(en.admin.settings.openaiFastPolicy.modelWhitelistHint).toContain(
-      'Leave empty to apply Action to all models'
-    )
-    expect(en.admin.settings.openaiFastPolicy.modelWhitelistHint).not.toContain('whitelist')
   })
 })

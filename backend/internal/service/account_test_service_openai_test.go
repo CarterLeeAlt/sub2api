@@ -62,7 +62,7 @@ func newTestContext() (*gin.Context, *httptest.ResponseRecorder) {
 }
 
 type openAIAccountTestRepo struct {
-	mockAccountRepoForGemini
+	accountRepositoryStub
 	updatedExtra       map[string]any
 	bulkUpdatedIDs     []int64
 	bulkUpdatedPayload AccountBulkUpdate
@@ -104,12 +104,12 @@ func TestAdminProbe429KeepsSparkIndependent(t *testing.T) {
 		ctx, _ := newTestContext()
 		parent := &Account{ID: 77, Platform: PlatformOpenAI, Type: AccountTypeOAuth, Credentials: map[string]any{"access_token": "token"}}
 		shadow := &Account{ID: 78, Platform: PlatformOpenAI, Type: AccountTypeOAuth, ParentAccountID: &parent.ID, QuotaDimension: QuotaDimensionSpark, Extra: map[string]any{codexWham5hUsedPercentKey: 17.0}}
-		repo := &openAIAccountTestRepo{mockAccountRepoForGemini: mockAccountRepoForGemini{accountsByID: map[int64]*Account{77: parent, 78: shadow}}}
+		repo := &openAIAccountTestRepo{accountRepositoryStub: accountRepositoryStub{accountsByID: map[int64]*Account{77: parent, 78: shadow}}}
 		resp := newJSONResponse(429, `{"error":{"type":"rate_limit_error","code":"rate_limit_exceeded"}}`)
 		resp.Header.Set("x-codex-primary-used-percent", "100")
 		resp.Header.Set("x-codex-primary-reset-after-seconds", "3600")
 		resp.Header.Set("x-codex-primary-window-minutes", "300")
-		limiter := NewRateLimitService(repo, nil, nil, nil, nil)
+		limiter := NewRateLimitService(repo, nil, nil, nil)
 		gateway := &OpenAIGatewayService{rateLimitService: limiter}
 		limiter.SetAccountRuntimeBlocker(gateway)
 		svc := &AccountTestService{accountRepo: repo, httpUpstream: &queuedHTTPUpstream{responses: []*http.Response{resp}}, openaiGatewayService: gateway}
@@ -239,7 +239,7 @@ func TestAccountTestService_OpenAIShadowUsesParentCredentialsAndShadowModel(t *t
 	}
 
 	repo := &openAIAccountTestRepo{
-		mockAccountRepoForGemini: mockAccountRepoForGemini{
+		accountRepositoryStub: accountRepositoryStub{
 			accountsByID: map[int64]*Account{
 				parentID: parent,
 				200:      shadow,
@@ -348,7 +348,7 @@ func TestAccountTestService_DeepSeekResponsesRoutesToOpenAIProbe(t *testing.T) {
 		},
 	}
 	repo := &openAIAccountTestRepo{
-		mockAccountRepoForGemini: mockAccountRepoForGemini{
+		accountRepositoryStub: accountRepositoryStub{
 			accountsByID: map[int64]*Account{93: account},
 		},
 	}

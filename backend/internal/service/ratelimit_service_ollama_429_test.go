@@ -108,7 +108,7 @@ func (b *ollama429BlockerStub) last() (ollama429BlockRec, bool) {
 // IfLater + generation-CAS contracts the production *accountRepository provides.
 // updatedAt is simulated by bumping Account.UpdatedAt forward on every write.
 type ollama429Repo struct {
-	mockAccountRepoForGemini
+	accountRepositoryStub
 	mu             sync.Mutex
 	accounts       map[int64]*Account
 	casUpdated     int
@@ -240,7 +240,7 @@ func timePtrEqual(a, b *time.Time) bool {
 // scheduler. runtime blocker is injected so scheduling notifications are visible.
 func ollama429Fixture(t *testing.T, repo *ollama429Repo, scheduler *ollama429SchedulerStub) (*RateLimitService, *ollama429BlockerStub) {
 	t.Helper()
-	svc := NewRateLimitService(repo, nil, nil, nil, nil)
+	svc := NewRateLimitService(repo, nil, nil, nil)
 	blocker := &ollama429BlockerStub{}
 	svc.SetAccountRuntimeBlocker(blocker)
 	svc.SetOllamaCloudUsageProbeScheduler(scheduler)
@@ -248,7 +248,7 @@ func ollama429Fixture(t *testing.T, repo *ollama429Repo, scheduler *ollama429Sch
 }
 
 func TestHandle429_OllamaEarlyBranchAcrossPlatforms(t *testing.T) {
-	platforms := []string{PlatformOpenAI, PlatformAnthropic, PlatformKimi, PlatformZhipu, PlatformDeepseek}
+	platforms := []string{PlatformOpenAI, PlatformAnthropic, PlatformZhipu, PlatformDeepseek}
 	for _, platform := range platforms {
 		t.Run(platform, func(t *testing.T) {
 			acct := ollama429Account(101, platform)
@@ -399,7 +399,7 @@ func TestOllamaProbeCallback_StaleLongDoesNotOverrideNewShort(t *testing.T) {
 	// re-arm 值（now+5s）可能落在同一时钟刻度而完全相等，CAS 的时间指纹将无法
 	// 区分新旧冷却。显式加 1ms 偏移保证 re-arm 严格晚于触发冷却，语义不变
 	//（同 CUSTOM-005/008/013 的 Windows 时钟假设稳定化）。
-	newShort := time.Now().Add(5*time.Second).Add(time.Millisecond)
+	newShort := time.Now().Add(5 * time.Second).Add(time.Millisecond)
 	repo.mutate(acct.ID, func(a *Account) { a.RateLimitResetAt = ollama429TimePtr(newShort) })
 
 	// The old async result reports a long 7d reset; it must not override.
@@ -544,7 +544,7 @@ func TestOllamaProbeCallback_DisabledSkips(t *testing.T) {
 func TestHandle429_OllamaSchedulerAbsentStillNotifiesRuntime(t *testing.T) {
 	acct := ollama429Account(504, PlatformOpenAI)
 	repo := newOllama429Repo(acct)
-	svc := NewRateLimitService(repo, nil, nil, nil, nil)
+	svc := NewRateLimitService(repo, nil, nil, nil)
 	blocker := &ollama429BlockerStub{}
 	svc.SetAccountRuntimeBlocker(blocker)
 	// No probe scheduler injected.
@@ -694,7 +694,7 @@ func TestOllama429RealProbeLinkage_SnapshotPersistThenWriteBack(t *testing.T) {
 	t.Cleanup(usageSvc.Stop)
 
 	blocker := &ollama429BlockerStub{}
-	rlSvc := NewRateLimitService(repo, nil, nil, nil, nil)
+	rlSvc := NewRateLimitService(repo, nil, nil, nil)
 	rlSvc.SetAccountRuntimeBlocker(blocker)
 	rlSvc.SetOllamaCloudUsageProbeScheduler(usageSvc)
 

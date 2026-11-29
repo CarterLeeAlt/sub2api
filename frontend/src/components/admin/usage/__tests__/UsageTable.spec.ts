@@ -16,16 +16,11 @@ import { describe, expect, it, vi, beforeEach } from 'vitest'
 import { mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
 
-import en from '@/i18n/locales/en/admin/resources'
 import zh from '@/i18n/locales/zh/admin/resources'
 import UsageTable from '../UsageTable.vue'
 
-let locale: 'en' | 'zh' = 'en'
-const localizedMessages: Record<'en' | 'zh', Record<string, string>> = {
-  en: {
-    'admin.usage.longContext': en.usage.longContext,
-    'admin.usage.longContextPricingTooltip': en.usage.longContextPricingTooltip,
-  },
+let locale = 'zh' as const
+const localizedMessages: Record<'zh', Record<string, string>> = {
   zh: {
     'admin.usage.longContext': zh.usage.longContext,
     'admin.usage.longContextPricingTooltip': zh.usage.longContextPricingTooltip,
@@ -180,7 +175,7 @@ describe('admin UsageTable tooltip', () => {
   })
 
   beforeEach(() => {
-    locale = 'en'
+    locale = 'zh'
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
       x: 0,
       y: 0,
@@ -195,7 +190,6 @@ describe('admin UsageTable tooltip', () => {
   })
 
   it.each([
-    ['en', 'Long context', 'Long-context pricing was applied. Input and output rates depend on the pricing tier, not a uniform multiplier.'],
     ['zh', '长上下文', '已应用长上下文计费。输入和输出费率取决于定价档位，并非统一倍率。'],
   ] as const)('marks only applied long-context billing with localized text in %s', (language, label, tooltip) => {
     locale = language

@@ -86,7 +86,6 @@ export interface User {
   wechat_bound?: boolean
   role: 'admin' | 'user' // User role for authorization
   balance: number // User balance for API usage
-  frozen_balance?: number // Balance currently held by async batch jobs
   concurrency: number // Allowed concurrent requests
   rpm_limit?: number // User-level RPM cap (0 = unlimited); effective as fallback when group has no rpm_limit
   status: 'active' | 'disabled' // Account status
@@ -595,12 +594,9 @@ export interface Group {
   long_context_pricing_enabled: boolean
   // 图片生成计费配置
   allow_image_generation: boolean
-  allow_batch_image_generation: boolean
   image_count_billing: boolean
   image_rate_independent: boolean
   image_rate_multiplier: number
-  batch_image_discount_multiplier: number
-  batch_image_hold_multiplier: number
   image_price_1k: number | null
   image_price_2k: number | null
   image_price_4k: number | null
@@ -824,12 +820,9 @@ export interface CreateGroupRequest {
   free_openai_fast?: boolean
   model_pricing?: import('@/api/admin/channels').ChannelModelPricing[]
   allow_image_generation?: boolean
-  allow_batch_image_generation?: boolean
   image_count_billing?: boolean
   image_rate_independent?: boolean
   image_rate_multiplier?: number
-  batch_image_discount_multiplier?: number
-  batch_image_hold_multiplier?: number
   image_price_1k?: number | null
   image_price_2k?: number | null
   image_price_4k?: number | null
@@ -893,12 +886,9 @@ export interface UpdateGroupRequest {
   free_openai_fast?: boolean
   model_pricing?: import('@/api/admin/channels').ChannelModelPricing[]
   allow_image_generation?: boolean
-  allow_batch_image_generation?: boolean
   image_count_billing?: boolean
   image_rate_independent?: boolean
   image_rate_multiplier?: number
-  batch_image_discount_multiplier?: number
-  batch_image_hold_multiplier?: number
   image_price_1k?: number | null
   image_price_2k?: number | null
   image_price_4k?: number | null
@@ -946,7 +936,7 @@ export interface UpdateGroupRequest {
 // ==================== Account & Proxy Types ====================
 
 /** 前端内置专属界面（图标、配色、表单等）的平台。 */
-export type KnownAccountPlatform = 'anthropic' | 'openai' | 'gemini' | 'antigravity' | 'grok' | 'kimi' | 'zhipu' | 'deepseek' | 'minimax' | 'opencode_go' | 'typesafe' | 'command_code' | 'cline'
+export type KnownAccountPlatform = 'anthropic' | 'openai' | 'antigravity' | 'grok' | 'zhipu' | 'deepseek'
 /**
  * 账号平台：内置平台，或后端平台清单中新登记的平台（任意字符串）。
  * `string & {}` 保留内置平台的字面量补全。
@@ -1027,35 +1017,6 @@ export interface ProxyQualityCheckResult {
   challenge_count: number
   checked_at: number
   items: ProxyQualityCheckItem[]
-}
-
-// Gemini credentials structure for OAuth and API Key authentication
-export interface GeminiCredentials {
-  // API Key authentication
-  api_key?: string
-  base_url?: string
-
-  // OAuth authentication
-  access_token?: string
-  refresh_token?: string
-  oauth_type?: 'code_assist' | 'google_one' | 'ai_studio' | string
-  tier_id?:
-    | 'google_one_free'
-    | 'google_ai_pro'
-    | 'google_ai_ultra'
-    | 'gcp_standard'
-    | 'gcp_enterprise'
-    | 'aistudio_free'
-    | 'aistudio_paid'
-    | 'LEGACY'
-    | 'PRO'
-    | 'ULTRA'
-    | string
-  project_id?: string
-  token_type?: string
-  scope?: string
-  expires_at?: string
-  model_mapping?: Record<string, string>
 }
 
 export type TempUnschedulableScope = 'account' | 'model'
@@ -1195,46 +1156,6 @@ export interface OllamaCloudUsageSettings {
   debounce_minutes: number
 }
 
-export type OpenCodeGoUsageStatus = 'ok' | 'unauthorized' | 'failed'
-
-export interface OpenCodeGoUsageWindow {
-  status?: string
-  percent: number
-  resets_at?: string
-}
-
-export interface OpenCodeGoUsageData {
-  rolling?: OpenCodeGoUsageWindow
-  weekly?: OpenCodeGoUsageWindow
-  monthly?: OpenCodeGoUsageWindow
-}
-
-export interface OpenCodeGoUsageSnapshot {
-  status: OpenCodeGoUsageStatus
-  data?: OpenCodeGoUsageData
-  fetched_at?: string
-  last_attempt_at?: string
-  next_refresh_at?: string
-  failure_count?: number
-  http_status?: number
-  last_error?: string
-}
-
-export interface OpenCodeGoUsageState {
-  account_id: number
-  eligible: boolean
-  auto_refresh_enabled: boolean
-  snapshot?: OpenCodeGoUsageSnapshot
-}
-
-export interface OpenCodeGoUsageSettings {
-  enabled: boolean
-  /** Max wait while model requests keep arriving (minutes). */
-  interval_minutes: number
-  /** Trailing quiet period after the latest model request (minutes). */
-  debounce_minutes: number
-}
-
 export interface GrokCatalogScope {
   account_id: number
   account_type: string
@@ -1279,7 +1200,6 @@ export interface Account {
   credentials?: Record<string, unknown>
   credentials_status?: Record<string, boolean>
   ollama_cloud_usage?: OllamaCloudUsageState
-  opencode_go_usage?: OpenCodeGoUsageState
   // Extra fields including Codex usage, OpenAI compact capability, and model-level rate limits.
   extra?: (CodexUsageSnapshot & OpenAICompactState & {
     model_rate_limits?: Record<string, { rate_limited_at: string; rate_limit_reset_at: string }>
@@ -1507,12 +1427,6 @@ export interface AccountUsageInfo {
   seven_day_sonnet: UsageProgress | null
   seven_day_fable?: UsageProgress | null
   thirty_day?: UsageProgress | null
-  gemini_shared_daily?: UsageProgress | null
-  gemini_pro_daily?: UsageProgress | null
-  gemini_flash_daily?: UsageProgress | null
-  gemini_shared_minute?: UsageProgress | null
-  gemini_pro_minute?: UsageProgress | null
-  gemini_flash_minute?: UsageProgress | null
   antigravity_quota?: Record<string, AntigravityModelQuota> | null
   // Per-group 5-hour and weekly windows (retrieveUserQuotaSummary); every model of a group shares them.
   antigravity_quota_groups?: AntigravityQuotaGroup[] | null

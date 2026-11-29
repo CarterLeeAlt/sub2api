@@ -49,11 +49,10 @@ func gatewayProfitTestAccount(id int64, platform string, rate float64, groupID i
 	}
 }
 
-func TestGatewayProfitControlInstallsForFivePlatformsOnlyOnTokenRequests(t *testing.T) {
+func TestGatewayProfitControlInstallsForSupportedPlatformsOnlyOnTokenRequests(t *testing.T) {
 	for _, platform := range []string{
 		PlatformOpenAI,
 		PlatformAnthropic,
-		PlatformGemini,
 		PlatformGrok,
 		PlatformAntigravity,
 	} {
@@ -317,7 +316,7 @@ func (r gatewayProfitAccountRepo) GetByID(context.Context, int64) (*Account, err
 }
 
 func TestGatewayProfitControlTerminalRefreshUsesReplacementObject(t *testing.T) {
-	selected := gatewayProfitTestAccount(141, PlatformGemini, 0.2, 1)
+	selected := gatewayProfitTestAccount(141, PlatformZhipu, 0.2, 1)
 	replacement := selected
 	expensiveRate := 0.8
 	replacement.RateMultiplier = &expensiveRate
@@ -331,7 +330,7 @@ func TestGatewayProfitControlTerminalRefreshUsesReplacementObject(t *testing.T) 
 	)
 	ctx := context.WithValue(context.Background(), openAIProfitControlGateCtxKey{}, &openAIProfitControlGate{
 		groupID:   1,
-		platform:  PlatformGemini,
+		platform:  PlatformZhipu,
 		threshold: 0.5,
 	})
 

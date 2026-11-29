@@ -25,14 +25,12 @@ func TestProvideCleanup_WithMinimalDependencies_NoPanic(t *testing.T) {
 
 	oauthSvc := service.NewOAuthService(nil, nil)
 	openAIOAuthSvc := service.NewOpenAIOAuthService(nil, nil)
-	geminiOAuthSvc := service.NewGeminiOAuthService(nil, nil, nil, nil, cfg)
 	antigravityOAuthSvc := service.NewAntigravityOAuthService(nil)
 
 	tokenRefreshSvc := service.NewTokenRefreshService(
 		nil,
 		oauthSvc,
 		openAIOAuthSvc,
-		geminiOAuthSvc,
 		antigravityOAuthSvc,
 		nil,
 		nil,
@@ -74,9 +72,6 @@ func TestProvideCleanup_WithMinimalDependencies_NoPanic(t *testing.T) {
 		subscriptionExpirySvc,
 		&service.UsageCleanupService{},
 		idempotencyCleanupSvc,
-		service.NewGeminiCachedContentService(nil, nil, cfg),
-		&service.BatchImageCleanupService{},
-		nil, // batchImageWorker
 		pricingSvc,
 		emailQueueSvc,
 		billingCacheSvc,
@@ -87,7 +82,6 @@ func TestProvideCleanup_WithMinimalDependencies_NoPanic(t *testing.T) {
 		&service.SubscriptionService{},
 		oauthSvc,
 		openAIOAuthSvc,
-		geminiOAuthSvc,
 		antigravityOAuthSvc,
 		nil, // grokOAuth
 		nil, // openAIGateway
@@ -101,7 +95,6 @@ func TestProvideCleanup_WithMinimalDependencies_NoPanic(t *testing.T) {
 		nil, // ollamaCloudUsage
 		nil, // openAIQuotaSnapshotRefresh
 		nil, // openAIModelCatalogRefresh
-		nil, // opencodeGoUsage
 		nil, // auditLog
 		nil, // promptAudit
 		nil, // pluginManager

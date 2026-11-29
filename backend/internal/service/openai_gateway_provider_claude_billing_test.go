@@ -10,8 +10,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestOpenAIGatewayServiceRecordUsage_AggregatorClaudeUsesDefaultPricing(t *testing.T) {
-	for _, platform := range []string{PlatformCommandCode, PlatformCline} {
+func TestOpenAIGatewayServiceRecordUsage_OpenAICompatibleClaudeUsesDefaultPricing(t *testing.T) {
+	for _, platform := range []string{PlatformOpenAI} {
 		for _, model := range []string{"claude-sonnet-4-6", "anthropic/claude-sonnet-4-6"} {
 			t.Run(platform+"/"+model, func(t *testing.T) {
 				usageRepo := &openAIRecordUsageLogRepoStub{inserted: true}
@@ -39,8 +39,8 @@ func TestOpenAIGatewayServiceRecordUsage_AggregatorClaudeUsesDefaultPricing(t *t
 	}
 }
 
-func TestOpenAIGatewayServiceRecordUsage_CNAndOpenCodeClaudeRequireExplicitPricing(t *testing.T) {
-	for _, platform := range []string{PlatformKimi, PlatformZhipu, PlatformDeepseek, PlatformMiniMax, PlatformOpenCodeGo} {
+func TestOpenAIGatewayServiceRecordUsage_CNClaudeRequireExplicitPricing(t *testing.T) {
+	for _, platform := range []string{PlatformZhipu, PlatformDeepseek} {
 		t.Run(platform, func(t *testing.T) {
 			usageRepo := &openAIRecordUsageLogRepoStub{inserted: true}
 			userRepo := &openAIRecordUsageUserRepoStub{}
@@ -63,9 +63,9 @@ func TestOpenAIGatewayServiceRecordUsage_CNAndOpenCodeClaudeRequireExplicitPrici
 	}
 }
 
-func TestOpenAIGatewayServiceRecordUsage_CNAndOpenCodeClaudeHonorExplicitPricing(t *testing.T) {
+func TestOpenAIGatewayServiceRecordUsage_CNClaudeHonorExplicitPricing(t *testing.T) {
 	const model = "claude-sonnet-4-6"
-	for _, platform := range []string{PlatformKimi, PlatformOpenCodeGo} {
+	for _, platform := range []string{PlatformZhipu, PlatformDeepseek} {
 		for _, source := range []string{PricingSourceGroup, PricingSourceChannel} {
 			t.Run(platform+"/"+source, func(t *testing.T) {
 				usageRepo := &openAIRecordUsageLogRepoStub{inserted: true}

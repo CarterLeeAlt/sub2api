@@ -1127,8 +1127,7 @@ func TestBuildCodexModelsManifestForGroupLoadsAccountsOnce(t *testing.T) {
 	require.Contains(t, repo.platforms, PlatformOpenAI)
 	require.Contains(t, repo.platforms, PlatformGrok)
 	require.Contains(t, repo.platforms, PlatformDeepseek)
-	require.Contains(t, repo.platforms, PlatformMiniMax)
-	require.Contains(t, repo.platforms, PlatformOpenCodeGo)
+	require.Contains(t, repo.platforms, PlatformZhipu)
 	require.NotContains(t, repo.platforms, PlatformComposite)
 }
 
@@ -3279,7 +3278,7 @@ func (r *codexModelsAccountStateRepo) SetTempUnschedulable(_ context.Context, _ 
 }
 
 func newCodexModels401TestService(repo AccountRepository) *OpenAIGatewayService {
-	rateLimitService := NewRateLimitService(repo, nil, &config.Config{}, nil, nil)
+	rateLimitService := NewRateLimitService(repo, nil, &config.Config{}, nil)
 	s := &OpenAIGatewayService{rateLimitService: rateLimitService}
 	rateLimitService.SetAccountRuntimeBlocker(s)
 	return s
@@ -3391,7 +3390,7 @@ func TestFetchCodexModelsManifestAPIKey401KeepsNoFailoverAndNoDisable(t *testing
 
 	repo := &codexModelsAccountStateRepo{}
 	s := newCodexModelsAPIKeyTestService(upstream)
-	s.rateLimitService = NewRateLimitService(repo, nil, &config.Config{}, nil, nil)
+	s.rateLimitService = NewRateLimitService(repo, nil, &config.Config{}, nil)
 
 	_, err := s.FetchCodexModelsManifest(
 		context.Background(),

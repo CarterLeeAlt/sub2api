@@ -204,7 +204,7 @@ func TestGatewayServiceRecordUsage_GeminiFlashThinkingTierUsesCatalogPrice(t *te
 				baseModel: {InputCostPerToken: 0.75e-6, OutputCostPerToken: 3.75e-6, CacheReadInputTokenCost: 0.075e-6},
 			}})
 			svc.resolver = NewModelPricingResolver(nil, svc.billingService)
-			group := &Group{ID: 27, Platform: PlatformGemini, RateMultiplier: 0.15}
+			group := &Group{ID: 27, Platform: PlatformAntigravity, RateMultiplier: 0.15}
 			model := baseModel + "-medium"
 
 			err := svc.RecordUsage(context.Background(), &RecordUsageInput{
@@ -217,7 +217,7 @@ func TestGatewayServiceRecordUsage_GeminiFlashThinkingTierUsesCatalogPrice(t *te
 				},
 				APIKey:  &APIKey{ID: 501, GroupID: &group.ID, Group: group},
 				User:    &User{ID: 601},
-				Account: &Account{ID: 701, Platform: PlatformGemini, Type: AccountTypeAPIKey},
+				Account: &Account{ID: 701, Platform: PlatformAntigravity, Type: AccountTypeAPIKey},
 			})
 
 			require.NoError(t, err)
@@ -416,7 +416,7 @@ func TestGatewayServiceRecordUsage_TimePricingUsesPricingAt(t *testing.T) {
 	require.InDelta(t, 0.8, usageRepo.lastLog.RateMultiplier, 1e-12)
 }
 func TestGatewayServiceRecordUsage_UsesExplicitPricingAtForPeakRate(t *testing.T) {
-	for _, platform := range []string{PlatformAnthropic, PlatformGemini, PlatformGrok, PlatformAntigravity} {
+	for _, platform := range []string{PlatformAnthropic, PlatformGrok, PlatformAntigravity} {
 		t.Run(platform, func(t *testing.T) {
 			groupID := int64(903)
 			usageRepo := &openAIRecordUsageLogRepoStub{inserted: true}

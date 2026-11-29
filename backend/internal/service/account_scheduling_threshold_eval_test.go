@@ -660,22 +660,6 @@ func TestEvaluateAccountSchedulingThreshold_UnsupportedPlatformsDoNotPause(t *te
 		extra     map[string]any
 	}{
 		{
-			name:      "gemini",
-			platform:  PlatformGemini,
-			threshold: 80,
-			extra: map[string]any{
-				"gemini_usage_raw": map[string]any{
-					"buckets": []any{
-						map[string]any{
-							"modelId":           "gemini-2.5-pro",
-							"remainingFraction": 0.05,
-							"resetTime":         now.Add(2 * time.Hour).Format(time.RFC3339),
-						},
-					},
-				},
-			},
-		},
-		{
 			name:      "kiro",
 			platform:  PlatformKiro,
 			threshold: 90,

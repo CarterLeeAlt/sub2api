@@ -87,7 +87,7 @@ const emit = defineEmits<{
   (e: 'error'): void
 }>()
 
-const { t, locale } = useI18n()
+const { t } = useI18n()
 
 const uid = Math.random().toString(36).slice(2, 10)
 const buttonId = `aliyun-captcha-button-${uid}`
@@ -168,7 +168,7 @@ function initCaptcha(): void {
     onBizResultCallback: () => {},
     getInstance: () => {},
     slideStyle: { width: 360, height: 40 },
-    language: locale.value.toLowerCase().startsWith('zh') ? 'cn' : 'en'
+    language: 'cn'
   })
 }
 

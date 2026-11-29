@@ -350,7 +350,7 @@ func TestUpstreamBillingProbeSuccessPersistsSanitizedSnapshot(t *testing.T) {
 func TestUpstreamBillingProbeAdaptiveCNUsesChatProtocolBaseURL(t *testing.T) {
 	account := &Account{
 		ID:          18,
-		Platform:    PlatformKimi,
+		Platform:    PlatformZhipu,
 		Type:        AccountTypeAPIKey,
 		Status:      StatusActive,
 		Concurrency: 1,
@@ -383,7 +383,8 @@ func TestUpstreamBillingProbeSyncsResolvedRateForAllAPIKeyPlatforms(t *testing.T
 	for _, platform := range []string{
 		PlatformOpenAI,
 		PlatformAnthropic,
-		PlatformGemini,
+		PlatformZhipu,
+		PlatformDeepseek,
 		PlatformAntigravity,
 		PlatformGrok,
 	} {

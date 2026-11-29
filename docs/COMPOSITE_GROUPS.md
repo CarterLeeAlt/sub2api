@@ -10,15 +10,11 @@ admin-configured model route registry for public model aliases.
 Composite groups can route to these concrete account platforms:
 
 - Anthropic
-- Gemini
 - OpenAI
 - Antigravity
 - Grok
-- Kimi
 - Zhipu GLM
 - DeepSeek
-- MiniMax
-- OpenCode GO
 
 The selected concrete platform is used for account selection, user platform
 quota checks, post-usage billing, ops error platform attribution, channel
@@ -76,17 +72,19 @@ the gateway can resolve the route and select an account again.
 Composite routing detects common public model IDs and provider-prefixed IDs:
 
 - `claude-*` and `anthropic/claude-*` route to Anthropic.
-- `gemini-*` and `google/gemini-*` route to Gemini.
+- `gemini-*` routes to Antigravity.
 - `gpt-*`, `o*`, `codex-*`, `text-embedding-*`, `dall-e-*`, and
   `openai/*` route to OpenAI.
 - `grok-*` and `xai/grok-*` route to Grok.
-- `kimi-*`, `moonshot-*`, and `k3` route to Kimi.
 - `glm-*` routes to Zhipu GLM.
 - `deepseek-*` routes to DeepSeek.
-- `minimax-*`, `abab*`, and `minimax/*` route to MiniMax.
 
 Unknown or ambiguous model names fail closed with a client error instead of
 guessing a provider.
+
+Configure explicit routes for public aliases and for Kimi or MiniMax models
+supplied through a retained platform's API-key account. The target platform
+identifies the account pool that serves the model.
 
 ## Admin Workflows
 
@@ -110,7 +108,7 @@ model aliases across OpenAI, Claude, Gemini, and Grok without issuing separate
 keys per provider.
 
 1. Create concrete provider groups for the upstream account pools, for example
-   `OpenAI Paid`, `Claude Paid`, `Gemini Paid`, and `Grok Paid`.
+   `OpenAI Paid`, `Claude Paid`, `Antigravity Paid`, and `Grok Paid`.
 2. Create a `composite` group with `subscription_type` set to `subscription`.
 3. Assign provider accounts directly to the composite group, or copy accounts
    from the concrete provider groups during group creation.
@@ -121,7 +119,7 @@ keys per provider.
    | --- | --- | --- | --- |
    | `all/gpt-5` | `responses` | `openai` | `gpt-5` |
    | `all/claude-sonnet` | `messages` | `anthropic` | `claude-sonnet-4-6` |
-   | `all/gemini-pro` | `gemini` | `gemini` | `gemini-2.5-pro` |
+   | `all/gemini-pro` | `gemini` | `antigravity` | `gemini-2.5-pro` |
    | `all/grok` | `responses` | `grok` | `grok-4.3` |
 
 5. Configure channel pricing and model mapping under the concrete platforms
@@ -129,7 +127,7 @@ keys per provider.
 6. Create a subscription payment plan for the composite group.
 
 The same composite group can also rely on built-in detection for standard model
-names such as `gpt-*`, `claude-*`, `gemini-*`, and `grok-*`. Explicit routes are
+names such as `gpt-*`, `claude-*`, and `grok-*`. Explicit routes are
 recommended for bundled plan aliases because they make endpoint, provider, and
 upstream model attribution reviewable in the admin UI.
 

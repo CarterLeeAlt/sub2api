@@ -49,7 +49,7 @@ func (r *CompositeRouteResolver) SetModelOwnershipResolver(resolver CompositeMod
 }
 
 // ListExactPublicModels returns enabled, concrete route IDs suitable for a model catalog.
-func (r *CompositeRouteResolver) ListExactPublicModels(ctx context.Context, groupID int64, endpoint string, includeSystemOne bool) ([]string, error) {
+func (r *CompositeRouteResolver) ListExactPublicModels(ctx context.Context, groupID int64, endpoint string) ([]string, error) {
 	if r == nil || r.repo == nil || groupID <= 0 {
 		return nil, nil
 	}
@@ -59,15 +59,12 @@ func (r *CompositeRouteResolver) ListExactPublicModels(ctx context.Context, grou
 	}
 	models := make([]string, 0, len(routes))
 	for _, route := range routes {
-		if route.Enabled && route.MatchType == CompositeRouteMatchExact &&
+		if route.Enabled && isConcreteRequestPlatform(route.TargetPlatform) && route.MatchType == CompositeRouteMatchExact &&
 			(endpoint == "" || normalizeCompositeRouteEndpoint(route.Endpoint) == CompositeRouteEndpointAny || normalizeCompositeRouteEndpoint(route.Endpoint) == endpoint) {
 			if model := strings.TrimSpace(route.PublicModel); model != "" {
 				models = append(models, model)
 			}
 		}
-	}
-	if !includeSystemOne {
-		models = filterSystemOneRouteModels(routes, models, endpoint)
 	}
 	return models, nil
 }
@@ -80,14 +77,14 @@ func (r *CompositeRouteResolver) FilterCodexModels(ctx context.Context, groupID 
 	if err != nil {
 		return nil, err
 	}
-	return filterSystemOneRouteModels(routes, models, CompositeRouteEndpointResponses), nil
+	return filterSupportedRouteModels(routes, models, CompositeRouteEndpointResponses), nil
 }
 
-func filterSystemOneRouteModels(routes []CompositeModelRoute, models []string, endpoint string) []string {
+func filterSupportedRouteModels(routes []CompositeModelRoute, models []string, endpoint string) []string {
 	filtered := make([]string, 0, len(models))
 	for _, model := range models {
 		route, matched := matchCompositeRoute(routes, model, normalizeCompositeRouteEndpoint(endpoint))
-		if !matched || route.TargetPlatform != PlatformTypeSafe {
+		if !matched || isConcreteRequestPlatform(route.TargetPlatform) {
 			filtered = append(filtered, model)
 		}
 	}
@@ -113,6 +110,9 @@ func (r *CompositeRouteResolver) Resolve(ctx context.Context, groupID int64, mod
 			return decision, fmt.Errorf("list composite routes: %w", err)
 		}
 		if route, ok := matchCompositeRoute(routes, model, endpoint); ok {
+			if !isConcreteRequestPlatform(route.TargetPlatform) {
+				return decision, fmt.Errorf("composite route targets unsupported platform %q", route.TargetPlatform)
+			}
 			upstreamModel := strings.TrimSpace(route.UpstreamModel)
 			if upstreamModel == "" {
 				upstreamModel = model

@@ -113,7 +113,7 @@
                   : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/30 dark:text-emerald-300'
               "
             >
-              {{ selectedEventMeta.optional ? localText("可退订通知", "Optional") : localText("事务邮件", "Transactional") }}
+              {{ selectedEventMeta.optional ? "可退订通知" : "事务邮件" }}
             </span>
           </div>
           <p class="mt-2 text-sm leading-6 text-gray-600 dark:text-gray-300">
@@ -240,7 +240,7 @@ import type {
 import { useAppStore } from "@/stores";
 import { extractApiErrorMessage } from "@/utils/apiError";
 
-const { t, locale } = useI18n();
+const { t } = useI18n();
 const appStore = useAppStore();
 
 const fallbackPlaceholders = [
@@ -335,10 +335,6 @@ interface EventDisplayMeta {
   categoryLabel: string;
 }
 
-function localText(zh: string, en: string): string {
-  return locale.value.toLowerCase().startsWith("zh") ? zh : en;
-}
-
 const eventDisplayMeta: Record<string, EventDisplayMeta> = {
   "auth.verify_code": {
     label: "邮箱验证码",
@@ -402,69 +398,6 @@ const eventDisplayMeta: Record<string, EventDisplayMeta> = {
   },
 };
 
-const eventDisplayMetaEn: Record<string, EventDisplayMeta> = {
-  "auth.verify_code": {
-    label: "Email Verification Code",
-    timing: "Sent for registration, email binding, OAuth pending email completion, or TOTP email verification.",
-    categoryLabel: "Auth",
-  },
-  "auth.password_reset": {
-    label: "Password Reset",
-    timing: "Sent when a user requests a password reset link.",
-    categoryLabel: "Auth",
-  },
-  "notification_email.verify_code": {
-    label: "Notification Email Verification",
-    timing: "Sent when a user adds and verifies an extra notification email address.",
-    categoryLabel: "Auth",
-  },
-  "subscription.purchase_success": {
-    label: "Subscription Activated",
-    timing: "Sent after a subscription order is paid and the subscription is activated or extended.",
-    categoryLabel: "Subscription",
-  },
-  "subscription.expiry_reminder": {
-    label: "Subscription Expiry Reminder",
-    timing: "Sent by the background job when an active subscription has 7, 3, or 1 day remaining. It can be disabled in Email settings.",
-    categoryLabel: "Subscription",
-  },
-  "balance.low": {
-    label: "Low Balance Alert",
-    timing: "Sent when a user's balance drops below the global or personal reminder threshold.",
-    categoryLabel: "Billing",
-  },
-  "balance.recharge_success": {
-    label: "Balance Recharge Success",
-    timing: "Sent after a balance recharge order is paid and credited.",
-    categoryLabel: "Billing",
-  },
-  "account.quota_alert": {
-    label: "Account Quota Alert",
-    timing: "Sent to admin notification emails when an upstream account reaches the configured quota alert threshold.",
-    categoryLabel: "Admin",
-  },
-  "content_moderation.violation_notice": {
-    label: "Risk Control Violation Notice",
-    timing: "Sent when a user request triggers content moderation or risk-control rules but the account is not disabled yet.",
-    categoryLabel: "Risk Control",
-  },
-  "content_moderation.account_disabled": {
-    label: "Risk Control Account Disabled",
-    timing: "Sent when content moderation reaches the ban threshold and automatically disables the user account.",
-    categoryLabel: "Risk Control",
-  },
-  "ops.alert": {
-    label: "Ops Alert",
-    timing: "Sent to ops recipients when an ops monitoring rule fires and email notification settings allow it.",
-    categoryLabel: "Ops",
-  },
-  "ops.scheduled_report": {
-    label: "Ops Scheduled Report",
-    timing: "Sent when a configured daily, weekly, error digest, or account health report reaches its scheduled send time. Every daily and weekly summary metric is editable in this template.",
-    categoryLabel: "Ops",
-  },
-};
-
 function normalizeEventOption(option: EmailTemplateEventOption): EmailTemplateOption {
   if (typeof option === "string") {
     return { value: option };
@@ -474,11 +407,7 @@ function normalizeEventOption(option: EmailTemplateEventOption): EmailTemplateOp
 
 function eventMetaFor(option?: EmailTemplateOption | null) {
   if (!option) return null;
-  const displayMeta = (
-    locale.value.toLowerCase().startsWith("zh")
-      ? eventDisplayMeta
-      : eventDisplayMetaEn
-  )[option.value];
+  const displayMeta = eventDisplayMeta[option.value];
   const label = displayMeta?.label || option.label || option.value;
   const timing = displayMeta?.timing || option.description || "";
   const categoryLabel =
@@ -499,17 +428,17 @@ function formatEventOptionLabel(option: EmailTemplateOption): string {
 
 function formatCategory(category: string): string {
   const normalized = category.trim().toLowerCase();
-  if (!normalized) return localText("通知", "Notification");
-  const labels: Record<string, { zh: string; en: string }> = {
-    auth: { zh: "认证安全", en: "Auth" },
-    subscription: { zh: "订阅", en: "Subscription" },
-    billing: { zh: "计费", en: "Billing" },
-    admin: { zh: "管理告警", en: "Admin" },
-    risk_control: { zh: "风控", en: "Risk Control" },
-    ops: { zh: "运维", en: "Ops" },
+  if (!normalized) return "通知";
+  const labels: Record<string, string> = {
+    auth: "认证安全",
+    subscription: "订阅",
+    billing: "计费",
+    admin: "管理告警",
+    risk_control: "风控",
+    ops: "运维",
   };
   const item = labels[normalized];
-  return item ? localText(item.zh, item.en) : category;
+  return item || category;
 }
 
 const selectedEventOption = computed(() => {
@@ -570,7 +499,7 @@ function formatLocale(locale: string): string {
 }
 
 function selectInitialLocale(locales: string[]): string {
-  const currentLocale = locale.value.toLowerCase();
+  const currentLocale = "zh";
   const exactMatch = locales.find(
     (availableLocale) => availableLocale.toLowerCase() === currentLocale,
   );

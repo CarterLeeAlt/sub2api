@@ -74,11 +74,6 @@ export function resolveCcSwitchImportConfig(
         endpoint: withoutTrailingSlashes(baseUrl),
         model: OPENAI_CC_SWITCH_CODEX_MODEL
       }
-    case 'gemini':
-      return {
-        app: 'gemini',
-        endpoint: baseUrl
-      }
     case 'grok':
       return {
         app: 'grokbuild',

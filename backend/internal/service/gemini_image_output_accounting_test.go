@@ -4,7 +4,6 @@ package service
 
 import (
 	"context"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -232,16 +231,11 @@ func TestHandleNativeNonStreamingResponse_FeedsImageCounter(t *testing.T) {
 	beginGeminiImageOutputObservation(c)
 
 	body := geminiImageResponse(`{"inlineData":{"mimeType":"image/png","data":"` + geminiTestPNG + `"}}`)
-	resp := &http.Response{
-		StatusCode: http.StatusOK,
-		Header:     http.Header{"Content-Type": []string{"application/json"}},
-		Body:       io.NopCloser(strings.NewReader(body)),
-	}
-
-	svc := &GeminiMessagesCompatService{}
-	usage, err := svc.handleNativeNonStreamingResponse(c, resp, false, nil, "")
+	svc := newGeminiSignalService("application/json", body)
+	result, err := svc.forwardGeminiProxy(context.Background(), c, geminiSignalTestAccount(), "nana-banana-2", "generateContent", false, geminiSignalTestRequest())
 	require.NoError(t, err)
-	require.NotNil(t, usage)
+	require.NotNil(t, result)
+	require.Equal(t, 1, result.ImageCount)
 
 	require.Equal(t, 1, observedGeminiImageOutputs(c))
 	require.Equal(t, 1, resolveGeminiImageCount(c, "nana-banana-2", "nana-banana-2"))
@@ -253,13 +247,10 @@ func TestHandleNativeNonStreamingResponse_FileDataImageBilling(t *testing.T) {
 	c := newGeminiImageTestContext(t)
 	beginGeminiImageOutputObservation(c)
 	body := geminiImageResponse(`{"file_data":{"mime_type":"image/jpeg","file_uri":"https://example.test/one.jpg"}},{"fileData":{"mimeType":"image/png","fileUri":"https://example.test/two.png"}}`)
-	resp := &http.Response{
-		StatusCode: http.StatusOK,
-		Header:     http.Header{"Content-Type": []string{"application/json"}},
-		Body:       io.NopCloser(strings.NewReader(body)),
-	}
-	_, err := (&GeminiMessagesCompatService{}).handleNativeNonStreamingResponse(c, resp, false, nil, "")
+	proxy := newGeminiSignalService("application/json", body)
+	result, err := proxy.forwardGeminiProxy(context.Background(), c, geminiSignalTestAccount(), "gemini-nano-banana-2.1", "generateContent", false, geminiSignalTestRequest())
 	require.NoError(t, err)
+	require.Equal(t, 2, result.ImageCount)
 	const model = "gemini-nano-banana-2.1"
 	require.False(t, isImageGenerationModel(model))
 	count := resolveGeminiImageCount(c, model, model)

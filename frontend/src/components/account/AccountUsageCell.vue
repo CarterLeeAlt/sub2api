@@ -509,7 +509,7 @@
       </div>
     </template>
 
-    <!-- Multi-protocol API-key providers (CN vendors, OpenCode, Command Code):
+    <!-- Multi-protocol API-key providers:
          coding-plan / subscription quota windows or balance -->
     <template v-else-if="isMultiProtocolApiKeyPlatform(account.platform)">
       <!-- 挂在 CN 平台下的 Ollama Cloud 账号（资格由后端下发 eligible）：用量由
@@ -520,20 +520,6 @@
         v-if="account.ollama_cloud_usage?.eligible"
         :account="account"
         @updated="handleOllamaCloudUsageUpdated"
-      />
-      <!-- 挂在 CN 平台下的 OpenCode Go 账号（资格由后端下发 eligible）：用量展示与
-           刷新由本分支的 OpenCode 用量窗口独占。对 platform=opencode_go：上游 CN
-           配额链路原生支持该平台（cnQuotaCellVisible 对它返回 true），但其探测
-           端点（base_url + "/usage"，默认 base 即官方 Go 基址）与本 cell 刷新的
-           是同一端点、同一份数据，抑制 CN 子单元格是为了避免同源双份探测与重复
-           展示。对挂载在 kimi/zhipu/deepseek/minimax 下的账号：CN 的额度/余额
-           探测端点由 base_url 衍生，对 opencode.ai 会被后端出站 URL 白名单拒绝，
-           渲染出来只会给用户一行探测报错。两种情况都不再渲染 CN 子单元格与
-           占位符（调度停调仍由上游 CN 触发各自驱动）。 -->
-      <OpenCodeGoUsageCell
-        v-else-if="account.opencode_go_usage?.eligible"
-        :account="account"
-        @updated="handleOpenCodeGoUsageUpdated"
       />
       <div v-else class="space-y-1">
         <!-- 子单元格各自按 模式×平台 判定可见；两者都不可见时（智谱 payg 无公开
@@ -548,140 +534,6 @@
       </div>
     </template>
 
-    <!-- Gemini platform: show quota + local usage window -->
-    <template v-else-if="account.platform === 'gemini'">
-      <!-- Auth Type + Tier Badge (first line) -->
-      <div v-if="geminiAuthTypeLabel" class="mb-1 flex items-center gap-1">
-        <span
-          :class="[
-            'inline-block rounded px-1.5 py-0.5 text-[10px] font-medium',
-            geminiTierClass
-          ]"
-        >
-          {{ geminiAuthTypeLabel }}
-        </span>
-        <!-- Help icon -->
-        <span
-          v-if="showGeminiQuotaPolicy"
-          class="group relative cursor-help"
-        >
-          <svg
-            class="h-3.5 w-3.5 text-gray-400 hover:text-gray-600 dark:text-gray-500 dark:hover:text-gray-300"
-            fill="currentColor"
-            viewBox="0 0 20 20"
-          >
-            <path
-              fill-rule="evenodd"
-              d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-8-3a1 1 0 00-.867.5 1 1 0 11-1.731-1A3 3 0 0113 8a3.001 3.001 0 01-2 2.83V11a1 1 0 11-2 0v-1a1 1 0 011-1 1 1 0 100-2zm0 8a1 1 0 100-2 1 1 0 000 2z"
-              clip-rule="evenodd"
-            />
-          </svg>
-          <span
-            class="pointer-events-none absolute left-0 top-full z-50 mt-1 w-80 whitespace-normal break-words rounded bg-gray-900 px-3 py-2 text-xs leading-relaxed text-white opacity-0 shadow-lg transition-opacity group-hover:opacity-100 dark:bg-gray-700"
-          >
-            <div class="font-semibold mb-1">{{ t('admin.accounts.gemini.quotaPolicy.title') }}</div>
-            <div class="mb-2 text-gray-300">{{ t('admin.accounts.gemini.quotaPolicy.note') }}</div>
-            <div class="space-y-1">
-              <div><strong>{{ geminiQuotaPolicyChannel }}:</strong></div>
-              <div class="pl-2">• {{ geminiQuotaPolicyLimits }}</div>
-              <div class="mt-2">
-                <a :href="geminiQuotaPolicyDocsUrl" target="_blank" rel="noopener noreferrer" class="text-blue-400 hover:text-blue-300 underline">
-                  {{ t('admin.accounts.gemini.quotaPolicy.columns.docs') }} →
-                </a>
-              </div>
-            </div>
-          </span>
-        </span>
-      </div>
-
-      <!-- Usage data or unlimited flow -->
-      <div class="space-y-1">
-        <div
-          v-if="showGeminiTodayStats && todayStats"
-          class="mb-0.5 flex items-center"
-        >
-          <div class="flex items-center gap-1.5 text-[9px] text-gray-500 dark:text-gray-400">
-            <span class="rounded bg-gray-100 px-1.5 py-0.5 dark:bg-gray-800">
-              {{ formatKeyRequests }} req
-            </span>
-            <span class="rounded bg-gray-100 px-1.5 py-0.5 dark:bg-gray-800">
-              {{ formatKeyTokens }}
-            </span>
-            <span class="rounded bg-gray-100 px-1.5 py-0.5 dark:bg-gray-800" :title="t('usage.accountBilled')">
-              A ${{ formatKeyCost }}
-            </span>
-            <span
-              v-if="todayStats.user_cost != null"
-              class="rounded bg-gray-100 px-1.5 py-0.5 dark:bg-gray-800"
-              :title="t('usage.userBilled')"
-            >
-              U ${{ formatKeyUserCost }}
-            </span>
-          </div>
-        </div>
-        <div
-          v-else-if="showGeminiTodayStats && todayStatsLoading"
-          class="mb-0.5 flex items-center gap-1"
-        >
-          <div class="h-3 w-10 animate-pulse rounded bg-gray-200 dark:bg-gray-700"></div>
-          <div class="h-3 w-8 animate-pulse rounded bg-gray-200 dark:bg-gray-700"></div>
-          <div class="h-3 w-12 animate-pulse rounded bg-gray-200 dark:bg-gray-700"></div>
-        </div>
-        <!-- Vertex 设置了配额上限：显示配额进度条 -->
-        <template v-if="isGeminiVertex">
-          <UsageProgressBar
-            v-if="quotaDailyBar"
-            label="1d"
-            :utilization="quotaDailyBar.utilization"
-            :resets-at="quotaDailyBar.resetsAt"
-            color="indigo"
-          />
-          <UsageProgressBar
-            v-if="quotaWeeklyBar"
-            label="7d"
-            :utilization="quotaWeeklyBar.utilization"
-            :resets-at="quotaWeeklyBar.resetsAt"
-            color="emerald"
-          />
-          <UsageProgressBar
-            v-if="quotaTotalBar"
-            label="total"
-            :utilization="quotaTotalBar.utilization"
-            color="purple"
-          />
-        </template>
-        <div v-if="loading && !usageInfo" class="space-y-1">
-          <div class="flex items-center gap-1">
-            <div class="h-3 w-[32px] animate-pulse rounded bg-gray-200 dark:bg-gray-700"></div>
-            <div class="h-1.5 w-8 animate-pulse rounded-full bg-gray-200 dark:bg-gray-700"></div>
-            <div class="h-3 w-[32px] animate-pulse rounded bg-gray-200 dark:bg-gray-700"></div>
-          </div>
-        </div>
-        <div v-else-if="error" class="text-xs text-red-500">
-          {{ error }}
-        </div>
-        <!-- Gemini: show daily usage bars when available -->
-        <div v-else-if="geminiUsageAvailable" class="space-y-1">
-          <UsageProgressBar
-            v-for="bar in geminiUsageBars"
-            :key="bar.key"
-            :label="bar.label"
-            :utilization="bar.utilization"
-            :resets-at="bar.resetsAt"
-            :window-stats="bar.windowStats"
-            :color="bar.color"
-          />
-          <p class="mt-1 text-[9px] leading-tight text-gray-400 dark:text-gray-500 italic">
-            * {{ t('admin.accounts.gemini.quotaPolicy.simulatedNote') || 'Simulated quota' }}
-          </p>
-        </div>
-        <!-- AI Studio Client OAuth: show unlimited flow (no usage tracking) -->
-        <div v-else-if="!showGeminiTodayStats" class="text-xs text-gray-400">
-          {{ t('admin.accounts.gemini.rateLimit.unlimited') }}
-        </div>
-      </div>
-    </template>
-
     <!-- Other accounts: no usage window -->
     <template v-else>
       <div class="text-xs text-gray-400">-</div>
@@ -690,21 +542,12 @@
 
   <!-- Non-OAuth/Setup-Token accounts -->
   <div ref="rootRef" v-else>
-    <!-- Gemini API Key accounts: show quota info -->
-    <AccountQuotaInfo v-if="account.platform === 'gemini' && !isGeminiThirdPartyApiKey" :account="account" />
     <!-- Key/Bedrock accounts: show today stats + optional quota bars -->
-    <div v-else class="space-y-1">
+    <div class="space-y-1">
       <OllamaCloudUsageCell
         v-if="account.ollama_cloud_usage?.eligible"
         :account="account"
         @updated="handleOllamaCloudUsageUpdated"
-      />
-      <!-- 与上方 CN 分支结构对齐：Ollama 与 OpenCode 用量身份互斥（基址 host 不同），
-           v-else-if 提供结构性互斥保证，不改变实际渲染结果。 -->
-      <OpenCodeGoUsageCell
-        v-else-if="account.opencode_go_usage?.eligible"
-        :account="account"
-        @updated="handleOpenCodeGoUsageUpdated"
       />
       <!-- Today stats row (requests, tokens, cost, user_cost) -->
       <div
@@ -764,7 +607,7 @@
 
       <!-- No data at all -->
       <div
-        v-if="!todayStats && !todayStatsLoading && !hasApiKeyQuota && !account.ollama_cloud_usage?.eligible && !account.opencode_go_usage?.eligible"
+        v-if="!todayStats && !todayStatsLoading && !hasApiKeyQuota && !account.ollama_cloud_usage?.eligible"
         class="text-xs text-gray-400"
       >-</div>
     </div>
@@ -776,14 +619,12 @@ import FloatingTooltip from '@/components/common/FloatingTooltip.vue'
 import { ref, computed, onMounted, onBeforeUnmount, onUnmounted, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { adminAPI } from '@/api/admin'
-import type { Account, AccountUsageInfo, GeminiCredentials, WindowStats } from '@/types'
+import type { Account, AccountUsageInfo, WindowStats } from '@/types'
 import { buildAccountUsageRefreshKey } from '@/utils/accountUsageRefresh'
 import { enqueueUsageRequest } from '@/utils/usageLoadQueue'
 import { formatCompactNumber, formatDateTime } from '@/utils/format'
-import { isOfficialGeminiBaseUrl } from '@/utils/geminiExplicitCache'
 import { supportsAccountQuota } from '@/utils/accountQuota'
 import UsageProgressBar from './UsageProgressBar.vue'
-import AccountQuotaInfo from './AccountQuotaInfo.vue'
 import ClaudeResetCreditsCell from './ClaudeResetCreditsCell.vue'
 import OpenAIQuotaResetCell from './OpenAIQuotaResetCell.vue'
 import GrokQuotaProbeCell from './GrokQuotaProbeCell.vue'
@@ -795,7 +636,6 @@ import {
   cnBalanceCellVisible as cnBalanceCellVisibleFn,
   isMultiProtocolApiKeyPlatform
 } from './credentialsBuilder'
-import OpenCodeGoUsageCell from './OpenCodeGoUsageCell.vue'
 
 // Per-cell cache for automatic reads; manual queries replace the cached result.
 const _usageCache = new Map<number, { data: AccountUsageInfo; ts: number; refreshKey: string }>()
@@ -854,22 +694,8 @@ let desktopViewportMediaQuery: MediaQueryList | null = null
 let desktopViewportListener: ((event: MediaQueryListEvent) => void) | null = null
 let visibilityObserver: IntersectionObserver | null = null
 
-// Gemini 第三方上游 API Key：没有 AI Studio 等级与本地模拟配额
-const isGeminiThirdPartyApiKey = computed(() => {
-  if (props.account.platform !== 'gemini' || props.account.type !== 'apikey') return false
-  const creds = props.account.credentials as GeminiCredentials | undefined
-  return !isOfficialGeminiBaseUrl(creds?.base_url)
-})
-
-const isGeminiVertex = computed(() => {
-  return props.account.platform === 'gemini' && props.account.type === 'service_account'
-})
-
 // Show usage windows for OAuth and Setup Token accounts
 const showUsageWindows = computed(() => {
-  // Gemini: we can always compute local usage windows from DB logs (simulated quotas).
-  // 第三方上游 API Key 没有模拟配额，按普通 Key 账号展示今日统计与额度进度条。
-  if (props.account.platform === 'gemini') return !isGeminiThirdPartyApiKey.value
   // 多协议 API Key 供应商：apikey 账号也有滚动用量窗口（coding plan / 订阅）或余额，
   // 由 CNProviderQuotaCell / CNProviderBalanceCell 自行探测与展示。
   if (isMultiProtocolApiKeyPlatform(props.account.platform)) {
@@ -881,9 +707,6 @@ const showUsageWindows = computed(() => {
 const shouldFetchUsage = computed(() => {
   if (props.account.platform === 'anthropic') {
     return props.account.type === 'oauth' || props.account.type === 'setup-token'
-  }
-  if (props.account.platform === 'gemini') {
-    return !isGeminiThirdPartyApiKey.value && !isGeminiVertex.value
   }
   if (props.account.platform === 'antigravity') {
     return props.account.type === 'oauth'
@@ -903,22 +726,6 @@ const cnQuotaCellVisible = computed(() => cnQuotaCellVisibleFn(props.account))
 const cnBalanceCellVisible = computed(() => cnBalanceCellVisibleFn(props.account))
 
 const isBatchManaged = computed(() => typeof props.requestBatchedUsage === 'function')
-
-// Vertex 没有本地模拟配额，用量窗口展示今日统计
-const showGeminiTodayStats = computed(() => {
-  return isGeminiVertex.value
-})
-
-const geminiUsageAvailable = computed(() => {
-  return (
-    !!usageInfo.value?.gemini_shared_daily ||
-    !!usageInfo.value?.gemini_pro_daily ||
-    !!usageInfo.value?.gemini_flash_daily ||
-    !!usageInfo.value?.gemini_shared_minute ||
-    !!usageInfo.value?.gemini_pro_minute ||
-    !!usageInfo.value?.gemini_flash_minute
-  )
-})
 
 const hasOpenAIUsageFallback = computed(() => {
   if (props.account.platform !== 'openai' || props.account.type !== 'oauth') return false
@@ -1100,234 +907,6 @@ const antigravityTier = computed(() => {
   }
 
   return null
-})
-
-// Gemini 账户类型（从 credentials 中提取）
-const geminiTier = computed(() => {
-  if (props.account.platform !== 'gemini') return null
-  const creds = props.account.credentials as GeminiCredentials | undefined
-  return creds?.tier_id || null
-})
-
-const geminiOAuthType = computed(() => {
-  if (props.account.platform !== 'gemini') return null
-  const creds = props.account.credentials as GeminiCredentials | undefined
-  return (creds?.oauth_type || '').trim() || null
-})
-
-const showGeminiQuotaPolicy = computed(() => {
-  return !isGeminiVertex.value
-})
-
-// Gemini 是否为 Code Assist OAuth
-const isGeminiCodeAssist = computed(() => {
-  if (props.account.platform !== 'gemini') return false
-  const creds = props.account.credentials as GeminiCredentials | undefined
-  return creds?.oauth_type === 'code_assist' || (!creds?.oauth_type && !!creds?.project_id)
-})
-
-const geminiChannelShort = computed((): 'ai studio' | 'vertex' | 'gcp' | 'google one' | 'client' | null => {
-  if (props.account.platform !== 'gemini') return null
-
-  if (isGeminiVertex.value) return 'vertex'
-  // API Key accounts are AI Studio.
-  if (props.account.type === 'apikey') return 'ai studio'
-
-  if (geminiOAuthType.value === 'google_one') return 'google one'
-  if (isGeminiCodeAssist.value) return 'gcp'
-  if (geminiOAuthType.value === 'ai_studio') return 'client'
-
-  // Fallback (unknown legacy data): treat as AI Studio.
-  return 'ai studio'
-})
-
-const geminiUserLevel = computed((): string | null => {
-  if (props.account.platform !== 'gemini') return null
-  if (isGeminiVertex.value) return null
-
-  const tier = (geminiTier.value || '').toString().trim()
-  const tierLower = tier.toLowerCase()
-  const tierUpper = tier.toUpperCase()
-
-  // Google One: free / pro / ultra
-  if (geminiOAuthType.value === 'google_one') {
-    if (tierLower === 'google_one_free') return 'free'
-    if (tierLower === 'google_ai_pro') return 'pro'
-    if (tierLower === 'google_ai_ultra') return 'ultra'
-
-    // Backward compatibility (legacy tier markers)
-    if (tierUpper === 'AI_PREMIUM' || tierUpper === 'GOOGLE_ONE_STANDARD') return 'pro'
-    if (tierUpper === 'GOOGLE_ONE_UNLIMITED') return 'ultra'
-    if (tierUpper === 'FREE' || tierUpper === 'GOOGLE_ONE_BASIC' || tierUpper === 'GOOGLE_ONE_UNKNOWN' || tierUpper === '') return 'free'
-
-    return null
-  }
-
-  // GCP Code Assist: standard / enterprise
-  if (isGeminiCodeAssist.value) {
-    if (tierLower === 'gcp_enterprise') return 'enterprise'
-    if (tierLower === 'gcp_standard') return 'standard'
-
-    // Backward compatibility
-    if (tierUpper.includes('ULTRA') || tierUpper.includes('ENTERPRISE')) return 'enterprise'
-    return 'standard'
-  }
-
-  // AI Studio (API Key) and Client OAuth: free / paid
-  if (props.account.type === 'apikey' || geminiOAuthType.value === 'ai_studio') {
-    if (tierLower === 'aistudio_paid') return 'paid'
-    if (tierLower === 'aistudio_free') return 'free'
-
-    // Backward compatibility
-    if (tierUpper.includes('PAID') || tierUpper.includes('PAYG') || tierUpper.includes('PAY')) return 'paid'
-    if (tierUpper.includes('FREE')) return 'free'
-    if (props.account.type === 'apikey') return 'free'
-    return null
-  }
-
-  return null
-})
-
-// Gemini 认证类型（按要求：授权方式简称 + 用户等级）
-const geminiAuthTypeLabel = computed(() => {
-  if (props.account.platform !== 'gemini') return null
-  if (!geminiChannelShort.value) return null
-  return geminiUserLevel.value ? `${geminiChannelShort.value} ${geminiUserLevel.value}` : geminiChannelShort.value
-})
-
-// Gemini 账户类型徽章样式（统一样式）
-const geminiTierClass = computed(() => {
-  // Use channel+level to choose a stable color without depending on raw tier_id variants.
-  const channel = geminiChannelShort.value
-  const level = geminiUserLevel.value
-
-  if (channel === 'client' || channel === 'ai studio' || channel === 'vertex') {
-    return 'bg-blue-100 text-blue-600 dark:bg-blue-900/40 dark:text-blue-300'
-  }
-
-  if (channel === 'google one') {
-    if (level === 'ultra') return 'bg-purple-100 text-purple-600 dark:bg-purple-900/40 dark:text-purple-300'
-    if (level === 'pro') return 'bg-blue-100 text-blue-600 dark:bg-blue-900/40 dark:text-blue-300'
-    return 'bg-gray-100 text-gray-600 dark:bg-gray-700 dark:text-gray-300'
-  }
-
-  if (channel === 'gcp') {
-    if (level === 'enterprise') return 'bg-purple-100 text-purple-600 dark:bg-purple-900/40 dark:text-purple-300'
-    return 'bg-blue-100 text-blue-600 dark:bg-blue-900/40 dark:text-blue-300'
-  }
-
-  return ''
-})
-
-// Gemini 配额政策信息
-const geminiQuotaPolicyChannel = computed(() => {
-  if (geminiOAuthType.value === 'google_one') {
-    return t('admin.accounts.gemini.quotaPolicy.rows.googleOne.channel')
-  }
-  if (isGeminiCodeAssist.value) {
-    return t('admin.accounts.gemini.quotaPolicy.rows.gcp.channel')
-  }
-  return t('admin.accounts.gemini.quotaPolicy.rows.aiStudio.channel')
-})
-
-const geminiQuotaPolicyLimits = computed(() => {
-  const tierLower = (geminiTier.value || '').toString().trim().toLowerCase()
-
-  if (geminiOAuthType.value === 'google_one') {
-    if (tierLower === 'google_ai_ultra' || geminiUserLevel.value === 'ultra') {
-      return t('admin.accounts.gemini.quotaPolicy.rows.googleOne.limitsUltra')
-    }
-    if (tierLower === 'google_ai_pro' || geminiUserLevel.value === 'pro') {
-      return t('admin.accounts.gemini.quotaPolicy.rows.googleOne.limitsPro')
-    }
-    return t('admin.accounts.gemini.quotaPolicy.rows.googleOne.limitsFree')
-  }
-
-  if (isGeminiCodeAssist.value) {
-    if (tierLower === 'gcp_enterprise' || geminiUserLevel.value === 'enterprise') {
-      return t('admin.accounts.gemini.quotaPolicy.rows.gcp.limitsEnterprise')
-    }
-    return t('admin.accounts.gemini.quotaPolicy.rows.gcp.limitsStandard')
-  }
-
-  // AI Studio (API Key / custom OAuth)
-  if (tierLower === 'aistudio_paid' || geminiUserLevel.value === 'paid') {
-    return t('admin.accounts.gemini.quotaPolicy.rows.aiStudio.limitsPaid')
-  }
-  return t('admin.accounts.gemini.quotaPolicy.rows.aiStudio.limitsFree')
-})
-
-const geminiQuotaPolicyDocsUrl = computed(() => {
-  if (geminiOAuthType.value === 'google_one' || isGeminiCodeAssist.value) {
-    return 'https://developers.google.com/gemini-code-assist/resources/quotas'
-  }
-  return 'https://ai.google.dev/pricing'
-})
-
-const geminiUsesSharedDaily = computed(() => {
-  if (props.account.platform !== 'gemini') return false
-  // Per requirement: Google One & GCP are shared RPD pools (no per-model breakdown).
-  return (
-    !!usageInfo.value?.gemini_shared_daily ||
-    !!usageInfo.value?.gemini_shared_minute ||
-    geminiOAuthType.value === 'google_one' ||
-    isGeminiCodeAssist.value
-  )
-})
-
-const geminiUsageBars = computed(() => {
-  if (props.account.platform !== 'gemini') return []
-  if (!usageInfo.value) return []
-
-  const bars: Array<{
-    key: string
-    label: string
-    utilization: number
-    resetsAt: string | null
-    windowStats?: WindowStats | null
-    color: 'indigo' | 'emerald'
-  }> = []
-
-  if (geminiUsesSharedDaily.value) {
-    const sharedDaily = usageInfo.value.gemini_shared_daily
-    if (sharedDaily) {
-      bars.push({
-        key: 'shared_daily',
-        label: '1d',
-        utilization: sharedDaily.utilization,
-        resetsAt: sharedDaily.resets_at,
-        windowStats: sharedDaily.window_stats,
-        color: 'indigo'
-      })
-    }
-    return bars
-  }
-
-  const pro = usageInfo.value.gemini_pro_daily
-  if (pro) {
-    bars.push({
-      key: 'pro_daily',
-      label: 'pro',
-      utilization: pro.utilization,
-      resetsAt: pro.resets_at,
-      windowStats: pro.window_stats,
-      color: 'indigo'
-      })
-  }
-
-  const flash = usageInfo.value.gemini_flash_daily
-  if (flash) {
-    bars.push({
-      key: 'flash_daily',
-      label: 'flash',
-      utilization: flash.utilization,
-      resetsAt: flash.resets_at,
-      windowStats: flash.window_stats,
-      color: 'emerald'
-    })
-  }
-
-  return bars
 })
 
 interface GrokQuotaBarInfo {
@@ -1788,10 +1367,6 @@ const handleQuotaResetAccountUpdated = (account: Account) => {
 
 const handleOllamaCloudUsageUpdated = (state: NonNullable<Account['ollama_cloud_usage']>) => {
   emit('account-updated', { ...props.account, ollama_cloud_usage: state })
-}
-
-const handleOpenCodeGoUsageUpdated = (state: NonNullable<Account['opencode_go_usage']>) => {
-  emit('account-updated', { ...props.account, opencode_go_usage: state })
 }
 
 // ===== Key account today stats formatters =====

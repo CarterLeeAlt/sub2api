@@ -18,7 +18,7 @@ import (
 
 func TestGeminiNativeReasoningPricingUsesExplicitForwardedLevel(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	for _, provider := range []string{"api_key", "oauth_ai_studio", "oauth_code_assist", "antigravity"} {
+	for _, provider := range []string{"api_key", "antigravity"} {
 		for _, stream := range []bool{false, true} {
 			for _, tc := range []struct {
 				name       string
@@ -59,7 +59,7 @@ func TestGeminiNativeReasoningPricingUsesExplicitForwardedLevel(t *testing.T) {
 					path := "/v1beta/models/" + model + ":" + action
 					c, recorder := newAntigravityCompatContext(http.MethodPost, path, body)
 					responseBody := `{"candidates":[{"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":5}}`
-					wrapped := provider == "oauth_code_assist" || provider == "antigravity"
+					wrapped := provider == "antigravity"
 					if wrapped {
 						responseBody = `{"response":` + responseBody + `}`
 					}
@@ -80,17 +80,8 @@ func TestGeminiNativeReasoningPricingUsesExplicitForwardedLevel(t *testing.T) {
 						svc := newAntigravityCompatService(config.GatewayConfig{}, upstream)
 						result, err = svc.ForwardGemini(context.Background(), c, account, model, action, stream, body, false)
 					} else {
-						if provider != "api_key" {
-							account.Type = AccountTypeOAuth
-							account.Credentials["access_token"] = "test-token"
-						}
-						if provider == "oauth_code_assist" {
-							account.Credentials["project_id"] = "test-project"
-						}
-						svc := &GeminiMessagesCompatService{
-							httpUpstream: upstream, cfg: &config.Config{}, tokenProvider: &GeminiTokenProvider{},
-						}
-						result, err = svc.ForwardNative(context.Background(), c, account, model, action, stream, body)
+						svc := &AntigravityGatewayService{httpUpstream: upstream, settingService: &SettingService{cfg: &config.Config{}}}
+						result, err = svc.ForwardGemini(context.Background(), c, account, model, action, stream, body, false)
 					}
 					require.NoError(t, err)
 					require.Equal(t, http.StatusOK, recorder.Code)
@@ -145,37 +136,34 @@ func TestGeminiChatCompatReasoningPricingUsesForwardedEffort(t *testing.T) {
 			mode = "streaming"
 		}
 		t.Run(mode, func(t *testing.T) {
-			const model = "gemini-3.1-pro"
+			const model = "gemini-3.5-flash"
 			body, err := json.Marshal(map[string]any{
 				"model": model, "stream": stream, "reasoning_effort": "high",
 				"messages": []map[string]string{{"role": "user", "content": "hello"}},
 			})
 			require.NoError(t, err)
-			responseBody := `{"candidates":[{"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":5}}`
-			contentType := "application/json"
-			if stream {
-				contentType = "text/event-stream"
-				responseBody = "data: " + responseBody + "\n\n"
-			}
+			responseBody := `data: {"response":{"candidates":[{"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":5}}}` + "\n\n"
 			upstream := &queuedHTTPUpstreamStub{responses: []*http.Response{{
 				StatusCode: http.StatusOK,
-				Header:     http.Header{"Content-Type": []string{contentType}},
+				Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
 				Body:       io.NopCloser(strings.NewReader(responseBody)),
 			}}}
-			svc := &GeminiMessagesCompatService{httpUpstream: upstream, cfg: &config.Config{}}
+			svc := newAntigravityCompatService(config.GatewayConfig{}, upstream)
 			c, recorder := newAntigravityCompatContext(http.MethodPost, "/v1/chat/completions", body)
-			result, err := svc.ForwardAsChatCompletions(context.Background(), c, geminiSignalTestAccount(), body)
+			account := newAntigravityCompatAccount(AccountTypeOAuth)
+			account.Credentials["model_mapping"] = map[string]any{model: model}
+			result, err := svc.ForwardAsChatCompletions(context.Background(), c, account, body, nil)
 			require.NoError(t, err)
 			require.Equal(t, http.StatusOK, recorder.Code)
 			require.Len(t, upstream.requestBodies, 1)
-			require.Equal(t, "high", gjson.GetBytes(upstream.requestBodies[0], "generationConfig.thinkingConfig.thinkingLevel").String())
-			require.Equal(t, stream, gjson.GetBytes(upstream.requestBodies[0], "generationConfig.thinkingConfig.includeThoughts").Bool())
+			require.Equal(t, "high", gjson.GetBytes(upstream.requestBodies[0], "request.generationConfig.thinkingConfig.thinkingLevel").String())
+			require.Equal(t, stream, gjson.GetBytes(upstream.requestBodies[0], "request.generationConfig.thinkingConfig.includeThoughts").Bool())
 			require.Equal(t, "high", optionalStringValue(result.ReasoningEffort))
 
 			billing := NewBillingService(&config.Config{}, nil)
 			cost, err := billing.CalculateTokenCostForRequest(TokenCostRequest{
 				Ctx: context.Background(), Model: model,
-				Group: &Group{ID: 77, Platform: PlatformGemini, ModelPricing: []ChannelModelPricing{{
+				Group: &Group{ID: 77, Platform: PlatformAntigravity, ModelPricing: []ChannelModelPricing{{
 					Models: []string{model}, BillingMode: BillingModeToken,
 					InputPrice: testPtrFloat64(0.05), OutputPrice: testPtrFloat64(0.1),
 					ReasoningEffortMultipliers: map[string]float64{"high": 2},

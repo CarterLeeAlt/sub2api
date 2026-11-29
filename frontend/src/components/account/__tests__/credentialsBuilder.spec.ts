@@ -4,27 +4,22 @@ import {
   ANTIGRAVITY_PROJECT_ID_CREDENTIAL_KEY,
   HEADER_OVERRIDE_ENABLED_CREDENTIAL_KEY,
   HEADER_OVERRIDES_CREDENTIAL_KEY,
-  OPENCODE_GO_PROTOCOL_RULES_KEY,
   applyAntigravityProjectID,
   applyHeaderOverride,
   applyInterceptWarmup,
-  applyOpenCodeGoProtocolRules,
+  applyProtocolRules,
   applyPlanType,
   buildHeaderOverridesObject,
   getHeaderOverrideRowErrors,
   headerOverrideVariableToken,
   parseHeaderOverrideTemplate,
   buildPlanTypeOptions,
-  cloneOpenCodeGoProtocolRules,
-  cnQuotaCellVisible,
-  defaultCNBaseUrl,
-  defaultOpenCodeProtocolRules,
+  cloneProtocolRules,
   isCustomGrokBaseUrl,
-  resolveOpenCodeAccountMode,
   isHeaderOverrideCapable,
   GROK_BASE_URL_PRESETS,
   parseHeaderOverridesJson,
-  parseOpenCodeGoProtocolRules,
+  parseProtocolRules,
   planTypeDisplayLabel,
   protocolRuleSet,
   readPlanType,
@@ -111,32 +106,12 @@ describe('applyAntigravityProjectID', () => {
   })
 })
 
-describe('openCodeGo protocol rules', () => {
-  it('resolves missing OpenCode account_mode as GO and zen as Zen', () => {
-    expect(resolveOpenCodeAccountMode(undefined)).toBe('go')
-    expect(resolveOpenCodeAccountMode('coding')).toBe('go')
-    expect(resolveOpenCodeAccountMode('zen')).toBe('zen')
-    expect(resolveOpenCodeAccountMode('go')).toBe('go')
-  })
-
-  it('uses Zen vs GO default endpoints and protocol rules', () => {
-    expect(defaultCNBaseUrl('opencode_go', 'zen', 'adaptive')).toBe('https://opencode.ai/zen/v1')
-    expect(defaultCNBaseUrl('opencode_go', 'zen', 'anthropic')).toBe('https://opencode.ai/zen')
-    expect(defaultCNBaseUrl('opencode_go', 'go', 'adaptive')).toBe('https://opencode.ai/zen/go/v1')
-    expect(defaultCNBaseUrl('opencode_go', 'go', 'anthropic')).toBe('https://opencode.ai/zen/go')
-    expect(defaultOpenCodeProtocolRules('zen').some(rule => rule.pattern === 'claude-*')).toBe(true)
-    expect(defaultOpenCodeProtocolRules('go').some(rule => rule.pattern === 'minimax-*')).toBe(true)
-    const openCodeAccount = (account_mode?: string) => ({ platform: 'opencode_go', type: 'apikey', credentials: { account_mode } })
-    expect(cnQuotaCellVisible(openCodeAccount('zen'))).toBe(false)
-    expect(cnQuotaCellVisible(openCodeAccount('go'))).toBe(true)
-    expect(cnQuotaCellVisible(openCodeAccount())).toBe(true)
-  })
-
+describe('account protocol rules', () => {
   it('parses stored rules and skips invalid entries', () => {
-    expect(parseOpenCodeGoProtocolRules(null)).toBeNull()
-    expect(parseOpenCodeGoProtocolRules([])).toEqual([])
+    expect(parseProtocolRules(null)).toBeNull()
+    expect(parseProtocolRules([])).toEqual([])
     expect(
-      parseOpenCodeGoProtocolRules([
+      parseProtocolRules([
         { pattern: 'grok-*', protocol: 'responses' },
         { pattern: '', protocol: 'anthropic' },
         { pattern: 'qwen*', protocol: 'adaptive' },
@@ -149,7 +124,7 @@ describe('openCodeGo protocol rules', () => {
   })
 
   it('round-trips protocol sets with the preferred protocol first', () => {
-    const parsed = parseOpenCodeGoProtocolRules([
+    const parsed = parseProtocolRules([
       { pattern: 'gpt-*', protocol: 'responses', protocols: ['responses', 'chat_completions', 'adaptive', 'chat_completions'] },
       { pattern: 'glm-*', protocols: ['anthropic', 'chat_completions'] },
       { pattern: 'kimi-*', protocol: 'chat_completions', protocols: ['chat_completions'] }
@@ -161,26 +136,26 @@ describe('openCodeGo protocol rules', () => {
     ])
     expect(protocolRuleSet(parsed![0])).toEqual(['responses', 'chat_completions'])
 
-    const cloned = cloneOpenCodeGoProtocolRules(parsed!)
+    const cloned = cloneProtocolRules(parsed!)
     expect(cloned).toEqual(parsed)
     expect(cloned[0].extraProtocols).not.toBe(parsed![0].extraProtocols)
 
     const credentials: Record<string, unknown> = {}
-    applyOpenCodeGoProtocolRules(credentials, [{ pattern: ' GPT-* ', protocol: 'responses', extraProtocols: ['chat_completions', 'responses'] }, ...parsed!.slice(2)], 'create')
-    expect(credentials[OPENCODE_GO_PROTOCOL_RULES_KEY]).toEqual([
+    applyProtocolRules(credentials, [{ pattern: ' GPT-* ', protocol: 'responses', extraProtocols: ['chat_completions', 'responses'] }, ...parsed!.slice(2)], 'create')
+    expect(credentials.protocol_rules).toEqual([
       { pattern: 'gpt-*', protocol: 'responses', protocols: ['responses', 'chat_completions'] },
       { pattern: 'kimi-*', protocol: 'chat_completions' }
     ])
   })
 
-  it('writes lowercase patterns on create and keeps an empty list on edit', () => {
+  it('omits empty rules on create and writes an empty list on edit', () => {
     const created: Record<string, unknown> = {}
-    applyOpenCodeGoProtocolRules(created, cloneOpenCodeGoProtocolRules(), 'create')
-    expect(created[OPENCODE_GO_PROTOCOL_RULES_KEY]).toEqual(cloneOpenCodeGoProtocolRules())
+    applyProtocolRules(created, [], 'create')
+    expect(created).not.toHaveProperty('protocol_rules')
 
     const edited: Record<string, unknown> = { api_key: 'sk' }
-    applyOpenCodeGoProtocolRules(edited, [], 'edit')
-    expect(edited[OPENCODE_GO_PROTOCOL_RULES_KEY]).toEqual([])
+    applyProtocolRules(edited, [], 'edit')
+    expect(edited.protocol_rules).toEqual([])
   })
 })
 
@@ -192,8 +167,8 @@ describe('isHeaderOverrideCapable', () => {
     expect(isHeaderOverrideCapable('openai', 'oauth')).toBe(false)
   })
 
-  it('kimi/zhipu/deepseek only support apikey accounts', () => {
-    for (const platform of ['kimi', 'zhipu', 'deepseek', 'minimax', 'opencode_go']) {
+  it('multi-protocol providers only support apikey accounts', () => {
+    for (const platform of ['zhipu', 'deepseek']) {
       expect(isHeaderOverrideCapable(platform, 'apikey')).toBe(true)
       expect(isHeaderOverrideCapable(platform, 'oauth')).toBe(false)
     }

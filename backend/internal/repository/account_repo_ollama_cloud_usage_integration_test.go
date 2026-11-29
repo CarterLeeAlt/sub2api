@@ -385,7 +385,7 @@ func accountIDs(accounts []service.Account) []int64 {
 }
 
 // 平台白名单放开后，官方 ollama.com key 挂在国产 OpenAI 兼容平台下同样进用量
-// 窗口：组写入跨 kimi/zhipu/deepseek 共享，白名单外平台（gemini）不得被卷入；
+// 窗口：组写入跨智谱/DeepSeek 共享，白名单外平台（Antigravity）不得被卷入；
 // 组身份守卫（lockAndMerge）与 due 列表也必须识别 CN 平台的行。
 func TestOllamaCloudUsageEligibilityExtendsToCNOpenAICompatPlatforms(t *testing.T) {
 	ctx := context.Background()
@@ -401,27 +401,26 @@ func TestOllamaCloudUsageEligibilityExtendsToCNOpenAICompatPlatforms(t *testing.
 			Extra:       map[string]any{}, LastUsedAt: &activity,
 		})
 	}
-	kimi := create("ollama-cn-kimi", service.PlatformKimi, "https://ollama.com")
 	zhipu := create("ollama-cn-zhipu", service.PlatformZhipu, "HTTPS://WWW.OLLAMA.COM:443/v1")
 	deepseek := create("ollama-cn-deepseek", service.PlatformDeepseek, "https://ollama.com/v1")
-	gemini := create("ollama-cn-gemini", service.PlatformGemini, "https://ollama.com")
+	antigravity := create("ollama-antigravity", service.PlatformAntigravity, "https://ollama.com")
 
-	require.NoError(t, repo.SaveOllamaCloudUsageSession(ctx, kimi, "cipher:cn-shared", true))
-	for _, id := range []int64{kimi.ID, zhipu.ID, deepseek.ID} {
+	require.NoError(t, repo.SaveOllamaCloudUsageSession(ctx, zhipu, "cipher:cn-shared", true))
+	for _, id := range []int64{zhipu.ID, deepseek.ID} {
 		account, err := repo.GetByID(ctx, id)
 		require.NoError(t, err)
 		require.Equal(t, "cipher:cn-shared", account.Extra[service.OllamaCloudUsageSessionExtraKey], account.Name)
 		require.Equal(t, true, account.Extra[service.OllamaCloudUsageAutoRefreshExtraKey], account.Name)
 	}
-	geminiLoaded, err := repo.GetByID(ctx, gemini.ID)
+	antigravityLoaded, err := repo.GetByID(ctx, antigravity.ID)
 	require.NoError(t, err)
-	require.NotContains(t, geminiLoaded.Extra, service.OllamaCloudUsageSessionExtraKey,
+	require.NotContains(t, antigravityLoaded.Extra, service.OllamaCloudUsageSessionExtraKey,
 		"用量窗口不随 base_url 放开到白名单外平台")
 
 	// lockAndMerge 组身份守卫：CN 行凭证未变时必须保留 ollama 托管键。
-	kimiLoaded, err := repo.GetByID(ctx, kimi.ID)
+	zhipuLoaded, err := repo.GetByID(ctx, zhipu.ID)
 	require.NoError(t, err)
-	merged, err := lockAndMergeAccountProbeExtra(ctx, tx.Client(), kimiLoaded, service.AccountBillingSettingsUpdate{})
+	merged, err := lockAndMergeAccountProbeExtra(ctx, tx.Client(), zhipuLoaded, service.AccountBillingSettingsUpdate{})
 	require.NoError(t, err)
 	require.Equal(t, "cipher:cn-shared", merged[service.OllamaCloudUsageSessionExtraKey])
 	require.Equal(t, true, merged[service.OllamaCloudUsageAutoRefreshExtraKey])
@@ -441,20 +440,20 @@ func TestOllamaCloudUsageEligibilityExtendsToCNOpenAICompatPlatforms(t *testing.
 
 	require.NoError(t, err)
 	require.Len(t, due, 1, "同 key 跨 CN 平台组按组去重后只应有一行 due")
-	require.Contains(t, []int64{kimi.ID, zhipu.ID, deepseek.ID}, due[0].ID,
+	require.Contains(t, []int64{zhipu.ID, deepseek.ID}, due[0].ID,
 		"due 行必须来自 CN 平台的 ollama 组员")
 	require.NotNil(t, due[0].LastUsedAt)
 }
 
-// 语义等价性端到端：普通（非 ollama）kimi apikey 账号改凭证落进 Ollama 分支后，
+// 语义等价性端到端：普通（非 Ollama）智谱 API Key 账号改凭证落进 Ollama 分支后，
 // probe 快照仍被清理，开关键与其它 extra 键不受影响。
 func TestUpdateCredentialsPlainCNAPIKeyAccountCleanupIsSemanticallyEquivalent(t *testing.T) {
 	ctx := context.Background()
 	tx := testEntTx(t)
 	repo := newAccountRepositoryWithSQL(tx.Client(), tx, nil)
 	account := mustCreateAccount(t, tx.Client(), &service.Account{
-		Name: "plain-kimi-apikey", Platform: service.PlatformKimi, Type: service.AccountTypeAPIKey,
-		Credentials: map[string]any{"api_key": "sk-moonshot", "base_url": "https://api.moonshot.cn"},
+		Name: "plain-zhipu-apikey", Platform: service.PlatformZhipu, Type: service.AccountTypeAPIKey,
+		Credentials: map[string]any{"api_key": "sk-zhipu", "base_url": "https://open.bigmodel.cn"},
 		Extra: map[string]any{
 			service.UpstreamBillingProbeExtraKey:        map[string]any{"status": "ok"},
 			service.UpstreamBillingProbeEnabledExtraKey: true,
@@ -463,7 +462,7 @@ func TestUpdateCredentialsPlainCNAPIKeyAccountCleanupIsSemanticallyEquivalent(t 
 	})
 
 	require.NoError(t, repo.UpdateCredentials(ctx, account.ID, map[string]any{
-		"api_key": "sk-moonshot-rotated", "base_url": "https://api.moonshot.cn",
+		"api_key": "sk-zhipu-rotated", "base_url": "https://open.bigmodel.cn",
 	}))
 
 	loaded, err := repo.GetByID(ctx, account.ID)

@@ -464,14 +464,14 @@ func TestBuildSchedulerMetadataAccount_KeepsQuotaStateForCachedAccounts(t *testi
 			extra: map[string]any{"quota_limit": 10.0, "quota_used": 10.0}, quotaExceeded: true,
 		},
 		{
-			name: "gemini api key rolling daily quota exhausted", platform: service.PlatformGemini, typ: service.AccountTypeAPIKey,
+			name: "anthropic api key rolling daily quota exhausted", platform: service.PlatformAnthropic, typ: service.AccountTypeAPIKey,
 			extra: map[string]any{
 				"quota_daily_limit": 20.0, "quota_daily_used": 20.0,
 				"quota_daily_start": activeStart, "quota_daily_reset_mode": "rolling",
 			}, quotaExceeded: true,
 		},
 		{
-			name: "gemini api key expired rolling daily window", platform: service.PlatformGemini, typ: service.AccountTypeAPIKey,
+			name: "anthropic api key expired rolling daily window", platform: service.PlatformAnthropic, typ: service.AccountTypeAPIKey,
 			extra: map[string]any{
 				"quota_daily_limit": 20.0, "quota_daily_used": 20.0,
 				"quota_daily_start": expiredDailyStart, "quota_daily_reset_mode": "rolling",
@@ -771,8 +771,8 @@ func TestSchedulerCacheConcurrentReopenReturnsSameToken(t *testing.T) {
 func TestSchedulerCacheReopenExpiresPreviousActiveSnapshot(t *testing.T) {
 	ctx := context.Background()
 	cache, mr := newSchedulerCacheUnitWithRedis(t)
-	bucket := service.SchedulerBucket{GroupID: 52, Platform: service.PlatformGemini, Mode: service.SchedulerModeForced}
-	account := service.Account{ID: 5201, Platform: service.PlatformGemini, Type: service.AccountTypeAPIKey}
+	bucket := service.SchedulerBucket{GroupID: 52, Platform: service.PlatformAntigravity, Mode: service.SchedulerModeForced}
+	account := service.Account{ID: 5201, Platform: service.PlatformAntigravity, Type: service.AccountTypeAPIKey}
 
 	oldToken, err := cache.CaptureBucketWriteToken(ctx, bucket)
 	require.NoError(t, err)

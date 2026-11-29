@@ -42,7 +42,7 @@ const (
 )
 
 // newGeminiAbortingStreamService 返回的上游流在吐完 sse 后中断；clientGone=true 时中断伴随请求 context 取消。
-func newGeminiAbortingStreamService(t *testing.T, path string, reqBody []byte, sse string, clientGone bool) (*GeminiMessagesCompatService, *gin.Context, *httptest.ResponseRecorder) {
+func newGeminiAbortingStreamService(t *testing.T, path string, reqBody []byte, sse string, clientGone bool) (*AntigravityGatewayService, *gin.Context, *httptest.ResponseRecorder) {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 	rec := httptest.NewRecorder()
@@ -56,7 +56,7 @@ func newGeminiAbortingStreamService(t *testing.T, path string, reqBody []byte, s
 		body.abortErr = context.Canceled
 		body.onAbort = cancel
 	}
-	svc, httpStub := newGeminiVertexAPIKeyTestService()
+	svc, httpStub := newGeminiSkippedWriteService(http.StatusOK, "")
 	httpStub.response = &http.Response{
 		StatusCode: http.StatusOK,
 		Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
@@ -69,7 +69,7 @@ func TestGeminiForwardNative_ClientDisconnectAfterFinalChunkBillsCollectedUsage(
 	reqBody := []byte(`{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`)
 	svc, c, _ := newGeminiAbortingStreamService(t, "/v1beta/models/gemini-3-flash-preview:streamGenerateContent", reqBody, geminiAbortTextChunk+geminiAbortFinalChunk, true)
 
-	result, err := svc.ForwardNative(context.Background(), c, geminiVertexAPIKeyTestAccount(""), "gemini-3-flash-preview", "streamGenerateContent", true, reqBody)
+	result, err := svc.forwardGeminiProxy(context.Background(), c, geminiSignalTestAccount(), "gemini-3-flash-preview", "streamGenerateContent", true, reqBody)
 	require.NoError(t, err)
 	require.NotNil(t, result)
 	require.True(t, result.ClientDisconnect)
@@ -82,7 +82,7 @@ func TestGeminiForwardNative_ClientDisconnectWithoutUsageStaysUnbilled(t *testin
 	reqBody := []byte(`{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`)
 	svc, c, _ := newGeminiAbortingStreamService(t, "/v1beta/models/gemini-3-flash-preview:streamGenerateContent", reqBody, geminiAbortTextChunk, true)
 
-	result, err := svc.ForwardNative(context.Background(), c, geminiVertexAPIKeyTestAccount(""), "gemini-3-flash-preview", "streamGenerateContent", true, reqBody)
+	result, err := svc.forwardGeminiProxy(context.Background(), c, geminiSignalTestAccount(), "gemini-3-flash-preview", "streamGenerateContent", true, reqBody)
 	require.ErrorIs(t, err, context.Canceled)
 	require.Nil(t, result)
 }
@@ -91,7 +91,7 @@ func TestGeminiForwardNative_UpstreamReadErrorWithLiveClientStaysError(t *testin
 	reqBody := []byte(`{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`)
 	svc, c, _ := newGeminiAbortingStreamService(t, "/v1beta/models/gemini-3-flash-preview:streamGenerateContent", reqBody, geminiAbortTextChunk+geminiAbortFinalChunk, false)
 
-	result, err := svc.ForwardNative(context.Background(), c, geminiVertexAPIKeyTestAccount(""), "gemini-3-flash-preview", "streamGenerateContent", true, reqBody)
+	result, err := svc.forwardGeminiProxy(context.Background(), c, geminiSignalTestAccount(), "gemini-3-flash-preview", "streamGenerateContent", true, reqBody)
 	require.ErrorIs(t, err, io.ErrUnexpectedEOF)
 	require.Nil(t, result)
 }
@@ -101,7 +101,7 @@ func TestGeminiForwardNative_ClientDisconnectBillsOnlyDeliveredImages(t *testing
 
 	t.Run("image delivered before disconnect", func(t *testing.T) {
 		svc, c, _ := newGeminiAbortingStreamService(t, "/v1beta/models/gemini-3-pro-image:streamGenerateContent", reqBody, geminiAbortImageChunk, true)
-		result, err := svc.ForwardNative(context.Background(), c, geminiVertexAPIKeyTestAccount(""), "gemini-3-pro-image", "streamGenerateContent", true, reqBody)
+		result, err := svc.forwardGeminiProxy(context.Background(), c, geminiSignalTestAccount(), "gemini-3-pro-image", "streamGenerateContent", true, reqBody)
 		require.NoError(t, err)
 		require.True(t, result.ClientDisconnect)
 		require.Equal(t, 1, result.ImageCount)
@@ -109,51 +109,11 @@ func TestGeminiForwardNative_ClientDisconnectBillsOnlyDeliveredImages(t *testing
 
 	t.Run("disconnect before the image arrives", func(t *testing.T) {
 		svc, c, _ := newGeminiAbortingStreamService(t, "/v1beta/models/gemini-3-pro-image:streamGenerateContent", reqBody, geminiAbortUsageChunk, true)
-		result, err := svc.ForwardNative(context.Background(), c, geminiVertexAPIKeyTestAccount(""), "gemini-3-pro-image", "streamGenerateContent", true, reqBody)
+		result, err := svc.forwardGeminiProxy(context.Background(), c, geminiSignalTestAccount(), "gemini-3-pro-image", "streamGenerateContent", true, reqBody)
 		require.NoError(t, err)
 		require.True(t, result.ClientDisconnect)
 		require.Zero(t, result.ImageCount)
 		require.Equal(t, 2, result.Usage.OutputTokens)
-	})
-}
-
-func TestGeminiCompatForward_ClientDisconnectAfterFinalChunkBillsCollectedUsage(t *testing.T) {
-	reqBody := []byte(`{"model":"gemini-3-flash-preview","max_tokens":16,"stream":true,"messages":[{"role":"user","content":"hi"}]}`)
-
-	t.Run("client gone", func(t *testing.T) {
-		svc, c, _ := newGeminiAbortingStreamService(t, "/v1/messages", reqBody, geminiAbortTextChunk+geminiAbortFinalChunk, true)
-		result, err := svc.Forward(context.Background(), c, geminiVertexAPIKeyTestAccount(""), reqBody)
-		require.NoError(t, err)
-		require.True(t, result.ClientDisconnect)
-		require.Equal(t, 10, result.Usage.InputTokens)
-		require.Equal(t, 5, result.Usage.OutputTokens)
-	})
-
-	t.Run("upstream read error with live client", func(t *testing.T) {
-		svc, c, _ := newGeminiAbortingStreamService(t, "/v1/messages", reqBody, geminiAbortTextChunk+geminiAbortFinalChunk, false)
-		result, err := svc.Forward(context.Background(), c, geminiVertexAPIKeyTestAccount(""), reqBody)
-		require.ErrorIs(t, err, io.ErrUnexpectedEOF)
-		require.Nil(t, result)
-	})
-}
-
-func TestGeminiForwardAsChatCompletions_ClientDisconnectAfterFinalChunkBillsCollectedUsage(t *testing.T) {
-	reqBody := []byte(`{"model":"gemini-3-flash-preview","stream":true,"messages":[{"role":"user","content":"hi"}]}`)
-
-	t.Run("client gone", func(t *testing.T) {
-		svc, c, _ := newGeminiAbortingStreamService(t, "/v1/chat/completions", reqBody, geminiAbortTextChunk+geminiAbortFinalChunk, true)
-		result, err := svc.ForwardAsChatCompletions(context.Background(), c, geminiVertexAPIKeyTestAccount(""), reqBody)
-		require.NoError(t, err)
-		require.True(t, result.ClientDisconnect)
-		require.Equal(t, 10, result.Usage.InputTokens)
-		require.Equal(t, 5, result.Usage.OutputTokens)
-	})
-
-	t.Run("client gone before usage", func(t *testing.T) {
-		svc, c, _ := newGeminiAbortingStreamService(t, "/v1/chat/completions", reqBody, geminiAbortTextChunk, true)
-		result, err := svc.ForwardAsChatCompletions(context.Background(), c, geminiVertexAPIKeyTestAccount(""), reqBody)
-		require.ErrorIs(t, err, context.Canceled)
-		require.Nil(t, result)
 	})
 }
 
@@ -163,7 +123,7 @@ func TestGeminiForwardNative_ClientDisconnectAfterFinishKeepsImageFallback(t *te
 	reqBody := []byte(`{"contents":[{"role":"user","parts":[{"text":"draw a cat"}]}]}`)
 	svc, c, _ := newGeminiAbortingStreamService(t, "/v1beta/models/gemini-3-pro-image:streamGenerateContent", reqBody, finishWithoutInline, true)
 
-	result, err := svc.ForwardNative(context.Background(), c, geminiVertexAPIKeyTestAccount(""), "gemini-3-pro-image", "streamGenerateContent", true, reqBody)
+	result, err := svc.forwardGeminiProxy(context.Background(), c, geminiSignalTestAccount(), "gemini-3-pro-image", "streamGenerateContent", true, reqBody)
 	require.NoError(t, err)
 	require.True(t, result.ClientDisconnect)
 	require.Equal(t, 1, result.ImageCount)
@@ -175,32 +135,11 @@ func TestGeminiForwardNative_ClientDisconnectIgnoresTruncatedTrailingLine(t *tes
 	reqBody := []byte(`{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`)
 	svc, c, _ := newGeminiAbortingStreamService(t, "/v1beta/models/gemini-3-flash-preview:streamGenerateContent", reqBody, complete+truncated, true)
 
-	result, err := svc.ForwardNative(context.Background(), c, geminiVertexAPIKeyTestAccount(""), "gemini-3-flash-preview", "streamGenerateContent", true, reqBody)
+	result, err := svc.forwardGeminiProxy(context.Background(), c, geminiSignalTestAccount(), "gemini-3-flash-preview", "streamGenerateContent", true, reqBody)
 	require.NoError(t, err)
 	require.True(t, result.ClientDisconnect)
 	require.Equal(t, 1000, result.Usage.InputTokens)
 	require.Equal(t, 300, result.Usage.OutputTokens)
-}
-
-func TestGeminiForwardAsChatCompletions_ClientDisconnectImageCount(t *testing.T) {
-	t.Run("disconnect before finish bills no image", func(t *testing.T) {
-		reqBody := []byte(`{"model":"gemini-3-pro-image","stream":true,"messages":[{"role":"user","content":"draw a cat"}]}`)
-		svc, c, _ := newGeminiAbortingStreamService(t, "/v1/chat/completions", reqBody, geminiAbortUsageChunk, true)
-		result, err := svc.ForwardAsChatCompletions(context.Background(), c, geminiVertexAPIKeyTestAccount(""), reqBody)
-		require.NoError(t, err)
-		require.True(t, result.ClientDisconnect)
-		require.Zero(t, result.ImageCount)
-		require.Equal(t, 2, result.Usage.OutputTokens)
-	})
-
-	t.Run("disconnect after finish keeps completed-request image count", func(t *testing.T) {
-		reqBody := []byte(`{"model":"gemini-3-pro-image","stream":true,"messages":[{"role":"user","content":"draw a cat"}]}`)
-		svc, c, _ := newGeminiAbortingStreamService(t, "/v1/chat/completions", reqBody, geminiAbortImageChunk, true)
-		result, err := svc.ForwardAsChatCompletions(context.Background(), c, geminiVertexAPIKeyTestAccount(""), reqBody)
-		require.NoError(t, err)
-		require.True(t, result.ClientDisconnect)
-		require.Equal(t, 1, result.ImageCount)
-	})
 }
 
 // geminiFailingResponseWriter 模拟客户端已断开：所有写入失败。
@@ -213,32 +152,20 @@ func (w *geminiFailingResponseWriter) Write([]byte) (int, error) { return 0, io.
 func (w *geminiFailingResponseWriter) WriteHeader(int)           {}
 func (w *geminiFailingResponseWriter) Flush()                    {}
 
-func TestGeminiForwardAsChatCompletions_WriteFailureOnImageModelBillsNoImage(t *testing.T) {
+func TestGeminiForwardNative_WriteFailureOnImageModelBillsNoImage(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	reqBody := []byte(`{"model":"gemini-3-pro-image","stream":true,"messages":[{"role":"user","content":"draw a cat"}]}`)
+	reqBody := []byte(`{"contents":[{"role":"user","parts":[{"text":"draw a cat"}]}]}`)
 	c, _ := gin.CreateTestContext(&geminiFailingResponseWriter{header: http.Header{}})
-	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader(reqBody))
-	svc, httpStub := newGeminiVertexAPIKeyTestService()
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1beta/models/gemini-3-pro-image:streamGenerateContent", bytes.NewReader(reqBody))
+	svc, httpStub := newGeminiSkippedWriteService(http.StatusOK, "")
 	httpStub.response = &http.Response{
 		StatusCode: http.StatusOK,
 		Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
-		Body:       io.NopCloser(bytes.NewReader([]byte(geminiAbortUsageChunk))),
+		Body:       io.NopCloser(bytes.NewReader([]byte(geminiAbortImageChunk))),
 	}
 
-	result, err := svc.ForwardAsChatCompletions(context.Background(), c, geminiVertexAPIKeyTestAccount(""), reqBody)
+	result, err := svc.forwardGeminiProxy(context.Background(), c, geminiSignalTestAccount(), "gemini-3-pro-image", "streamGenerateContent", true, reqBody)
 	require.NoError(t, err)
 	require.True(t, result.ClientDisconnect)
 	require.Zero(t, result.ImageCount)
-}
-
-func TestGeminiCompatForward_ClientDisconnectBeforeFinishBillsNoImage(t *testing.T) {
-	inlineWithoutFinish := `data: {"candidates":[{"content":{"parts":[{"inlineData":{"mimeType":"image/png","data":"aGVsbG8="}}],"role":"model"}}],"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":1290,"totalTokenCount":1300}}` + "\n\n"
-	reqBody := []byte(`{"model":"gemini-3-pro-image","max_tokens":16,"stream":true,"messages":[{"role":"user","content":"draw a cat"}]}`)
-	svc, c, _ := newGeminiAbortingStreamService(t, "/v1/messages", reqBody, inlineWithoutFinish, true)
-
-	result, err := svc.Forward(context.Background(), c, geminiVertexAPIKeyTestAccount(""), reqBody)
-	require.NoError(t, err)
-	require.True(t, result.ClientDisconnect)
-	require.Zero(t, result.ImageCount)
-	require.Equal(t, 1290, result.Usage.OutputTokens)
 }

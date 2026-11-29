@@ -84,9 +84,9 @@ func TestGetDefaultPlatformQuotas_ReturnsAllowedPlatforms(t *testing.T) {
 	if v := got["openai"].MonthlyLimitUSD; v == nil || *v != zero {
 		t.Errorf("openai monthly want 0 (explicit disable), got %v", v)
 	}
-	// gemini 无配置 → weekly = nil
-	if v := got["gemini"].WeeklyLimitUSD; v != nil {
-		t.Errorf("gemini weekly want nil (not configured), got %v", *v)
+	// 智谱无配置 → weekly = nil
+	if v := got["zhipu"].WeeklyLimitUSD; v != nil {
+		t.Errorf("zhipu weekly want nil (not configured), got %v", *v)
 	}
 	// antigravity 无配置 → daily = nil
 	if v := got["antigravity"].DailyLimitUSD; v != nil {
@@ -96,7 +96,7 @@ func TestGetDefaultPlatformQuotas_ReturnsAllowedPlatforms(t *testing.T) {
 
 func TestGetAuthSourcePlatformQuotas_OnlyConfiguredReturned(t *testing.T) {
 	source := "email"
-	// 新 JSON 格式：anthropic daily=5, monthly=100；openai weekly=0；gemini/antigravity 无配置
+	// anthropic daily=5, monthly=100；openai weekly=0；zhipu/antigravity 无配置
 	svc := newSettingServiceForPlatformQuotaTest(map[string]string{
 		SettingKeyAuthSourcePlatformQuotas(source): `{"anthropic":{"daily":5,"monthly":100},"openai":{"weekly":0}}`,
 	})
@@ -126,9 +126,9 @@ func TestGetAuthSourcePlatformQuotas_OnlyConfiguredReturned(t *testing.T) {
 		t.Errorf("openai weekly want 0, got %v", oai.WeeklyLimitUSD)
 	}
 
-	// gemini / antigravity 无配置 → 不在结果中（override 语义）
-	if _, ok := got["gemini"]; ok {
-		t.Error("gemini not configured, should be absent from result")
+	// zhipu / antigravity 无配置 → 不在结果中（override 语义）
+	if _, ok := got["zhipu"]; ok {
+		t.Error("zhipu not configured, should be absent from result")
 	}
 	if _, ok := got["antigravity"]; ok {
 		t.Error("antigravity not configured, should be absent from result")

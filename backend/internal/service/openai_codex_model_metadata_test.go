@@ -123,7 +123,7 @@ func TestCodexCatalogUsesAntigravityCapabilitiesInGeminiMixedGroup(t *testing.T)
 	svc := &GatewayService{accountRepo: codexModelsVisibilityAccountRepo{
 		byGroup: map[int64][]Account{groupID: {account}},
 	}}
-	for _, platform := range []string{PlatformAntigravity, PlatformComposite, PlatformGemini} {
+	for _, platform := range []string{PlatformAntigravity, PlatformComposite} {
 		t.Run(platform, func(t *testing.T) {
 			body, err := svc.BuildCodexModelsManifestForGroup(context.Background(),
 				&Group{ID: groupID, Platform: platform}, "", []string{"gemini-custom"})
@@ -137,10 +137,10 @@ func TestCodexCatalogUsesAntigravityCapabilitiesInGeminiMixedGroup(t *testing.T)
 	}
 }
 
-func TestCodexCatalogGeminiCapabilitiesExcludeNonMixedAntigravityAccounts(t *testing.T) {
+func TestCodexCatalogAnthropicCapabilitiesExcludeNonMixedAntigravityAccounts(t *testing.T) {
 	const groupID int64 = 94
 	reasoning := true
-	native := Account{ID: 1, Platform: PlatformGemini, Type: AccountTypeAPIKey,
+	native := Account{ID: 1, Platform: PlatformAnthropic, Type: AccountTypeAPIKey,
 		Credentials: map[string]any{"model_mapping": map[string]any{"gemini-custom": "gemini-3.8-flash-high"}},
 	}
 	native.SetUpstreamModelMetadataSnapshot(UpstreamModelMetadataSnapshot{
@@ -158,7 +158,7 @@ func TestCodexCatalogGeminiCapabilitiesExcludeNonMixedAntigravityAccounts(t *tes
 			byGroup: map[int64][]Account{groupID: {native, peer}},
 		}}
 		body, err := svc.BuildCodexModelsManifestForGroup(context.Background(),
-			&Group{ID: groupID, Platform: PlatformGemini}, "", []string{"gemini-custom"})
+			&Group{ID: groupID, Platform: PlatformAnthropic}, "", []string{"gemini-custom"})
 		require.NoError(t, err)
 		model := decodeCodexManifestModels(t, body)[0]
 		require.Equal(t, float64(1_048_576), model["context_window"])
@@ -385,46 +385,46 @@ func TestBuildCodexModelsManifestForGroupUsesSyncedAccountMetadata(t *testing.T)
 	require.EqualValues(t, 1_000_000, models[0]["context_window"])
 }
 
-type openCodeGoCodexCatalogRepo struct {
+type relayCodexCatalogRepo struct {
 	AccountRepository
 	groupID   int64
 	accounts  []Account
 	platforms []string
 }
 
-func (r *openCodeGoCodexCatalogRepo) ListSchedulableByGroupID(_ context.Context, _ int64) ([]Account, error) {
+func (r *relayCodexCatalogRepo) ListSchedulableByGroupID(_ context.Context, _ int64) ([]Account, error) {
 	return nil, nil
 }
 
-func (r *openCodeGoCodexCatalogRepo) ListModelAvailabilityCandidates(_ context.Context, groupID *int64, platforms []string, _ bool) ([]Account, error) {
+func (r *relayCodexCatalogRepo) ListModelAvailabilityCandidates(_ context.Context, groupID *int64, platforms []string, _ bool) ([]Account, error) {
 	r.platforms = append([]string(nil), platforms...)
 	if groupID == nil || *groupID != r.groupID {
 		return nil, nil
 	}
 	for _, platform := range platforms {
-		if platform == PlatformOpenCodeGo {
+		if platform == PlatformDeepseek {
 			return append([]Account(nil), r.accounts...), nil
 		}
 	}
 	return nil, nil
 }
 
-// Scenario: OpenCode Go accounts contribute synced capabilities to a Composite
+// Scenario: relay accounts contribute synced capabilities to a Composite
 // manifest only when they are selected by the catalog candidate query.
-func TestBuildCodexModelsManifestForGroupMergesOpenCodeGoSyncedMetadata(t *testing.T) {
+func TestBuildCodexModelsManifestForGroupMergesRelaySyncedMetadata(t *testing.T) {
 	t.Parallel()
 
 	const groupID int64 = 742
-	const publicModel = "oc/muse-spark-1.3-contributor"
+	const publicModel = "relay/muse-spark-1.3-contributor"
 	const upstreamModel = "muse-spark-1.3-contributor"
 
 	reasoning := true
 	account := Account{
 		ID:       43,
-		Platform: PlatformOpenCodeGo,
+		Platform: PlatformDeepseek,
 		Type:     AccountTypeAPIKey,
 		Credentials: map[string]any{
-			"base_url":      "https://opencode.ai/zen/go/v1",
+			"base_url":      "https://relay.example/v1",
 			"model_mapping": map[string]any{publicModel: upstreamModel},
 		},
 	}
@@ -438,7 +438,7 @@ func TestBuildCodexModelsManifestForGroupMergesOpenCodeGoSyncedMetadata(t *testi
 			ContextWindow:            1_048_576,
 		},
 	}})
-	repo := &openCodeGoCodexCatalogRepo{groupID: groupID, accounts: []Account{account}}
+	repo := &relayCodexCatalogRepo{groupID: groupID, accounts: []Account{account}}
 	svc := &GatewayService{accountRepo: repo}
 
 	body, err := svc.BuildCodexModelsManifestForGroup(
@@ -448,7 +448,7 @@ func TestBuildCodexModelsManifestForGroupMergesOpenCodeGoSyncedMetadata(t *testi
 		[]string{publicModel},
 	)
 	require.NoError(t, err)
-	require.Contains(t, repo.platforms, PlatformOpenCodeGo)
+	require.Contains(t, repo.platforms, PlatformDeepseek)
 
 	models := decodeCodexManifestModels(t, body)
 	require.Len(t, models, 1)

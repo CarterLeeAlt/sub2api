@@ -19,6 +19,7 @@ func TestAccountHandler_Create_AnthropicAPIKeyPassthroughExtraForwarded(t *testi
 		adminSvc,
 		nil,
 		nil,
+
 		nil,
 		nil,
 		nil,
@@ -28,9 +29,7 @@ func TestAccountHandler_Create_AnthropicAPIKeyPassthroughExtraForwarded(t *testi
 		nil,
 		nil,
 		nil,
-		nil,
-		nil,
-	)
+		nil)
 
 	router := gin.New()
 	router.POST("/api/v1/admin/accounts", handler.Create)

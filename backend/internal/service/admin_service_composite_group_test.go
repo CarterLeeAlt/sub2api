@@ -27,7 +27,7 @@ func TestAdminService_CreateCompositeGroupCopiesAccountsFromConcreteGroups(t *te
 		createID: 99,
 		getByIDByID: map[int64]*Group{
 			10: {ID: 10, Platform: PlatformOpenAI},
-			20: {ID: 20, Platform: PlatformGemini},
+			20: {ID: 20, Platform: PlatformAntigravity},
 		},
 		getAccountIDsByGroupIDsFn: func(groupIDs []int64) ([]int64, error) {
 			copiedFrom = append([]int64{}, groupIDs...)
@@ -141,7 +141,7 @@ func TestAdminService_CreateAccountAllowsCompositeGroupAssignment(t *testing.T) 
 func TestAdminService_UpdateAccountAllowsCompositeGroupAssignment(t *testing.T) {
 	accountRepo := &accountRepoStubForBulkUpdate{
 		getByIDAccounts: map[int64]*Account{
-			7: {ID: 7, Platform: PlatformGemini, Type: AccountTypeAPIKey, Status: StatusActive, Extra: map[string]any{}},
+			7: {ID: 7, Platform: PlatformAntigravity, Type: AccountTypeAPIKey, Status: StatusActive, Extra: map[string]any{}},
 		},
 	}
 	groupRepo := &groupRepoStubForAdmin{
@@ -175,16 +175,16 @@ func TestAdminService_CompositeModelsListCandidatesIncludeConcreteAccountMapping
 			},
 			{
 				ID:       2,
-				Platform: PlatformGemini,
+				Platform: PlatformAntigravity,
 				Credentials: map[string]any{
 					"model_mapping": map[string]any{"gemini-custom": "gemini-2.5-flash"},
 				},
 			},
 			{
 				ID:       3,
-				Platform: PlatformKimi,
+				Platform: PlatformZhipu,
 				Credentials: map[string]any{
-					"model_mapping": map[string]any{"kimi-custom": "kimi-k2"},
+					"model_mapping": map[string]any{"glm-custom": "glm-5.2"},
 				},
 			},
 		},
@@ -201,7 +201,7 @@ func TestAdminService_CompositeModelsListCandidatesIncludeConcreteAccountMapping
 	require.NoError(t, err)
 	require.Contains(t, candidates, "gpt-custom")
 	require.Contains(t, candidates, "gemini-custom")
-	require.Contains(t, candidates, "kimi-custom")
+	require.Contains(t, candidates, "glm-custom")
 	require.Contains(t, candidates, "gpt-5.5")
 	require.Contains(t, candidates, "gemini-2.5-flash")
 }
@@ -213,7 +213,7 @@ func TestAdminService_CNProviderModelsListCandidatesKeepClaudeDefaults(t *testin
 	for _, model := range claude.DefaultModels {
 		want = append(want, model.ID)
 	}
-	for _, platform := range []string{PlatformKimi, PlatformZhipu, PlatformDeepseek, PlatformMiniMax} {
+	for _, platform := range []string{PlatformZhipu, PlatformDeepseek} {
 		require.Equal(t, want, defaultModelsListCandidateIDs(platform), "platform=%s", platform)
 	}
 }

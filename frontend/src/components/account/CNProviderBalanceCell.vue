@@ -71,7 +71,7 @@ const props = defineProps<{
 
 const { t } = useI18n()
 
-// 仅 kimi / deepseek payg 账号有公开余额端点（智谱 payg 无）。
+// DeepSeek payg 账号有公开余额端点；智谱 payg 依赖响应式限额处理。
 const visible = computed(() => cnBalanceCellVisible(props.account))
 
 const loading = ref(false)

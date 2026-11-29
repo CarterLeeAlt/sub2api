@@ -99,7 +99,6 @@ describe('ccswitchImport utils', () => {
 
   it.each([
     { platform: 'anthropic' as GroupPlatform, clientType: 'claude' as const, app: 'claude' },
-    { platform: 'gemini' as GroupPlatform, clientType: 'gemini' as const, app: 'gemini' }
   ])('does not add a model parameter for $platform imports', ({ platform, clientType, app }) => {
     const params = paramsFromDeeplink(
       buildCcSwitchImportDeeplink({
@@ -150,12 +149,12 @@ describe('CC Switch usage script', () => {
   })
 
   it('works against the endpoint every platform import stores', () => {
-    for (const platform of ['anthropic', 'openai', 'grok', 'gemini'] as GroupPlatform[]) {
+    for (const platform of ['anthropic', 'openai', 'grok'] as GroupPlatform[]) {
       const endpoint = paramsFromDeeplink(
         buildCcSwitchImportDeeplink({
           baseUrl: 'https://api.example.com',
           platform,
-          clientType: platform === 'gemini' ? 'gemini' : 'claude',
+          clientType: 'claude',
           providerName: 'Sub2API',
           apiKey: 'sk-test',
           usageScript: CC_SWITCH_USAGE_SCRIPT

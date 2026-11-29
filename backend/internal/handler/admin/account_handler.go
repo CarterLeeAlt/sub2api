@@ -23,11 +23,9 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/antigravity"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/claude"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
-	"github.com/Wei-Shaw/sub2api/internal/pkg/geminicli"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
-	"github.com/Wei-Shaw/sub2api/internal/pkg/typesafe"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/xai"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 
@@ -53,7 +51,6 @@ type AccountHandler struct {
 	adminService            service.AdminService
 	oauthService            *service.OAuthService
 	openaiOAuthService      *service.OpenAIOAuthService
-	geminiOAuthService      *service.GeminiOAuthService
 	antigravityOAuthService *service.AntigravityOAuthService
 	grokOAuthService        service.GrokOAuthTokenService
 	rateLimitService        *service.RateLimitService
@@ -68,7 +65,6 @@ type AccountHandler struct {
 	upstreamBillingProbe    *service.UpstreamBillingProbeService
 	ollamaCloudUsage        *service.OllamaCloudUsageService
 	cfg                     *config.Config
-	opencodeGoUsage         *service.OpenCodeGoUsageService
 }
 
 // SetUpstreamBillingProbeService attaches the optional remote billing probe service.
@@ -80,16 +76,11 @@ func (h *AccountHandler) SetOllamaCloudUsageService(usage *service.OllamaCloudUs
 	h.ollamaCloudUsage = usage
 }
 
-func (h *AccountHandler) SetOpenCodeGoUsageService(usage *service.OpenCodeGoUsageService) {
-	h.opencodeGoUsage = usage
-}
-
 // NewAccountHandler creates a new admin account handler
 func NewAccountHandler(
 	adminService service.AdminService,
 	oauthService *service.OAuthService,
 	openaiOAuthService *service.OpenAIOAuthService,
-	geminiOAuthService *service.GeminiOAuthService,
 	antigravityOAuthService *service.AntigravityOAuthService,
 	grokOAuthService service.GrokOAuthTokenService,
 	rateLimitService *service.RateLimitService,
@@ -105,7 +96,6 @@ func NewAccountHandler(
 		adminService:            adminService,
 		oauthService:            oauthService,
 		openaiOAuthService:      openaiOAuthService,
-		geminiOAuthService:      geminiOAuthService,
 		antigravityOAuthService: antigravityOAuthService,
 		grokOAuthService:        grokOAuthService,
 		rateLimitService:        rateLimitService,
@@ -124,7 +114,7 @@ type CreateAccountRequest struct {
 	ModelCatalog            *service.ModelCatalogEdit `json:"model_catalog"`
 	Name                    string                    `json:"name" binding:"required"`
 	Notes                   *string                   `json:"notes"`
-	Platform                string                    `json:"platform" binding:"required"`
+	Platform                string                    `json:"platform" binding:"required,concrete_platform"`
 	Type                    string                    `json:"type" binding:"required,oneof=oauth setup-token apikey upstream bedrock service_account"`
 	Credentials             map[string]any            `json:"credentials" binding:"required"`
 	Extra                   map[string]any            `json:"extra"`
@@ -698,12 +688,6 @@ func (h *AccountHandler) List(c *gin.Context) {
 				return
 			}
 		}
-		if h.opencodeGoUsage != nil {
-			if err := h.opencodeGoUsage.ResolveOpenCodeGoUsageAccounts(c.Request.Context(), accountPointers); err != nil {
-				response.ErrorFrom(c, err)
-				return
-			}
-		}
 	}
 
 	// Get current concurrency counts for all accounts
@@ -959,12 +943,6 @@ func (h *AccountHandler) GetByID(c *gin.Context) {
 	}
 	if h.ollamaCloudUsage != nil {
 		if err := h.ollamaCloudUsage.ResolveAccounts(c.Request.Context(), []*service.Account{account}); err != nil {
-			response.ErrorFrom(c, err)
-			return
-		}
-	}
-	if h.opencodeGoUsage != nil {
-		if err := h.opencodeGoUsage.ResolveOpenCodeGoUsageAccounts(c.Request.Context(), []*service.Account{account}); err != nil {
 			response.ErrorFrom(c, err)
 			return
 		}
@@ -1444,18 +1422,6 @@ func (h *AccountHandler) refreshSingleAccount(ctx context.Context, account *serv
 
 		service.AfterAccountCommit(ctx, func(committed context.Context) { h.adminService.EnsureOpenAIPrivacy(committed, updated) })
 		return updated, "", nil
-	} else if account.Platform == service.PlatformGemini {
-		tokenInfo, err := h.geminiOAuthService.RefreshAccountToken(ctx, account)
-		if err != nil {
-			return nil, "", fmt.Errorf("failed to refresh credentials: %w", err)
-		}
-
-		newCredentials = h.geminiOAuthService.BuildAccountCredentials(tokenInfo)
-		for k, v := range account.Credentials {
-			if _, exists := newCredentials[k]; !exists {
-				newCredentials[k] = v
-			}
-		}
 	} else if account.Platform == service.PlatformAntigravity {
 		tokenInfo, err := h.antigravityOAuthService.RefreshAccountToken(ctx, account)
 		if err != nil {
@@ -2972,50 +2938,6 @@ func (h *AccountHandler) respondAvailableModels(c *gin.Context, account *service
 		return
 	}
 
-	// Handle Gemini accounts
-	if account.IsGemini() {
-		// Consumer Google One OAuth still uses the legacy Gemini CLI / Code
-		// Assist channel. Do not advertise newer 3.x or image models that the
-		// channel cannot serve.
-		if account.IsOAuth() {
-			if account.IsGeminiGoogleOne() {
-				response.Success(c, geminicli.GoogleOneModels)
-				return
-			}
-			response.Success(c, geminicli.DefaultModels)
-			return
-		}
-
-		// For API Key accounts: return models based on model_mapping
-		mapping := account.GetModelMapping()
-		if len(mapping) == 0 {
-			response.Success(c, geminicli.DefaultModels)
-			return
-		}
-
-		var models []geminicli.Model
-		for requestedModel := range mapping {
-			var found bool
-			for _, dm := range geminicli.DefaultModels {
-				if dm.ID == requestedModel {
-					models = append(models, dm)
-					found = true
-					break
-				}
-			}
-			if !found {
-				models = append(models, geminicli.Model{
-					ID:          requestedModel,
-					Type:        "model",
-					DisplayName: requestedModel,
-					CreatedAt:   "",
-				})
-			}
-		}
-		response.Success(c, models)
-		return
-	}
-
 	// Explicit account mappings expose their request-side names to connectivity tests.
 	if account.Platform == service.PlatformAntigravity {
 		response.Success(c, antigravityAccountTestModels(account.Credentials["model_mapping"]))
@@ -3069,12 +2991,6 @@ func (h *AccountHandler) respondAvailableModels(c *gin.Context, account *service
 			})
 		}
 		response.Success(c, models)
-		return
-	}
-
-	// TypeSafe accounts serve only the native System One model.
-	if account.IsTypeSafe() {
-		response.Success(c, []claude.Model{{ID: typesafe.JevLatestModel, Type: "model", DisplayName: typesafe.JevLatestModel}})
 		return
 	}
 
@@ -3315,167 +3231,6 @@ func (h *AccountHandler) SetPrivacy(c *gin.Context) {
 		return
 	}
 	response.Success(c, h.buildAccountResponseWithRuntime(c.Request.Context(), updated))
-}
-
-// RefreshTier handles refreshing Google One tier for a single account
-// POST /api/v1/admin/accounts/:id/refresh-tier
-func (h *AccountHandler) RefreshTier(c *gin.Context) {
-	accountID, err := strconv.ParseInt(c.Param("id"), 10, 64)
-	if err != nil {
-		response.BadRequest(c, "Invalid account ID")
-		return
-	}
-
-	ctx := c.Request.Context()
-	account, err := h.adminService.GetAccount(ctx, accountID)
-	if err != nil {
-		response.NotFound(c, "Account not found")
-		return
-	}
-
-	if account.Platform != service.PlatformGemini || account.Type != service.AccountTypeOAuth {
-		response.BadRequest(c, "Only Gemini OAuth accounts support tier refresh")
-		return
-	}
-
-	oauthType, _ := account.Credentials["oauth_type"].(string)
-	if oauthType != "google_one" {
-		response.BadRequest(c, "Only google_one OAuth accounts support tier refresh")
-		return
-	}
-
-	tierID, extra, creds, err := h.geminiOAuthService.RefreshAccountGoogleOneTier(ctx, account)
-	if err != nil {
-		response.ErrorFrom(c, err)
-		return
-	}
-
-	_, updateErr := h.adminService.UpdateAccount(ctx, accountID, &service.UpdateAccountInput{
-		Credentials: creds,
-		Extra:       extra,
-	})
-	if updateErr != nil {
-		response.ErrorFrom(c, updateErr)
-		return
-	}
-
-	response.Success(c, gin.H{
-		"tier_id":             tierID,
-		"storage_info":        extra,
-		"drive_storage_limit": extra["drive_storage_limit"],
-		"drive_storage_usage": extra["drive_storage_usage"],
-		"updated_at":          extra["drive_tier_updated_at"],
-	})
-}
-
-// BatchRefreshTierRequest represents batch tier refresh request
-type BatchRefreshTierRequest struct {
-	AccountIDs []int64 `json:"account_ids"`
-}
-
-// BatchRefreshTier handles batch refreshing Google One tier
-// POST /api/v1/admin/accounts/batch-refresh-tier
-func (h *AccountHandler) BatchRefreshTier(c *gin.Context) {
-	var req BatchRefreshTierRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		req = BatchRefreshTierRequest{}
-	}
-
-	ctx := c.Request.Context()
-	accounts := make([]*service.Account, 0)
-
-	if len(req.AccountIDs) == 0 {
-		allAccounts, _, err := h.adminService.ListAccounts(ctx, 1, 10000, "gemini", "oauth", "", "", 0, "", "name", "asc")
-		if err != nil {
-			response.ErrorFrom(c, err)
-			return
-		}
-		for i := range allAccounts {
-			acc := &allAccounts[i]
-			oauthType, _ := acc.Credentials["oauth_type"].(string)
-			if oauthType == "google_one" {
-				accounts = append(accounts, acc)
-			}
-		}
-	} else {
-		fetched, err := h.adminService.GetAccountsByIDs(ctx, req.AccountIDs)
-		if err != nil {
-			response.ErrorFrom(c, err)
-			return
-		}
-
-		for _, acc := range fetched {
-			if acc == nil {
-				continue
-			}
-			if acc.Platform != service.PlatformGemini || acc.Type != service.AccountTypeOAuth {
-				continue
-			}
-			oauthType, _ := acc.Credentials["oauth_type"].(string)
-			if oauthType != "google_one" {
-				continue
-			}
-			accounts = append(accounts, acc)
-		}
-	}
-
-	const maxConcurrency = 10
-	g, gctx := errgroup.WithContext(ctx)
-	g.SetLimit(maxConcurrency)
-
-	var mu sync.Mutex
-	var successCount, failedCount int
-	var errors []gin.H
-
-	for _, account := range accounts {
-		acc := account // 闭包捕获
-		g.Go(func() error {
-			_, extra, creds, err := h.geminiOAuthService.RefreshAccountGoogleOneTier(gctx, acc)
-			if err != nil {
-				mu.Lock()
-				failedCount++
-				errors = append(errors, gin.H{
-					"account_id": acc.ID,
-					"error":      err.Error(),
-				})
-				mu.Unlock()
-				return nil
-			}
-
-			_, updateErr := h.adminService.UpdateAccount(gctx, acc.ID, &service.UpdateAccountInput{
-				Credentials: creds,
-				Extra:       extra,
-			})
-
-			mu.Lock()
-			if updateErr != nil {
-				failedCount++
-				errors = append(errors, gin.H{
-					"account_id": acc.ID,
-					"error":      updateErr.Error(),
-				})
-			} else {
-				successCount++
-			}
-			mu.Unlock()
-
-			return nil
-		})
-	}
-
-	if err := g.Wait(); err != nil {
-		response.ErrorFrom(c, err)
-		return
-	}
-
-	results := gin.H{
-		"total":   len(accounts),
-		"success": successCount,
-		"failed":  failedCount,
-		"errors":  errors,
-	}
-
-	response.Success(c, results)
 }
 
 // GetAntigravityDefaultModelMapping 获取 Antigravity 平台的默认模型映射

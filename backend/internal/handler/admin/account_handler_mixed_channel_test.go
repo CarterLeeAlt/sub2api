@@ -36,7 +36,7 @@ func TestBulkUpdatePreviewIncludesAllTargets(t *testing.T) {
 		svc.accounts = append(svc.accounts, service.Account{ID: int64(i), Platform: "openai", Type: "oauth"})
 	}
 	svc.accounts[500].Platform, svc.accounts[500].Type = "anthropic", "apikey"
-	h := NewAccountHandler(svc, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	h := newTestAccountHandler(svc)
 	router := gin.New()
 	router.POST("/preview", h.PreviewBulkUpdate)
 	for _, body := range []string{`{"filters":{}}`, `{"account_ids":[1,501]}`} {
@@ -61,7 +61,7 @@ func TestBulkUpdatePreviewIncludesAllTargets(t *testing.T) {
 func setupAccountMixedChannelRouter(adminSvc *stubAdminService) *gin.Engine {
 	gin.SetMode(gin.TestMode)
 	router := gin.New()
-	accountHandler := NewAccountHandler(adminSvc, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	accountHandler := newTestAccountHandler(adminSvc)
 	router.POST("/api/v1/admin/accounts/check-mixed-channel", accountHandler.CheckMixedChannel)
 	router.POST("/api/v1/admin/accounts", accountHandler.Create)
 	router.PUT("/api/v1/admin/accounts/:id", accountHandler.Update)

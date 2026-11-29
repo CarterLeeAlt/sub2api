@@ -26,7 +26,7 @@ type scopedUserResponses struct {
 func scopedUserFixture() *service.User {
 	return &service.User{
 		ID: 7, Email: "user@example.com", Username: "测试用户", Role: "user", Status: "active",
-		Balance: 123, FrozenBalance: 12, TotalRecharged: 456, Notes: "内部敏感备注",
+		Balance: 123, TotalRecharged: 456, Notes: "内部敏感备注",
 		AllowedGroups: []int64{3}, RestrictPublicGroups: true, GroupRates: map[int64]float64{3: 0.8},
 		APIKeys: []service.APIKey{{ID: 8, Key: "绝不返回的用户密钥"}},
 		Subscriptions: []service.UserSubscription{{ID: 2, DailyUsageUSD: 11, WeeklyUsageUSD: 22, MonthlyUsageUSD: 33,
@@ -109,7 +109,7 @@ func TestScopedAdminUserResponsesRequireIndependentPermissions(t *testing.T) {
 					for _, field := range []string{"subscriptions", "api_keys", "notes", "balance_notify_threshold", "balance_notify_extra_emails"} {
 						require.NotContains(t, data, field)
 					}
-					for _, field := range []string{"balance", "frozen_balance", "total_recharged"} {
+					for _, field := range []string{"balance", "total_recharged"} {
 						require.Equal(t, tc.name == "同时授权余额", data[field] != nil, field)
 					}
 					for _, field := range []string{"allowed_groups", "restrict_public_groups", "group_rates"} {

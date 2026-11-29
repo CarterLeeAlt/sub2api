@@ -162,10 +162,10 @@ func TestAdminService_CreateUser_SnapshotsDefaultPlatformQuotas(t *testing.T) {
 		SettingKeyDefaultPlatformQuotas: `{
 			"openai": {"daily": 100, "weekly": 700, "monthly": 3000},
 			"anthropic": {"daily": 100},
-			"gemini": {"daily": 500},
+			"zhipu": {"daily": 500},
 			"antigravity": {"daily": 500},
 			"grok": {"daily": 0},
-			"cline": {},
+			"unsupported": {},
 			"deepseek": null
 		}`,
 		SettingKeyAuthSourceDefaultEmailGrantOnSignup: "true",
@@ -191,7 +191,7 @@ func TestAdminService_CreateUser_SnapshotsDefaultPlatformQuotas(t *testing.T) {
 	require.Equal(t, 700.0, *records["openai"].WeeklyLimitUSD)
 	require.Equal(t, 3000.0, *records["openai"].MonthlyLimitUSD)
 	require.Equal(t, 100.0, *records["anthropic"].DailyLimitUSD)
-	require.Equal(t, 500.0, *records["gemini"].DailyLimitUSD)
+	require.Equal(t, 500.0, *records["zhipu"].DailyLimitUSD)
 	require.Equal(t, 500.0, *records["antigravity"].DailyLimitUSD)
 	require.NotNil(t, records["grok"].DailyLimitUSD, "zero is an explicit limit")
 	require.Zero(t, *records["grok"].DailyLimitUSD)

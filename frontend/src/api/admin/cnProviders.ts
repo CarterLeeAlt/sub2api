@@ -1,5 +1,5 @@
 /**
- * Admin CN providers (Kimi / Zhipu / DeepSeek) API endpoints.
+ * Admin CN providers (Zhipu / DeepSeek) API endpoints.
  * Coding-plan rolling-window quota probe + payg balance probe.
  */
 
@@ -12,7 +12,7 @@ export interface CNQuotaTier {
   reset_at?: string
 }
 
-/** 额度探测结果（Coding Plan / OpenCode Go / Command Code），对齐后端 CNProviderQuotaProbeResult。 */
+/** 智谱 Coding Plan 额度探测结果，对齐后端 CNProviderQuotaProbeResult。 */
 export interface CNProviderQuotaProbeResult {
   provider: string
   source?: string
@@ -24,8 +24,6 @@ export interface CNProviderQuotaProbeResult {
   fetched_at: number
   persisted: boolean
   error?: string
-  /** 同一次探测得到的余额（Command Code 积分与窗口同源），其余供应商为空。 */
-  balance?: CNProviderBalanceResult
 }
 
 /** 单币种余额明细（deepseek 双币种账号含 CNY + USD 两条）。 */
@@ -34,7 +32,7 @@ export interface CNProviderBalanceEntry {
   balance: number
 }
 
-/** payg 余额探测结果（kimi / deepseek），对齐后端 CNProviderBalanceResult。 */
+/** DeepSeek payg 余额探测结果，对齐后端 CNProviderBalanceResult。 */
 export interface CNProviderBalanceResult {
   provider: string
   success: boolean

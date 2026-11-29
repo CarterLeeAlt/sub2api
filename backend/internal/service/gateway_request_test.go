@@ -146,7 +146,7 @@ func TestParseGatewayRequest_GeminiContents(t *testing.T) {
 			{"role": "user", "parts": [{"text": "How are you?"}]}
 		]
 	}`)
-	parsed, err := ParseGatewayRequest(NewRequestBodyRef(body), domain.PlatformGemini)
+	parsed, err := ParseGatewayRequest(NewRequestBodyRef(body), "gemini")
 	require.NoError(t, err)
 	require.Len(t, gjson.ParseBytes(parsed.MessagesRaw()).Array(), 3, "should parse contents as Messages")
 	require.False(t, parsed.HasSystem, "Gemini format should not set HasSystem")
@@ -162,7 +162,7 @@ func TestParseGatewayRequest_GeminiSystemInstruction(t *testing.T) {
 			{"role": "user", "parts": [{"text": "Hello"}]}
 		]
 	}`)
-	parsed, err := ParseGatewayRequest(NewRequestBodyRef(body), domain.PlatformGemini)
+	parsed, err := ParseGatewayRequest(NewRequestBodyRef(body), "gemini")
 	require.NoError(t, err)
 	system := gjson.ParseBytes(parsed.SystemRaw())
 	require.True(t, system.IsArray(), "should parse systemInstruction.parts as System")
@@ -176,7 +176,7 @@ func TestParseGatewayRequest_GeminiWithModel(t *testing.T) {
 		"model": "gemini-2.5-pro",
 		"contents": [{"role": "user", "parts": [{"text": "test"}]}]
 	}`)
-	parsed, err := ParseGatewayRequest(NewRequestBodyRef(body), domain.PlatformGemini)
+	parsed, err := ParseGatewayRequest(NewRequestBodyRef(body), "gemini")
 	require.NoError(t, err)
 	require.Equal(t, "gemini-2.5-pro", parsed.Model)
 	require.Len(t, gjson.ParseBytes(parsed.MessagesRaw()).Array(), 1)
@@ -189,7 +189,7 @@ func TestParseGatewayRequest_GeminiIgnoresAnthropicFields(t *testing.T) {
 		"messages": [{"role": "user", "content": "ignored"}],
 		"contents": [{"role": "user", "parts": [{"text": "real content"}]}]
 	}`)
-	parsed, err := ParseGatewayRequest(NewRequestBodyRef(body), domain.PlatformGemini)
+	parsed, err := ParseGatewayRequest(NewRequestBodyRef(body), "gemini")
 	require.NoError(t, err)
 	require.False(t, parsed.HasSystem, "Gemini protocol should not parse Anthropic system field")
 	require.Nil(t, parsed.SystemRaw(), "no systemInstruction = nil System")
@@ -198,14 +198,14 @@ func TestParseGatewayRequest_GeminiIgnoresAnthropicFields(t *testing.T) {
 
 func TestParseGatewayRequest_GeminiEmptyContents(t *testing.T) {
 	body := []byte(`{"contents": []}`)
-	parsed, err := ParseGatewayRequest(NewRequestBodyRef(body), domain.PlatformGemini)
+	parsed, err := ParseGatewayRequest(NewRequestBodyRef(body), "gemini")
 	require.NoError(t, err)
 	require.Empty(t, gjson.ParseBytes(parsed.MessagesRaw()).Array())
 }
 
 func TestParseGatewayRequest_GeminiNoContents(t *testing.T) {
 	body := []byte(`{"model": "gemini-2.5-flash"}`)
-	parsed, err := ParseGatewayRequest(NewRequestBodyRef(body), domain.PlatformGemini)
+	parsed, err := ParseGatewayRequest(NewRequestBodyRef(body), "gemini")
 	require.NoError(t, err)
 	require.Nil(t, parsed.MessagesRaw())
 	require.Equal(t, "gemini-2.5-flash", parsed.Model)

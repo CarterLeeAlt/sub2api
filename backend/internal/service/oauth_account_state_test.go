@@ -68,7 +68,7 @@ func TestOAuthDelayedGatewayErrorDoesNotDisableNewCredentials(t *testing.T) {
 			latest := *old
 			latest.Credentials = map[string]any{"access_token": "new", "refresh_token": "new-refresh"}
 			repo := &oauthStateRepoStub{refreshAPIAccountRepo: refreshAPIAccountRepo{account: &latest}}
-			limits := NewRateLimitService(repo, nil, &config.Config{}, nil, nil)
+			limits := NewRateLimitService(repo, nil, &config.Config{}, nil)
 			gateway := &OpenAIGatewayService{accountRepo: repo, rateLimitService: limits}
 			require.False(t, gateway.handleOpenAIAccountUpstreamError(context.Background(), old, http.StatusUnauthorized, nil, []byte(`{"error":{"code":"token_invalidated"}}`)))
 			require.Equal(t, StatusActive, latest.Status)
@@ -80,7 +80,7 @@ func TestOAuthDelayedGatewayErrorDoesNotDisableNewCredentials(t *testing.T) {
 func TestOAuthClaude401RequestsRefreshBeforeExpiry(t *testing.T) {
 	a := &Account{ID: 43, Platform: PlatformAnthropic, Type: AccountTypeOAuth, Status: StatusActive, Credentials: map[string]any{"access_token": "bad", "refresh_token": "refresh", "expires_at": time.Now().Add(7 * time.Hour).Format(time.RFC3339)}}
 	repo := &oauthStateRepoStub{refreshAPIAccountRepo: refreshAPIAccountRepo{account: a}}
-	limits := NewRateLimitService(repo, nil, &config.Config{}, nil, nil)
+	limits := NewRateLimitService(repo, nil, &config.Config{}, nil)
 	require.True(t, limits.HandleUpstreamError(context.Background(), a, 401, nil, []byte(`{"error":{"message":"invalid access token"}}`)))
 	require.True(t, NewClaudeTokenRefresher(nil).NeedsRefresh(a, time.Minute))
 	executor := &refreshAPIExecutorStub{needsRefresh: true, credentials: map[string]any{"access_token": "valid", "refresh_token": "rotated", "expires_at": time.Now().Add(time.Hour).Format(time.RFC3339)}}
@@ -97,7 +97,7 @@ func TestOAuthAuthenticationFailureSurvivesClientCancellation(t *testing.T) {
 		t.Run(platform, func(t *testing.T) {
 			a := &Account{ID: 44, Platform: platform, Type: AccountTypeOAuth, Status: StatusActive, Credentials: map[string]any{"access_token": "rejected", "refresh_token": "refresh"}}
 			repo := &oauthStateRepoStub{refreshAPIAccountRepo: refreshAPIAccountRepo{account: a}}
-			limits := NewRateLimitService(repo, nil, &config.Config{}, nil, nil)
+			limits := NewRateLimitService(repo, nil, &config.Config{}, nil)
 			ctx, cancel := context.WithCancel(context.Background())
 			cancel()
 			handled, applied := limits.handleOAuthAuthenticationFailure(ctx, a, http.StatusUnauthorized, []byte(`{"error":{"message":"invalid access token"}}`))

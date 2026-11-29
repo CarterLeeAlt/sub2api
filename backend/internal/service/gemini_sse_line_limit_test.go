@@ -1,14 +1,16 @@
+//go:build unit
+
 package service
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/gin-gonic/gin"
@@ -21,24 +23,13 @@ import (
 func TestGeminiStreamsRejectOversizedUpstreamLines(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	cfg := &config.Config{Gateway: config.GatewayConfig{MaxLineSize: 256}}
-	svc := &GeminiMessagesCompatService{cfg: cfg}
+	svc := &AntigravityGatewayService{settingService: &SettingService{cfg: cfg}}
 	oversized := `data: {"candidates":[{"content":{"parts":[{"text":"` + strings.Repeat("x", 4096)
 
 	run := map[string]func(c *gin.Context, resp *http.Response) error{
 		"native": func(c *gin.Context, resp *http.Response) error {
-			_, err := svc.handleNativeStreamingResponse(c, resp, time.Now(), false, &Account{ID: 1}, "")
-			return err
-		},
-		"messages": func(c *gin.Context, resp *http.Response) error {
-			_, err := svc.handleStreamingResponse(c, resp, time.Now(), "gemini-2.5-pro")
-			return err
-		},
-		"chat_completions": func(c *gin.Context, resp *http.Response) error {
-			_, err := svc.handleChatCompletionsStreamingResponseFromGemini(c, resp, time.Now(), "gemini-2.5-pro", false, false)
-			return err
-		},
-		"collector": func(_ *gin.Context, resp *http.Response) error {
-			_, _, _, err := collectGeminiSSEObserved(cfg, resp.Body, false, nil)
+			svc.httpUpstream = &geminiCompatHTTPUpstreamStub{response: resp}
+			_, err := svc.forwardGeminiProxy(context.Background(), c, geminiSignalTestAccount(), "gemini-2.5-pro", "streamGenerateContent", true, []byte(`{"contents":[{"parts":[{"text":"hi"}]}]}`))
 			return err
 		},
 	}

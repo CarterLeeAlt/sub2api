@@ -61,7 +61,7 @@ func TestAccountHandlerBatchUsageReadStatus(t *testing.T) {
 			if tc.cancelRequest {
 				repo.cancel = cancel
 			}
-			usage := service.NewAccountUsageService(repo, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+			usage := service.NewAccountUsageService(repo, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 			handler := &AccountHandler{accountUsageService: usage}
 			auditRepo := &batchUsageAuditRepo{}
 			audit := service.NewAuditLogService(auditRepo, nil)

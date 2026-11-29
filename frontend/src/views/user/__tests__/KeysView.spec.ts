@@ -9,7 +9,6 @@ import KeysView from '../KeysView.vue'
 const {
   listKeys,
   updateKey,
-  refreshBatchImageAccess,
   getDashboardApiKeysUsage,
   getAvailableGroups,
   getUserGroupRates,
@@ -21,7 +20,6 @@ const {
 } = vi.hoisted(() => ({
   listKeys: vi.fn(),
   updateKey: vi.fn(),
-  refreshBatchImageAccess: vi.fn(),
   getDashboardApiKeysUsage: vi.fn(),
   getAvailableGroups: vi.fn(),
   getUserGroupRates: vi.fn(),
@@ -80,10 +78,6 @@ vi.mock('@/stores/app', () => ({
     showError,
     showSuccess,
   }),
-}))
-
-vi.mock('@/composables/useBatchImageAccess', () => ({
-  useBatchImageAccess: () => ({ refreshBatchImageAccess }),
 }))
 
 vi.mock('@/stores/onboarding', () => ({
@@ -277,7 +271,6 @@ describe('user KeysView column settings', () => {
     listKeys.mockReset()
     updateKey.mockReset()
     vi.mocked(keysAPI.create).mockReset()
-    refreshBatchImageAccess.mockReset().mockResolvedValue(false)
     getDashboardApiKeysUsage.mockReset()
     getAvailableGroups.mockReset()
     getUserGroupRates.mockReset()
@@ -402,7 +395,6 @@ describe('user KeysView column settings', () => {
     await flushPromises()
     expect(listKeys).toHaveBeenCalledTimes(2)
     expect(table.props('selectedKeys')).toEqual([2])
-    expect(refreshBatchImageAccess).toHaveBeenCalledWith(true)
     wrapper.unmount()
   })
 
@@ -565,7 +557,7 @@ describe('user KeysView column settings', () => {
   })
 
   describe('create provider selection', () => {
-    const platforms = ['anthropic', 'openai', 'kimi', 'zhipu', 'deepseek', 'minimax', 'gemini', 'grok', 'antigravity', 'composite', 'opencode_go', 'typesafe']
+    const platforms = ['anthropic', 'openai', 'zhipu', 'deepseek', 'grok', 'antigravity', 'composite']
     const availableGroups = platforms.map((platform, index) => ({
       id: index + 1,
       // Deliberately ambiguous names: classification must follow the platform.
@@ -594,10 +586,10 @@ describe('user KeysView column settings', () => {
       await chooseProvider(wrapper, 'openai')
       expect(optionIds(wrapper)).toEqual([2])
       await chooseProvider(wrapper, 'domestic')
-      expect(optionIds(wrapper)).toEqual([3, 4, 5, 6])
+      expect(optionIds(wrapper)).toEqual([3, 4])
       await chooseProvider(wrapper, 'other')
-      expect(optionIds(wrapper)).toEqual([7, 8, 9, 10, 11, 12])
-      expect(wrapper.findAllComponents({ name: 'Select' })[0].props('options')).toHaveLength(14)
+      expect(optionIds(wrapper)).toEqual([5, 6, 7])
+      expect(wrapper.findAllComponents({ name: 'Select' })[0].props('options')).toHaveLength(platforms.length + 2)
     })
 
     it('clears the previous group on provider change and submits only the newly selected group', async () => {
@@ -610,12 +602,12 @@ describe('user KeysView column settings', () => {
       expect(keysAPI.create).not.toHaveBeenCalled()
       expect(showError).toHaveBeenCalledWith('keys.groupRequired')
 
-      await groupSelect(wrapper).vm.$emit('update:modelValue', 5)
-      vi.mocked(keysAPI.create).mockResolvedValue({ ...createApiKey(), group_id: 5 })
+      await groupSelect(wrapper).vm.$emit('update:modelValue', 4)
+      vi.mocked(keysAPI.create).mockResolvedValue({ ...createApiKey(), group_id: 4 })
       await wrapper.get('#key-form').trigger('submit')
       await flushPromises()
       expect(keysAPI.create).toHaveBeenCalledOnce()
-      expect(vi.mocked(keysAPI.create).mock.calls[0].slice(0, 2)).toEqual(['My key', 5])
+      expect(vi.mocked(keysAPI.create).mock.calls[0].slice(0, 2)).toEqual(['My key', 4])
     })
 
     it('submits the precise custom expiration on creation', async () => {
@@ -632,11 +624,11 @@ describe('user KeysView column settings', () => {
     })
 
     it('defaults to a provider with available groups and disables empty categories', async () => {
-      getAvailableGroups.mockResolvedValue([availableGroups[5]])
+      getAvailableGroups.mockResolvedValue([availableGroups[3]])
       const wrapper = await openCreate()
       expect(wrapper.get<HTMLInputElement>('input[value="domestic"]').element.checked).toBe(true)
       expect(wrapper.get<HTMLInputElement>('input[value="anthropic"]').element.disabled).toBe(true)
-      expect(optionIds(wrapper)).toEqual([6])
+      expect(optionIds(wrapper)).toEqual([4])
     })
 
     it('shows the empty state when no groups are available', async () => {
@@ -668,7 +660,7 @@ describe('user KeysView column settings', () => {
       await wrapper.get('[data-test="close-dialog"]').trigger('click')
       await getButtonByText(wrapper, 'common.edit').trigger('click')
       expect(wrapper.find('[data-tour="key-form-provider"]').exists()).toBe(false)
-      expect(optionIds(wrapper)).toHaveLength(12)
+      expect(optionIds(wrapper)).toHaveLength(platforms.length)
     })
   })
 

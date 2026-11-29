@@ -30,19 +30,19 @@ func TestCheckErrorPolicy_401_DBFallback_Escalates(t *testing.T) {
 	// but DB account has a previous 401 record.
 	// Non-Antigravity: should escalate to ErrorPolicyNone (second 401 = permanent error).
 	// Antigravity: skips escalation logic (401 handled by applyErrorPolicy rules).
-	t.Run("gemini_escalates", func(t *testing.T) {
+	t.Run("anthropic_escalates", func(t *testing.T) {
 		repo := &dbFallbackRepoStub{
 			dbAccount: &Account{
 				ID:                      20,
 				TempUnschedulableReason: `{"status_code":401,"until_unix":1735689600}`,
 			},
 		}
-		svc := NewRateLimitService(repo, nil, &config.Config{}, nil, nil)
+		svc := NewRateLimitService(repo, nil, &config.Config{}, nil)
 
 		account := &Account{
 			ID:                      20,
 			Type:                    AccountTypeOAuth,
-			Platform:                PlatformGemini,
+			Platform:                PlatformAnthropic,
 			TempUnschedulableReason: "",
 			Credentials: map[string]any{
 				"temp_unschedulable_enabled": true,
@@ -57,7 +57,7 @@ func TestCheckErrorPolicy_401_DBFallback_Escalates(t *testing.T) {
 		}
 
 		result := svc.CheckErrorPolicy(context.Background(), account, http.StatusUnauthorized, []byte(`unauthorized`))
-		require.Equal(t, ErrorPolicyNone, result, "gemini 401 with DB fallback showing previous 401 should escalate")
+		require.Equal(t, ErrorPolicyNone, result, "anthropic 401 with DB fallback showing previous 401 should escalate")
 	})
 
 	t.Run("antigravity_stays_temp", func(t *testing.T) {
@@ -67,7 +67,7 @@ func TestCheckErrorPolicy_401_DBFallback_Escalates(t *testing.T) {
 				TempUnschedulableReason: `{"status_code":401,"until_unix":1735689600}`,
 			},
 		}
-		svc := NewRateLimitService(repo, nil, &config.Config{}, nil, nil)
+		svc := NewRateLimitService(repo, nil, &config.Config{}, nil)
 
 		account := &Account{
 			ID:                      20,
@@ -100,7 +100,7 @@ func TestCheckErrorPolicy_401_DBFallback_NoDBRecord_FirstHit(t *testing.T) {
 			TempUnschedulableReason: "", // DB also empty
 		},
 	}
-	svc := NewRateLimitService(repo, nil, &config.Config{}, nil, nil)
+	svc := NewRateLimitService(repo, nil, &config.Config{}, nil)
 
 	account := &Account{
 		ID:                      21,
@@ -129,7 +129,7 @@ func TestCheckErrorPolicy_401_DBFallback_DBError_FirstHit(t *testing.T) {
 	repo := &dbFallbackRepoStub{
 		dbAccount: nil, // GetByID returns nil, nil
 	}
-	svc := NewRateLimitService(repo, nil, &config.Config{}, nil, nil)
+	svc := NewRateLimitService(repo, nil, &config.Config{}, nil)
 
 	account := &Account{
 		ID:                      22,

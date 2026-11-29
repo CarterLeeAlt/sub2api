@@ -10,13 +10,11 @@ import (
 	"net/http"
 	"net/url"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/antigravity"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/claude"
-	"github.com/Wei-Shaw/sub2api/internal/pkg/geminicli"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/httpclient"
 )
 
@@ -27,10 +25,6 @@ const (
 	UpstreamModelMetadataExtraKey             = "upstream_model_metadata"
 	UpstreamModelMetadataIncompleteCode       = "upstream_model_metadata_incomplete"
 	UpstreamModelMetadataPartialCode          = "upstream_model_metadata_partial"
-
-	vertexPublisherModelsPageSize    = 300
-	vertexPublisherModelsMaxPages    = 20
-	vertexGooglePublisherModelPrefix = "publishers/google/models/"
 )
 
 type UpstreamModelMetadata struct {
@@ -681,15 +675,14 @@ func upstreamModelRegistryBaseURL(account *Account) string {
 		return account.GetOpenAIFormatBaseURL()
 	case account.IsGrok():
 		return account.GetGrokBaseURL()
-	case account.IsGemini():
-		return account.GetGeminiBaseURL(geminicli.AIStudioBaseURL)
 	case account.IsAnthropic():
 		if baseURL := strings.TrimSpace(account.GetCredential("base_url")); baseURL != "" {
 			return baseURL
 		}
 		return "https://api.anthropic.com"
 	case account.Platform == PlatformAntigravity:
-		return account.GetGeminiBaseURL(geminicli.AIStudioBaseURL)
+		// models.dev stores Gemini metadata under Google's provider URL.
+		return account.GetGeminiBaseURL("https://generativelanguage.googleapis.com")
 	default:
 		return strings.TrimSpace(account.GetCredential("base_url"))
 	}
@@ -742,8 +735,6 @@ func matchModelsDevProviderByKnownHost(registry map[string]modelsDevProvider, ac
 		providerID = "anthropic"
 	case "api.openai.com", "chatgpt.com":
 		providerID = "openai"
-	case "opencode.ai":
-		providerID = "opencode-go"
 	default:
 		return modelsDevProvider{}, false
 	}
@@ -819,11 +810,6 @@ func (s *AccountTestService) fetchUpstreamModelListRequest(ctx context.Context, 
 
 	if s.httpUpstream == nil {
 		return nil, nil, nil, newUpstreamModelSyncConfigError("Upstream HTTP client is not configured", nil)
-	}
-
-	if account.IsGemini() && account.IsVertexServiceAccount() {
-		models, err := s.fetchVertexGeminiUpstreamModels(ctx, account)
-		return models, nil, nil, err
 	}
 
 	req, err := s.buildUpstreamModelsRequest(ctx, account)
@@ -904,100 +890,6 @@ func (s *AccountTestService) readUpstreamModelsResponse(req *http.Request, accou
 	return body, nil
 }
 
-// fetchVertexGeminiUpstreamModels 按账号默认区域读取 Vertex 上可用的 Gemini 模型。列表接口不接受 API Key。
-func (s *AccountTestService) fetchVertexGeminiUpstreamModels(ctx context.Context, account *Account) ([]string, error) {
-	if account.IsVertexAPIKey() {
-		return nil, newUpstreamModelSyncUnsupportedError("Vertex API key accounts do not support upstream model listing", nil)
-	}
-	if _, err := parseVertexServiceAccountKey(account); err != nil {
-		return nil, newUpstreamModelSyncConfigError("Invalid Vertex service account credentials", err)
-	}
-	location := account.VertexLocation("")
-	if _, err := buildVertexPublisherModelsURL(location, ""); err != nil {
-		return nil, newUpstreamModelSyncConfigError("Invalid Vertex location", err)
-	}
-	if s.geminiTokenProvider == nil {
-		return nil, newUpstreamModelSyncConfigError("Gemini token provider is not configured", nil)
-	}
-	accessToken, err := s.geminiTokenProvider.GetAccessToken(ctx, account)
-	if err != nil {
-		return nil, newUpstreamModelSyncUpstreamError("Failed to get Vertex access token", err)
-	}
-	accessToken = strings.TrimSpace(accessToken)
-	if accessToken == "" {
-		return nil, newUpstreamModelSyncConfigError("No Vertex access token is available", nil)
-	}
-
-	return listVertexGeminiPublisherModels(location, func(page int, listURL string) ([]byte, error) {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, listURL, nil)
-		if err != nil {
-			return nil, newUpstreamModelSyncConfigError("Invalid Vertex model list URL", err)
-		}
-		req.Header.Set("Accept", "application/json")
-		req.Header.Set("Authorization", "Bearer "+accessToken)
-
-		body, err := s.readUpstreamModelsResponse(req, account)
-		if err != nil {
-			// 只有首页的 404/405 表示列表端点不可用；翻页途中的失败不触发配置模型回退。
-			var syncErr *UpstreamModelSyncError
-			if page > 0 && errors.As(err, &syncErr) {
-				syncErr.StatusCode = 0
-			}
-			return nil, err
-		}
-		return body, nil
-	})
-}
-
-// listVertexGeminiPublisherModels 按区域分页读取 Google 发布方模型列表，只保留 gemini- 前缀的模型（去重排序）。
-// 区域端点还会列出 Gemma、Veo、AutoML 等非 Gemini 的模型花园条目；global 端点只含 Gemini。
-// fetchPage 负责发送请求并处理非 2xx 响应，返回该页的响应体；它返回的错误原样透出。
-func listVertexGeminiPublisherModels(location string, fetchPage func(page int, listURL string) ([]byte, error)) ([]string, error) {
-	models := make([]string, 0)
-	pageToken := ""
-	for page := 0; page < vertexPublisherModelsMaxPages; page++ {
-		listURL, err := buildVertexPublisherModelsURL(location, pageToken)
-		if err != nil {
-			return nil, newUpstreamModelSyncConfigError("Invalid Vertex location", err)
-		}
-		body, err := fetchPage(page, listURL)
-		if err != nil {
-			return nil, err
-		}
-		var response struct {
-			PublisherModels []struct {
-				Name string `json:"name"`
-			} `json:"publisherModels"`
-			NextPageToken string `json:"nextPageToken"`
-		}
-		if err := json.Unmarshal(body, &response); err != nil {
-			return nil, newUpstreamModelSyncUpstreamError("Upstream model list response was not valid JSON", err)
-		}
-		for _, entry := range response.PublisherModels {
-			name := strings.TrimSpace(entry.Name)
-			if !strings.HasPrefix(name, vertexGooglePublisherModelPrefix) {
-				continue
-			}
-			modelID := strings.TrimPrefix(name, vertexGooglePublisherModelPrefix)
-			if strings.HasPrefix(modelID, "gemini-") && len(modelID) > len("gemini-") {
-				models = append(models, modelID)
-			}
-		}
-
-		pageToken = strings.TrimSpace(response.NextPageToken)
-		if pageToken == "" {
-			if len(models) == 0 {
-				return nil, newUpstreamModelSyncUpstreamError("Upstream returned no supported models", nil)
-			}
-			return dedupeAndSortModelIDs(models), nil
-		}
-	}
-	return nil, newUpstreamModelSyncUpstreamError(
-		"Upstream model list pagination did not finish",
-		fmt.Errorf("more than %d pages", vertexPublisherModelsMaxPages),
-	)
-}
-
 func (s *AccountTestService) buildUpstreamModelsRequest(ctx context.Context, account *Account) (*http.Request, error) {
 	switch {
 	case account.Platform == PlatformAntigravity:
@@ -1007,8 +899,6 @@ func (s *AccountTestService) buildUpstreamModelsRequest(ctx context.Context, acc
 	case account.IsOpenAI() || account.IsMultiProtocolAPIKey():
 		// 多协议 API Key 供应商（国产厂商与聚合平台）复用 OpenAI /v1/models 探测。
 		return s.buildOpenAIUpstreamModelsRequest(ctx, account)
-	case account.IsGemini():
-		return s.buildGeminiUpstreamModelsRequest(ctx, account)
 	case account.IsAnthropic():
 		return s.buildAnthropicUpstreamModelsRequest(ctx, account)
 	default:
@@ -1315,54 +1205,6 @@ func (s *AccountTestService) buildOpenAIOAuthUpstreamModelsRequest(ctx context.C
 	return req, nil
 }
 
-func (s *AccountTestService) buildGeminiUpstreamModelsRequest(ctx context.Context, account *Account) (*http.Request, error) {
-	baseURL := account.GetGeminiBaseURL(geminicli.AIStudioBaseURL)
-	if strings.TrimSpace(baseURL) == "" {
-		baseURL = geminicli.AIStudioBaseURL
-	}
-	normalizedBaseURL, err := s.validateUpstreamBaseURL(baseURL)
-	if err != nil {
-		return nil, newUpstreamModelSyncConfigError("Invalid Gemini base URL", err)
-	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, buildGeminiModelsURL(normalizedBaseURL), nil)
-	if err != nil {
-		return nil, newUpstreamModelSyncConfigError("Invalid Gemini model list URL", err)
-	}
-	req.Header.Set("Accept", "application/json")
-
-	switch account.Type {
-	case AccountTypeAPIKey:
-		apiKey := strings.TrimSpace(account.GetCredential("api_key"))
-		if apiKey == "" {
-			return nil, newUpstreamModelSyncConfigError("No Gemini API key is available", nil)
-		}
-		req.Header.Set("x-goog-api-key", apiKey)
-	case AccountTypeOAuth:
-		if strings.TrimSpace(account.GetCredential("project_id")) != "" {
-			return nil, newUpstreamModelSyncUnsupportedError("Gemini Code Assist model listing is not supported by this sync button", nil)
-		}
-		if s.geminiTokenProvider == nil {
-			return nil, newUpstreamModelSyncConfigError("Gemini token provider is not configured", nil)
-		}
-		accessToken, tokenErr := s.geminiTokenProvider.GetAccessToken(ctx, account)
-		if tokenErr != nil {
-			return nil, newUpstreamModelSyncUpstreamError("Failed to get Gemini access token", tokenErr)
-		}
-		accessToken = strings.TrimSpace(accessToken)
-		if accessToken == "" {
-			return nil, newUpstreamModelSyncConfigError("No Gemini access token is available", nil)
-		}
-		req.Header.Set("Authorization", "Bearer "+accessToken)
-	default:
-		return nil, newUpstreamModelSyncUnsupportedError(
-			fmt.Sprintf("Unsupported Gemini account type for upstream model sync: %s", account.Type), nil,
-		)
-	}
-
-	return req, nil
-}
-
 func (s *AccountTestService) fetchAntigravityOAuthUpstreamModels(ctx context.Context, account *Account) ([]string, []byte, error) {
 	if s.antigravityGatewayService == nil || s.antigravityGatewayService.GetTokenProvider() == nil {
 		return nil, nil, newUpstreamModelSyncConfigError("Antigravity token provider is not configured", nil)
@@ -1442,33 +1284,6 @@ func buildOpenAIModelsURL(base string) string {
 }
 
 // buildVertexPublisherModelsURL 构造 Google 发布方模型列表地址。该接口只有 v1beta1 版本，pageSize 上限 300。
-func buildVertexPublisherModelsURL(location, pageToken string) (string, error) {
-	location = strings.TrimSpace(location)
-	if location == "" {
-		location = vertexDefaultLocation
-	}
-	if !vertexLocationPattern.MatchString(location) {
-		return "", fmt.Errorf("invalid vertex location: %s", location)
-	}
-	host := vertexAPIHost(location)
-	query := url.Values{"pageSize": []string{strconv.Itoa(vertexPublisherModelsPageSize)}}
-	if pageToken != "" {
-		query.Set("pageToken", pageToken)
-	}
-	return fmt.Sprintf("https://%s/v1beta1/publishers/google/models?%s", host, query.Encode()), nil
-}
-
-func buildGeminiModelsURL(base string) string {
-	normalized := strings.TrimRight(strings.TrimSpace(base), "/")
-	if strings.HasSuffix(normalized, "/v1beta/models") {
-		return normalized
-	}
-	if strings.HasSuffix(normalized, "/v1beta") {
-		return normalized + "/models"
-	}
-	return normalized + "/v1beta/models"
-}
-
 type upstreamModelEntry struct {
 	ID           string          `json:"id"`
 	Slug         string          `json:"slug"`

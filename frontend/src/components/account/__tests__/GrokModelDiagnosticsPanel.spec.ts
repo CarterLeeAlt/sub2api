@@ -5,9 +5,7 @@ import { i18n } from '@/i18n'
 import { formatDateTime } from '@/utils/format'
 
 const originalI18nT = i18n.global.t.bind(i18n.global)
-import enAccounts from '@/i18n/locales/en/admin/accounts'
 import zhAccounts from '@/i18n/locales/zh/admin/accounts'
-import enCommon from '@/i18n/locales/en/common'
 import zhCommon from '@/i18n/locales/zh/common'
 import type { GrokModelDiagnostics } from '@/types'
 
@@ -92,17 +90,13 @@ const EXPIRES_AT = '2026-10-25T12:00:05.000Z'
 const LONG_ENDPOINT = `https://relay.example.com/${'endpoint-segment-'.repeat(12)}v1/models`
 const LONG_MODEL = `grok-${'very-long-model-id-'.repeat(8)}custom`
 
-let locale: 'en' | 'zh' = 'zh'
 const initialI18nLocale = i18n.global.locale.value
 const initialI18nMessages = {
-  en: i18n.global.getLocaleMessage('en'),
   zh: i18n.global.getLocaleMessage('zh')
 }
 
 function lookup(key: string, params?: Record<string, unknown>): string {
-  const root = locale === 'zh'
-    ? { ...zhCommon, admin: zhAccounts }
-    : { ...enCommon, admin: enAccounts }
+  const root = { ...zhCommon, admin: zhAccounts }
   let current: unknown = root
   for (const segment of key.split('.')) {
     if (!current || typeof current !== 'object') return key
@@ -113,8 +107,8 @@ function lookup(key: string, params?: Record<string, unknown>): string {
     : key
 }
 
-function syncI18nLocale(nextLocale: 'en' | 'zh') {
-  const dict = nextLocale === 'zh' ? zhCommon : enCommon
+function syncI18nLocale(nextLocale: 'zh') {
+  const dict = zhCommon
   i18n.global.locale.value = nextLocale
   // The test build of vue-i18n is runtime-only, so formatRelativeTime cannot
   // compile `{n}` itself. Route that global helper through the same locale objects.
@@ -132,9 +126,8 @@ function syncI18nLocale(nextLocale: 'en' | 'zh') {
 
 function mountPanel(
   props: Record<string, unknown> = {},
-  nextLocale: 'en' | 'zh' = 'zh'
+  nextLocale: 'zh' = 'zh'
 ) {
-  locale = nextLocale
   syncI18nLocale(nextLocale)
   tMock.mockImplementation(lookup)
   return mount(GrokModelDiagnosticsPanel, {
@@ -198,28 +191,21 @@ describe('GrokModelDiagnosticsPanel', () => {
     vi.useRealTimers()
     vi.restoreAllMocks()
     ;(i18n.global as { t: typeof originalI18nT }).t = originalI18nT
-    i18n.global.setLocaleMessage('en', initialI18nMessages.en)
     i18n.global.setLocaleMessage('zh', initialI18nMessages.zh)
     i18n.global.locale.value = initialI18nLocale
   })
 
-  it('keeps English and Chinese diagnostic copy isomorphic and non-empty', () => {
-    const en = (enAccounts as { accounts: { grokModelDiagnostics?: Record<string, string> } }).accounts.grokModelDiagnostics
+  it('keeps Chinese diagnostic copy complete and non-empty', () => {
     const zh = (zhAccounts as { accounts: { grokModelDiagnostics?: Record<string, string> } }).accounts.grokModelDiagnostics
-    expect(en).toBeTruthy()
     expect(zh).toBeTruthy()
-    expect(Object.keys(en!).sort()).toEqual(Object.keys(zh!).sort())
     for (const key of REQUIRED_KEYS) {
-      expect(en![key]?.trim()).toBeTruthy()
       expect(zh![key]?.trim()).toBeTruthy()
     }
     expect(zh!.notListed).toBe(NOT_LISTED_ZH)
     expect(zh!.savedConfigOnly).toBe(SAVED_CONFIG_ZH)
     expect(zh!.compatibilityNotice).toBe(REQUESTS_NOT_BLOCKED_ZH)
     expect(zhCommon.common.loading.trim()).toBeTruthy()
-    expect(enCommon.common.loading.trim()).toBeTruthy()
     expect(zhCommon.common.refresh.trim()).toBeTruthy()
-    expect(enCommon.common.refresh.trim()).toBeTruthy()
   })
 
   it('shows source, last success, the latest attempt, and mapping differences for a fresh catalog', async () => {
@@ -249,23 +235,6 @@ describe('GrokModelDiagnosticsPanel', () => {
     expect(text).toContain('不在此文本目录范围内')
     expect(text).toContain('已保存配置核对')
     expect(text).toContain('上游目录')
-  })
-
-  it('renders the same sections in English', async () => {
-    const wrapper = track(mountPanel({ diagnostics: freshDiagnostics() }, 'en'))
-    await wrapper.get('[data-testid="grok-diagnostics-difference-toggle"]').trigger('click')
-    await openDetails(wrapper)
-    const text = wrapper.text()
-    const copy = (enAccounts as { accounts: { grokModelDiagnostics: Record<string, string> } }).accounts.grokModelDiagnostics
-    expect(text).toContain(copy.catalogTitle)
-    expect(text).toContain(copy.fresh)
-    expect(text).toContain(copy.notListed)
-    expect(text).toContain(copy.compatibilityNotice)
-    expect(text).toContain(copy.unverifiable)
-    expect(text).toContain(copy.outOfScope)
-    expect(text).toContain(copy.lastSuccess)
-    expect(text).toContain(copy.lastAttempt)
-    expect(text).not.toContain('configured_fallback')
   })
 
   it('becomes stale at ExpiresAt and stops claiming current catalog gaps without a request', async () => {
@@ -501,11 +470,6 @@ describe('GrokModelDiagnosticsPanel', () => {
       locale: 'zh' as const,
       visibleLabel: zhAccounts.accounts.grokModelDiagnostics.syncCatalog,
       savedConfig: zhAccounts.accounts.grokModelDiagnostics.syncSavedConfig
-    },
-    {
-      locale: 'en' as const,
-      visibleLabel: enAccounts.accounts.grokModelDiagnostics.syncCatalog,
-      savedConfig: enAccounts.accounts.grokModelDiagnostics.syncSavedConfig
     }
   ])('keeps sync accessible name containing the $locale visible label and saved-config title', async ({
     locale: nextLocale,
@@ -922,21 +886,6 @@ describe('GrokModelDiagnosticsPanel', () => {
     expect(line()).not.toContain('1分钟前')
   })
 
-  it('uses the English relative clock when the fixture locale is English', async () => {
-    const wrapper = track(mountPanel({
-      diagnostics: freshDiagnostics({
-        fetched_at: '2026-10-25T11:58:30.000Z',
-        expires_at: '2026-10-25T18:00:00.000Z'
-      })
-    }, 'en'))
-    const line = () => wrapper.get('[data-testid="grok-diagnostics-last-success"]').text()
-    expect(line()).toContain('Last success:')
-    expect(line()).toContain('1m ago')
-    await vi.advanceTimersByTimeAsync(30_000)
-    expect(line()).toContain('2m ago')
-    expect(wrapper.text()).not.toContain('分钟前')
-  })
-
   it('shows only the parsed host in the summary and keeps the full endpoint in details', async () => {
     const endpoint = 'https://user:secret@relay.example.com/v1/models?token=abc'
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response())
@@ -964,7 +913,6 @@ describe('GrokModelDiagnosticsPanel', () => {
 
   it('connects disclosures with unique ids in one application and clears its clock on unmount', async () => {
     const clearSpy = vi.spyOn(globalThis, 'clearInterval')
-    locale = 'zh'
     syncI18nLocale('zh')
     tMock.mockImplementation(lookup)
     const diagnostics = freshDiagnostics()

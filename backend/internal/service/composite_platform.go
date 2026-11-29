@@ -151,20 +151,12 @@ func DetectModelPlatform(model string) (string, bool) {
 			return PlatformAnthropic, true
 		case "openai", "chatgpt":
 			return PlatformOpenAI, true
-		case "google", "google-ai-studio", "gemini":
-			return PlatformGemini, true
 		case "xai", "x-ai", "grok":
 			return PlatformGrok, true
-		case "kimi", "moonshot":
-			return PlatformKimi, true
 		case "zhipu", "glm", "bigmodel":
 			return PlatformZhipu, true
 		case "deepseek":
 			return PlatformDeepseek, true
-		case "minimax":
-			return PlatformMiniMax, true
-		case "typesafe", "jev":
-			return PlatformTypeSafe, true
 		}
 		if rest != "" {
 			normalized = strings.TrimPrefix(rest, "models/")
@@ -187,27 +179,14 @@ func DetectModelPlatform(model string) (string, bool) {
 		strings.HasPrefix(normalized, "whisper-"),
 		hasOpenAISeriesPrefix(normalized):
 		return PlatformOpenAI, true
-	case strings.HasPrefix(normalized, "gemini-"),
-		strings.HasPrefix(normalized, "learnlm-"):
-		return PlatformGemini, true
 	case normalized == "grok" || strings.HasPrefix(normalized, "grok-"):
 		return PlatformGrok, true
-	case normalized == "k3",
-		normalized == "k3-256k",
-		strings.HasPrefix(normalized, "kimi-"),
-		strings.HasPrefix(normalized, "moonshot-"):
-		return PlatformKimi, true
+	case strings.HasPrefix(normalized, "gemini-"):
+		return PlatformAntigravity, true
 	case strings.HasPrefix(normalized, "glm-"):
 		return PlatformZhipu, true
 	case strings.HasPrefix(normalized, "deepseek-"):
 		return PlatformDeepseek, true
-	case strings.HasPrefix(normalized, "minimax-"),
-		strings.HasPrefix(normalized, "abab5"),
-		strings.HasPrefix(normalized, "abab6"),
-		strings.HasPrefix(normalized, "abab7"):
-		return PlatformMiniMax, true
-	case normalized == "jev-latest" || strings.HasPrefix(normalized, "jev-"):
-		return PlatformTypeSafe, true
 	default:
 		return "", false
 	}

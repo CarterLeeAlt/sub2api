@@ -2269,7 +2269,7 @@ func guessPlatformFromPath(path string) string {
 	case strings.HasPrefix(p, "/antigravity/"):
 		return service.PlatformAntigravity
 	case strings.HasPrefix(p, "/v1beta/"):
-		return service.PlatformGemini
+		return service.PlatformAntigravity
 	case strings.Contains(p, "/responses"), strings.Contains(p, "/images/"):
 		return service.PlatformOpenAI
 	default:

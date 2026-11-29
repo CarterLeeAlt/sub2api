@@ -57,20 +57,20 @@ describe('UserPlatformQuotaCell', () => {
     expect(html).toContain('90.5/2000')
   })
 
-  it('多平台按固定顺序展示 TypeSafe，且仅展示有限额的平台', () => {
+  it('多平台按固定顺序展示，且仅展示有限额的平台', () => {
     const w = mount(UserPlatformQuotaCell, {
       props: {
         quotas: [
-          item({ platform: 'gemini', monthly_limit_usd: 50 }),
-          item({ platform: 'typesafe', daily_limit_usd: 5 }),
+          item({ platform: 'antigravity', monthly_limit_usd: 50 }),
+          item({ platform: 'deepseek', daily_limit_usd: 5 }),
           item({ platform: 'anthropic', daily_limit_usd: 10 }),
           item({ platform: 'openai', daily_usage_usd: 9 }),
         ],
       },
     })
     const text = w.text()
-    expect(text.indexOf('anthropic')).toBeLessThan(text.indexOf('gemini'))
-    expect(text.indexOf('gemini')).toBeLessThan(text.indexOf('typesafe'))
+    expect(text.indexOf('anthropic')).toBeLessThan(text.indexOf('antigravity'))
+    expect(text.indexOf('antigravity')).toBeLessThan(text.indexOf('deepseek'))
     expect(text).not.toContain('openai')
   })
 })

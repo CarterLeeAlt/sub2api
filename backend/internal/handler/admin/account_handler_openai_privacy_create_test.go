@@ -17,7 +17,7 @@ import (
 func TestAccountHandlerCreateOwnsSingleOpenAIPrivacyAttempt(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	adminSvc := &privacyCreateAdminService{stubAdminService: newStubAdminService()}
-	handler := NewAccountHandler(adminSvc, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	handler := newTestAccountHandler(adminSvc)
 	router := gin.New()
 	router.POST("/accounts", handler.Create)
 

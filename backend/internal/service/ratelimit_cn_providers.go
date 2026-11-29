@@ -8,10 +8,9 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
-	"github.com/tidwall/gjson"
 )
 
-// 国产供应商（kimi/zhipu/deepseek）的响应式冷却辅助。
+// 国产供应商（zhipu/deepseek）的响应式冷却辅助。
 //
 // 与 openai/anthropic 不同：
 //   - 余额不足是「可恢复」状态（充值/检测恢复后自动重新调度），不能走 handleAuthError
@@ -29,40 +28,20 @@ const cnBalanceExtraSuffixLow = "balance_low"
 // 其他子系统（阈值/限流/401）写入的临时停调。
 const cnBalanceLowReasonPrefix = "cn_balance_low"
 
-const kimiConcurrentRequestLimitMessage = "You've reached your concurrent request limit. Please wait for your ongoing requests to finish and try again."
-
-const cnConcurrencyLimitReasonPrefix = "cn_concurrency_limit"
-
-func isCNProviderConcurrencyLimit403(account *Account, upstreamMsg string) bool {
-	return account != nil && account.Platform == PlatformKimi &&
-		strings.TrimSpace(upstreamMsg) == kimiConcurrentRequestLimitMessage
-}
-
-// cnQuotaExhausted403ErrorType 是 Kimi Coding Plan 配额窗口耗尽的 403 错误类型。
-// 与并发限制 403（见 isCNProviderConcurrencyLimit403）不同，这是 5h/weekly
-// 窗口耗尽的限流信号：窗口到期后自动恢复，绝不能落入通用 403 升级计数
-// （连续 3 次永久 SetError），必须按 429 口径冷却到真实窗口重置点。
-const cnQuotaExhausted403ErrorType = "access_terminated_error"
-
 // cnQuotaExhaustedReasonPrefix 是配额耗尽 403 临时停调 reason 的稳定前缀。
 const cnQuotaExhaustedReasonPrefix = "cn_quota_exhausted"
 
 // isCNProviderQuotaExhausted403 识别 CN 供应商配额窗口耗尽的 403。
-// 先做廉价的文案子串匹配（usage limit / quota will reset），未命中再解析
-// 响应体匹配结构化错误类型（Kimi 的 access_terminated_error），以兼容同族
-// 供应商的文案变体。与并发限制文案互斥，两类信号不会误判。
+// 通过 usage limit / quota will reset 文案识别用量窗口耗尽。
 // 仅限 Coding Plan 账号：滚动窗口快照（含重置时间）只有 Coding Plan 账号才有，
 // 非 Coding Plan 账号的同类 403 语义不明（可能是需要升级套餐的硬上限），
 // 应回退到通用 403 升级逻辑而非无限临时冷却。
-func isCNProviderQuotaExhausted403(account *Account, responseBody []byte, upstreamMsg string) bool {
+func isCNProviderQuotaExhausted403(account *Account, upstreamMsg string) bool {
 	if account == nil || !account.IsCNProvider() || !account.IsCodingPlan() {
 		return false
 	}
 	msg := strings.ToLower(strings.TrimSpace(upstreamMsg))
-	if strings.Contains(msg, "usage limit") || strings.Contains(msg, "quota will reset") {
-		return true
-	}
-	return strings.EqualFold(strings.TrimSpace(gjson.GetBytes(responseBody, "error.type").String()), cnQuotaExhausted403ErrorType)
+	return strings.Contains(msg, "usage limit") || strings.Contains(msg, "quota will reset")
 }
 
 // handleCNProviderQuotaExhausted403 把 CN 供应商配额窗口耗尽的 403 按 429
@@ -87,13 +66,6 @@ func (s *RateLimitService) handleCNProviderQuotaExhausted403(
 	}
 	until := time.Now().Add(time.Duration(openAI403CooldownMinutesDefault) * time.Minute)
 	s.setCNProviderTempUnschedulable(ctx, account, until, cnQuotaExhaustedReasonPrefix, reason, "cn_quota_exhausted_temp_unschedulable")
-}
-
-func (s *RateLimitService) handleCNProviderConcurrencyLimit403(
-	ctx context.Context,
-	account *Account,
-) {
-	s.apply429FallbackRateLimit(ctx, account, cnConcurrencyLimitReasonPrefix)
 }
 
 // cnBalanceLowReason 构造余额不足临时停调的 reason（带稳定前缀）。
@@ -185,9 +157,6 @@ func cnProviderQuotaSnapshotNearExhausted(account *Account, percent float64) boo
 	}
 	provider := account.Platform
 	suffixes := []string{cnExtraSuffix5hUsed, cnExtraSuffixWeeklyUsed}
-	if cnQuotaHasMonthlyWindow(provider) {
-		suffixes = append(suffixes, cnExtraSuffixMonthlyUsed)
-	}
 	seen := false
 	for _, suffix := range suffixes {
 		raw, ok := account.Extra[cnExtraKey(provider, suffix)]
@@ -265,22 +234,11 @@ func cnProviderQuotaSnapshotReset(account *Account, now time.Time) *time.Time {
 	if account == nil || len(account.Extra) == 0 {
 		return nil
 	}
-	switch {
-	case account.IsOpenCodeGo():
-	case account.IsCommandCode():
-		// 有充值积分时上游跳过窗口检查，429 与窗口无关。
-		if !commandCodeWindowsBinding(account.Extra) {
-			return nil
-		}
-	case account.IsCNProvider() && account.IsCodingPlan():
-	default:
+	if !account.IsCNProvider() || !account.IsCodingPlan() {
 		return nil
 	}
 	provider := account.Platform
 	suffixes := []string{cnExtraSuffix5hReset, cnExtraSuffixWeeklyReset}
-	if cnQuotaHasMonthlyWindow(provider) {
-		suffixes = append(suffixes, cnExtraSuffixMonthlyReset)
-	}
 	var earliest *time.Time
 	for _, suffix := range suffixes {
 		t := parseSchedulingResetAt(account.Extra[cnExtraKey(provider, suffix)])
@@ -295,8 +253,8 @@ func cnProviderQuotaSnapshotReset(account *Account, now time.Time) *time.Time {
 }
 
 // cooldownCNProviderToQuotaSnapshotReset 把账号冷却到配额快照中最早的未来窗口
-// 重置点（SetRateLimited，窗口过期后调度自动恢复），供 429（OpenCodeGo /
-// Coding Plan）与配额耗尽 403 共用。仅在冷却成功持久化后返回非 nil；
+// 重置点（SetRateLimited，窗口过期后调度自动恢复），供 Coding Plan 的 429
+// 与配额耗尽 403 共用。仅在冷却成功持久化后返回非 nil；
 // 无快照或写库失败时返回 nil，由调用方落入各自的兜底逻辑（避免写库失败
 // 时账号完全失去持久冷却）。
 func (s *RateLimitService) cooldownCNProviderToQuotaSnapshotReset(ctx context.Context, account *Account, reason, logEvent string) *time.Time {
@@ -341,26 +299,6 @@ func (s *RateLimitService) applyCNProviderReactive429(
 	headers http.Header,
 	responseBody []byte,
 ) bool {
-	if account.IsOpenCodeGo() {
-		if s.cooldownCNProviderToQuotaSnapshotReset(ctx, account, "429", "opencode_go_rate_limited") != nil {
-			return true
-		}
-		if resetAt := parseOpenAIRateLimitResetTime(responseBody); resetAt != nil {
-			resetTime := time.Unix(*resetAt, 0)
-			s.notifyAccountSchedulingBlocked(account, resetTime, "429")
-			if err := s.accountRepo.SetRateLimited(ctx, account.ID, resetTime); err != nil {
-				slog.Warn("rate_limit_set_failed", "account_id", account.ID, "error", err)
-				return true
-			}
-			slog.Info("opencode_go_rate_limited",
-				"account_id", account.ID,
-				"platform", account.Platform,
-				"reset_at", resetTime,
-			)
-			return true
-		}
-		return false
-	}
 	if !account.IsCNProvider() {
 		return false
 	}

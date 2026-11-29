@@ -20,7 +20,7 @@ func GeminiImageGenerationDenied(group *Group, geminiBody []byte, models ...stri
 		return false
 	}
 	switch group.Platform {
-	case PlatformGemini, PlatformAntigravity, PlatformComposite:
+	case PlatformAntigravity, PlatformComposite:
 	default:
 		return false
 	}

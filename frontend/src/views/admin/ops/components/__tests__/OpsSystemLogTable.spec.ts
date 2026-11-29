@@ -3,7 +3,6 @@ import { defineComponent } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 import OpsSystemLogTable from '../OpsSystemLogTable.vue'
 import LogRetentionSelect from '../LogRetentionSelect.vue'
-import enLocale from '@/i18n/locales/en'
 import zhLocale from '@/i18n/locales/zh'
 
 const mockListSystemLogs = vi.fn()
@@ -155,7 +154,6 @@ describe('OpsSystemLogTable host support', () => {
 
   it.each([
     ['zh', zhLocale],
-    ['en', enLocale],
   ])('defines the Host translation for %s', (_name, locale) => {
     expect(locale.admin.ops.systemLogs.host).toBe('Host')
   })

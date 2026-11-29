@@ -89,7 +89,7 @@ func legacySetGatewayRequestRanges(parsed *ParsedRequest, protocol string, jsonS
 		return
 	}
 	switch protocol {
-	case domain.PlatformGemini:
+	case "gemini":
 		if sysParts := gjson.Get(jsonStr, "systemInstruction.parts"); sysParts.Exists() && sysParts.IsArray() {
 			parsed.systemRange = rangeFromResult(sysParts)
 		}
@@ -222,7 +222,7 @@ func TestParseGatewayRequestMatchesLegacy(t *testing.T) {
 		{"unicode content", `{"model":"m","messages":[{"content":"中文 😀"}]}`},
 	}
 
-	protocols := []string{"responses", "chat_completions", domain.PlatformAnthropic, domain.PlatformGemini}
+	protocols := []string{"responses", "chat_completions", domain.PlatformAnthropic, "gemini"}
 
 	for _, tc := range cases {
 		for _, protocol := range protocols {
@@ -251,7 +251,7 @@ func TestParseGatewayRequestMatchesLegacyRandomized(t *testing.T) {
 		`"systemInstruction":{"parts":[]}`, `"systemInstruction":{"parts":"x"}`,
 		`"unknown":1`, `"unknown":{"nested":true}`,
 	}
-	protocols := []string{"responses", "chat_completions", domain.PlatformAnthropic, domain.PlatformGemini}
+	protocols := []string{"responses", "chat_completions", domain.PlatformAnthropic, "gemini"}
 
 	seed := uint64(0x9e3779b97f4a7c15)
 	next := func() uint64 {
@@ -284,7 +284,7 @@ func TestParseGatewayRequestValidatedMatchesValidatingPath(t *testing.T) {
 		`{"contents":[],"systemInstruction":{"parts":[]}}`,
 		`{}`,
 	}
-	protocols := []string{"responses", "chat_completions", domain.PlatformAnthropic, domain.PlatformGemini}
+	protocols := []string{"responses", "chat_completions", domain.PlatformAnthropic, "gemini"}
 	for _, body := range bodies {
 		for _, protocol := range protocols {
 			validating := &ParsedRequest{Body: NewRequestBodyRef([]byte(body))}
@@ -303,10 +303,10 @@ func FuzzParseGatewayRequestMatchesLegacy(f *testing.F) {
 	f.Add([]byte(`{"model":"m","stream":true,"input":[]}`), "responses")
 	f.Add([]byte(`{"model":"claude-x[1m]","messages":[],"system":"s"}`), domain.PlatformAnthropic)
 	f.Add([]byte(`{"metadata":{"user_id":"u"},"thinking":{"type":"enabled"}}`), "chat_completions")
-	f.Add([]byte(`{"contents":[],"systemInstruction":{"parts":[]}}`), domain.PlatformGemini)
+	f.Add([]byte(`{"contents":[],"systemInstruction":{"parts":[]}}`), "gemini")
 	f.Fuzz(func(t *testing.T, body []byte, protocol string) {
 		switch protocol {
-		case "responses", "chat_completions", domain.PlatformAnthropic, domain.PlatformGemini:
+		case "responses", "chat_completions", domain.PlatformAnthropic, "gemini":
 		default:
 			return
 		}

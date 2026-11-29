@@ -52,8 +52,8 @@ func TestNormalizeDeepSeekResponsesRequestBodyAliasesInputImageURL(t *testing.T)
 
 	native := deepSeekNativeResponsesImageAccount()
 	mapped := openaiMappedDeepSeekResponsesImageAccount()
-	kimi := &Account{
-		Platform: PlatformKimi, Type: AccountTypeAPIKey,
+	zhipu := &Account{
+		Platform: PlatformZhipu, Type: AccountTypeAPIKey,
 		Credentials: map[string]any{"api_protocol": APIProtocolResponses},
 	}
 	openai := &Account{Platform: PlatformOpenAI, Type: AccountTypeAPIKey}
@@ -119,7 +119,7 @@ func TestNormalizeDeepSeekResponsesRequestBodyAliasesInputImageURL(t *testing.T)
 
 	t.Run("kimi_does_not_alias_url", func(t *testing.T) {
 		body := deepSeekUserImageBody(`{"type":"input_image","image_url":"` + deepSeekInputImageDataURI + `"}`)
-		got := normalizeDeepSeekResponsesRequestBody(kimi, body)
+		got := normalizeDeepSeekResponsesRequestBody(zhipu, body)
 		require.Equal(t, deepSeekInputImageDataURI, gjson.GetBytes(got, "input.0.content.1.image_url").String())
 		require.False(t, gjson.GetBytes(got, "input.0.content.1.url").Exists())
 	})

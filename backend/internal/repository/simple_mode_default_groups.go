@@ -23,7 +23,6 @@ func ensureSimpleModeDefaultGroups(ctx context.Context, client *dbent.Client) er
 	requiredByPlatform := map[string]int{
 		service.PlatformAnthropic:   1,
 		service.PlatformOpenAI:      1,
-		service.PlatformGemini:      1,
 		service.PlatformAntigravity: 2,
 		service.PlatformGrok:        1,
 	}

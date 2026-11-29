@@ -23,12 +23,14 @@ def format_golden(fixture):
 def main():
     repo = Path(__file__).resolve().parents[4]
     driver = repo / "backend/internal/service/upstream_protocol_routing_matrix_test.go"
-    source = driver.read_text()
+    source = driver.read_text(encoding="utf-8")
     revision = re.search(r'const routingMatrixMainRevision = "([0-9a-f]{40})"', source).group(1)
     subprocess.run(["git", "cat-file", "-e", revision + "^{commit}"], cwd=repo, check=True)
     archive = subprocess.check_output(["git", "archive", revision, "backend"], cwd=repo)
 
-    with tempfile.TemporaryDirectory(prefix="sub2api-routing-main-") as scratch:
+    scratch_parent = repo / ".tmp"
+    scratch_parent.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="sub2api-routing-main-", dir=scratch_parent) as scratch:
         root = Path(scratch)
         with tarfile.open(fileobj=io.BytesIO(archive)) as files:
             files.extractall(root, filter="data")
@@ -41,7 +43,7 @@ func TestRecordUpstreamProtocolRoutingMainGolden(t *testing.T) {
     require.NoError(t, err)
     require.NoError(t, os.WriteFile(os.Getenv("ROUTING_MATRIX_RECORD_OUTPUT"), append(data, '\n'), 0o644))
 }
-''')
+''', encoding="utf-8", newline="\n")
         output = root / "routing_main_golden.json"
         environment = dict(os.environ, ROUTING_MATRIX_RECORD_OUTPUT=str(output))
         subprocess.run(

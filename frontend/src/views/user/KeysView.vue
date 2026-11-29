@@ -1218,7 +1218,6 @@ import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
 const { t } = useI18n()
 import { keysAPI, usageAPI, userGroupsAPI } from '@/api'
 import { usePageVisible } from '@/composables/usePageVisible'
-import { useBatchImageAccess } from '@/composables/useBatchImageAccess'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import TablePageLayout from '@/components/layout/TablePageLayout.vue'
 import BulkEditKeysModal from '@/components/keys/BulkEditKeysModal.vue'
@@ -1378,7 +1377,6 @@ const handleSelectionChange = (ids: Array<string | number>) => {
 }
 
 const handleBulkUpdated = (succeededIds: number[]) => {
-  if (succeededIds.length) void refreshBatchImageAccess(true)
   const succeeded = new Set(succeededIds)
   selectedIds.value = selectedIds.value.filter((id) => !succeeded.has(id))
   loadApiKeys()
@@ -1733,10 +1731,8 @@ const editKey = (key: ApiKey) => {
   showEditModal.value = true
 }
 
-const { refreshBatchImageAccess } = useBatchImageAccess()
 const refreshAfterKeyChange = () => {
   void loadApiKeys()
-  void refreshBatchImageAccess(true)
 }
 
 const toggleKeyStatus = async (key: ApiKey) => {
@@ -1977,7 +1973,6 @@ const resetQuotaUsed = async () => {
     appStore.showSuccess(t('keys.quotaResetSuccess'))
     key.quota_used = updatedKey.quota_used
     if (key.status !== updatedKey.status) {
-      void refreshBatchImageAccess(true)
       key.status = updatedKey.status
       if (selectedKey.value?.id === key.id) {
         formData.value.status = updatedKey.status === 'active' ? 'active' : 'inactive'
@@ -2031,7 +2026,7 @@ const importToCcswitch = (row: ApiKey) => {
   }
 
   // For other platforms, execute directly
-  executeCcsImport(row, platform === 'gemini' ? 'gemini' : 'claude')
+  executeCcsImport(row, 'claude')
 }
 
 const executeCcsImport = (row: ApiKey, clientType: CcSwitchClientType) => {

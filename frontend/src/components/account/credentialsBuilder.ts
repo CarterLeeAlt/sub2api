@@ -1,6 +1,5 @@
 import { openAIPlanTypeKey, openAIPlanTypeLabel, openAIPlanTypes } from '@/utils/planType'
 import {
-  BUILTIN_PLATFORM_CATALOG,
   getProviderMode,
   getProviderProfile,
   type ProviderProtocolRule
@@ -340,8 +339,7 @@ export const GROK_BASE_URL_PRESETS: GrokBaseUrlPreset[] = [
 // 格式，两者正交。同协议请求零转换直通，跨协议组合才走转换链。
 
 export type CnAccountMode = 'payg' | 'coding'
-export type OpenCodeAccountMode = 'zen' | 'go'
-export type CnProviderPlatform = 'kimi' | 'zhipu' | 'deepseek' | 'minimax'
+export type CnProviderPlatform = 'zhipu' | 'deepseek'
 
 /** adaptive 按入站协议（或按模型规则）选择原生端点。 */
 export type CnApiProtocol = 'adaptive' | 'chat_completions' | 'anthropic' | 'responses'
@@ -350,7 +348,7 @@ export type CnNativeApiProtocol = Exclude<CnApiProtocol, 'adaptive'>
 const NATIVE_API_PROTOCOLS: CnNativeApiProtocol[] = ['chat_completions', 'anthropic', 'responses']
 
 export function isCNProviderPlatform(platform: string): platform is CnProviderPlatform {
-  return platform === 'kimi' || platform === 'zhipu' || platform === 'deepseek' || platform === 'minimax'
+  return platform === 'zhipu' || platform === 'deepseek'
 }
 
 /** 平台是否为多协议 API Key 供应商（平台清单中带 profile）。 */
@@ -363,7 +361,7 @@ export function providerSupportsProtocol(platform: string, mode: string | undefi
   return !!getProviderMode(platform, mode)?.base_urls[protocol]
 }
 
-/** 供应商是否提供原生 Responses 端点（DeepSeek / Kimi / MiniMax / OpenCode 等）。 */
+/** 供应商是否提供原生 Responses 端点。 */
 export function cnSupportsNativeResponses(platform: string, mode?: string): boolean {
   return providerSupportsProtocol(platform, mode, 'responses')
 }
@@ -390,10 +388,6 @@ export function providerModeLabel(mode: string, t: (key: string) => string): str
       return t('admin.accounts.cnProviders.accountMode.payg')
     case 'coding':
       return t('admin.accounts.cnProviders.accountMode.coding')
-    case 'zen':
-      return t('admin.accounts.opencodeGo.accountMode.zen')
-    case 'go':
-      return t('admin.accounts.opencodeGo.accountMode.go')
     default:
       return mode
   }
@@ -412,23 +406,7 @@ export function resolveProviderAccountMode(platform: string, value: unknown): st
   return profile.default_mode
 }
 
-function builtinModeBaseUrl(platform: string, mode: string, protocol: CnNativeApiProtocol): string {
-  const profile = BUILTIN_PLATFORM_CATALOG.platforms.find(spec => spec.id === platform)?.multi_protocol
-  return profile?.modes.find(item => item.mode === mode)?.base_urls[protocol] ?? ''
-}
-
-export const OPENCODE_GO_BASE_URL = builtinModeBaseUrl('opencode_go', 'go', 'chat_completions')
-export const OPENCODE_GO_ANTHROPIC_BASE_URL = builtinModeBaseUrl('opencode_go', 'go', 'anthropic')
-export const OPENCODE_ZEN_BASE_URL = builtinModeBaseUrl('opencode_go', 'zen', 'chat_completions')
-export const OPENCODE_ZEN_ANTHROPIC_BASE_URL = builtinModeBaseUrl('opencode_go', 'zen', 'anthropic')
-
-export function isOpenCodeGoPlatform(platform: string): boolean {
-  return platform === 'opencode_go'
-}
-
-export const OPENCODE_GO_PROTOCOL_RULES_KEY = 'protocol_rules'
-
-export interface OpenCodeGoProtocolRule {
+export interface AccountProtocolRule {
   pattern: string
   /** 首选协议：入站协议不在模型支持的协议中时使用。 */
   protocol: CnNativeApiProtocol
@@ -436,7 +414,7 @@ export interface OpenCodeGoProtocolRule {
   extraProtocols?: CnNativeApiProtocol[]
 }
 
-function isNativeOpenCodeGoProtocol(value: unknown): value is CnNativeApiProtocol {
+function isNativeProtocol(value: unknown): value is CnNativeApiProtocol {
   return value === 'chat_completions' || value === 'anthropic' || value === 'responses'
 }
 
@@ -445,58 +423,42 @@ function extraRuleProtocols(protocol: CnNativeApiProtocol, protocols: unknown): 
   if (!Array.isArray(protocols)) return []
   const extra: CnNativeApiProtocol[] = []
   for (const item of protocols) {
-    if (isNativeOpenCodeGoProtocol(item) && item !== protocol && !extra.includes(item)) extra.push(item)
+    if (isNativeProtocol(item) && item !== protocol && !extra.includes(item)) extra.push(item)
   }
   return extra
 }
 
-function buildRule(pattern: string, protocol: CnNativeApiProtocol, protocols?: unknown): OpenCodeGoProtocolRule {
+function buildRule(pattern: string, protocol: CnNativeApiProtocol, protocols?: unknown): AccountProtocolRule {
   const extra = extraRuleProtocols(protocol, protocols)
   return extra.length > 0 ? { pattern, protocol, extraProtocols: extra } : { pattern, protocol }
 }
 
 /** 规则支持的协议集合，首项为首选协议。 */
-export function protocolRuleSet(rule: OpenCodeGoProtocolRule): CnNativeApiProtocol[] {
+export function protocolRuleSet(rule: AccountProtocolRule): CnNativeApiProtocol[] {
   return [rule.protocol, ...extraRuleProtocols(rule.protocol, rule.extraProtocols)]
 }
 
-function normalizeProfileRules(rules: ProviderProtocolRule[] | undefined): OpenCodeGoProtocolRule[] {
+function normalizeProfileRules(rules: ProviderProtocolRule[] | undefined): AccountProtocolRule[] {
   return (rules ?? [])
-    .filter(rule => rule.pattern && isNativeOpenCodeGoProtocol(rule.protocol))
+    .filter(rule => rule.pattern && isNativeProtocol(rule.protocol))
     .map(rule => buildRule(rule.pattern, rule.protocol as CnNativeApiProtocol, rule.protocols))
 }
 
-function builtinProtocolRules(platform: string, mode: string): OpenCodeGoProtocolRule[] {
-  const profile = BUILTIN_PLATFORM_CATALOG.platforms.find(spec => spec.id === platform)?.multi_protocol
-  return normalizeProfileRules(profile?.modes.find(item => item.mode === mode)?.protocol_rules)
-}
-
-export const DEFAULT_OPENCODE_GO_PROTOCOL_RULES: OpenCodeGoProtocolRule[] = builtinProtocolRules('opencode_go', 'go')
-export const DEFAULT_OPENCODE_ZEN_PROTOCOL_RULES: OpenCodeGoProtocolRule[] = builtinProtocolRules('opencode_go', 'zen')
-
 /** 供应商该接入模式的内置分流规则（首条命中生效；未知模式按默认模式）。 */
-export function defaultProviderProtocolRules(platform: string, mode?: string): OpenCodeGoProtocolRule[] {
+export function defaultProviderProtocolRules(platform: string, mode?: string): AccountProtocolRule[] {
   return normalizeProfileRules(getProviderMode(platform, mode)?.protocol_rules)
 }
 
-export function resolveOpenCodeAccountMode(value: unknown): OpenCodeAccountMode {
-  return value === 'zen' ? 'zen' : 'go'
-}
-
-export function defaultOpenCodeProtocolRules(mode: string = 'go'): OpenCodeGoProtocolRule[] {
-  return defaultProviderProtocolRules('opencode_go', mode === 'zen' ? 'zen' : 'go')
-}
-
-export function cloneOpenCodeGoProtocolRules(
-  rules: OpenCodeGoProtocolRule[] = DEFAULT_OPENCODE_GO_PROTOCOL_RULES
-): OpenCodeGoProtocolRule[] {
+export function cloneProtocolRules(
+  rules: AccountProtocolRule[] = []
+): AccountProtocolRule[] {
   return rules.map(rule => buildRule(rule.pattern, rule.protocol, rule.extraProtocols))
 }
 
-export function parseOpenCodeGoProtocolRules(raw: unknown): OpenCodeGoProtocolRule[] | null {
+export function parseProtocolRules(raw: unknown): AccountProtocolRule[] | null {
   if (raw == null) return null
-  if (!Array.isArray(raw)) return cloneOpenCodeGoProtocolRules()
-  const rules: OpenCodeGoProtocolRule[] = []
+  if (!Array.isArray(raw)) return []
+  const rules: AccountProtocolRule[] = []
   for (const item of raw) {
     if (!item || typeof item !== 'object') continue
     const pattern = typeof (item as { pattern?: unknown }).pattern === 'string'
@@ -506,19 +468,19 @@ export function parseOpenCodeGoProtocolRules(raw: unknown): OpenCodeGoProtocolRu
     let protocol = (item as { protocol?: unknown }).protocol
     // 与后端一致：只给了 protocols 时首项即首选协议。
     if ((protocol == null || protocol === '') && Array.isArray(protocols)) protocol = protocols[0]
-    if (!pattern || !isNativeOpenCodeGoProtocol(protocol)) continue
+    if (!pattern || !isNativeProtocol(protocol)) continue
     rules.push(buildRule(pattern, protocol, protocols))
   }
   return rules
 }
 
-export function applyOpenCodeGoProtocolRules(
+export function applyProtocolRules(
   credentials: Record<string, unknown>,
-  rules: OpenCodeGoProtocolRule[],
+  rules: AccountProtocolRule[],
   mode: 'create' | 'edit'
 ): void {
   const serialized = rules
-    .filter(rule => isNativeOpenCodeGoProtocol(rule.protocol))
+    .filter(rule => isNativeProtocol(rule.protocol))
     .map(rule => {
       const entry: { pattern: string; protocol: CnNativeApiProtocol; protocols?: CnNativeApiProtocol[] } = {
         pattern: rule.pattern.trim().toLowerCase(),
@@ -530,7 +492,7 @@ export function applyOpenCodeGoProtocolRules(
     })
     .filter(rule => rule.pattern.length > 0)
   if (serialized.length > 0 || mode === 'edit') {
-    credentials[OPENCODE_GO_PROTOCOL_RULES_KEY] = serialized
+    credentials.protocol_rules = serialized
   }
 }
 
@@ -544,14 +506,6 @@ export interface CnBaseUrlPreset {
 
 /** 各供应商按账号类型 × API 协议分档的快捷端点（点击快速填充，输入框仍可自由填写）。 */
 export const CN_BASE_URL_PRESETS: Record<CnProviderPlatform, CnBaseUrlPreset[]> = {
-  kimi: [
-    { mode: 'payg', protocol: 'chat_completions', label: 'Moonshot', url: 'https://api.moonshot.cn/v1' },
-    { mode: 'payg', protocol: 'anthropic', label: 'Moonshot Anthropic', url: 'https://api.moonshot.cn/anthropic' },
-    { mode: 'payg', protocol: 'responses', label: 'Moonshot Responses', url: 'https://api.moonshot.cn/v1' },
-    { mode: 'coding', protocol: 'chat_completions', label: 'Kimi For Coding', url: 'https://api.kimi.com/coding/v1' },
-    { mode: 'coding', protocol: 'anthropic', label: 'Kimi Coding Anthropic', url: 'https://api.kimi.com/coding' },
-    { mode: 'coding', protocol: 'responses', label: 'Kimi Coding Responses', url: 'https://api.kimi.com/coding/v1' }
-  ],
   zhipu: [
     { mode: 'payg', protocol: 'chat_completions', label: 'GLM PaaS', url: 'https://open.bigmodel.cn/api/paas/v4' },
     { mode: 'payg', protocol: 'anthropic', label: 'GLM Anthropic', url: 'https://open.bigmodel.cn/api/anthropic' },
@@ -562,20 +516,6 @@ export const CN_BASE_URL_PRESETS: Record<CnProviderPlatform, CnBaseUrlPreset[]> 
     { mode: 'payg', protocol: 'chat_completions', label: 'DeepSeek', url: 'https://api.deepseek.com' },
     { mode: 'payg', protocol: 'anthropic', label: 'DeepSeek Anthropic', url: 'https://api.deepseek.com/anthropic' },
     { mode: 'payg', protocol: 'responses', label: 'DeepSeek Responses', url: 'https://api.deepseek.com' }
-  ],
-  minimax: [
-    { mode: 'payg', protocol: 'chat_completions', label: 'MiniMax CN', url: 'https://api.minimaxi.com/v1' },
-    { mode: 'payg', protocol: 'anthropic', label: 'MiniMax CN Anthropic', url: 'https://api.minimaxi.com/anthropic' },
-    { mode: 'payg', protocol: 'responses', label: 'MiniMax CN Responses', url: 'https://api.minimaxi.com/v1' },
-    { mode: 'payg', protocol: 'chat_completions', label: 'MiniMax Intl', url: 'https://api.minimax.io/v1' },
-    { mode: 'payg', protocol: 'anthropic', label: 'MiniMax Intl Anthropic', url: 'https://api.minimax.io/anthropic' },
-    { mode: 'payg', protocol: 'responses', label: 'MiniMax Intl Responses', url: 'https://api.minimax.io/v1' },
-    { mode: 'coding', protocol: 'chat_completions', label: 'MiniMax Coding CN', url: 'https://api.minimaxi.com/v1' },
-    { mode: 'coding', protocol: 'anthropic', label: 'MiniMax Coding CN Anthropic', url: 'https://api.minimaxi.com/anthropic' },
-    { mode: 'coding', protocol: 'responses', label: 'MiniMax Coding CN Responses', url: 'https://api.minimaxi.com/v1' },
-    { mode: 'coding', protocol: 'chat_completions', label: 'MiniMax Coding Intl', url: 'https://api.minimax.io/v1' },
-    { mode: 'coding', protocol: 'anthropic', label: 'MiniMax Coding Intl Anthropic', url: 'https://api.minimax.io/anthropic' },
-    { mode: 'coding', protocol: 'responses', label: 'MiniMax Coding Intl Responses', url: 'https://api.minimax.io/v1' }
   ]
 }
 
@@ -625,66 +565,21 @@ export interface CNUsageCellAccount {
   credentials?: Record<string, unknown>
 }
 
-// Command Code、Cline 的积分与用量接口只查官方主机上的 API Key 账号（与后端
-// commandCodeUsageSupported / clineAccountAPISupported 一致）：自定义中转的 Key 不发往
-// 官方接口，后端直接拒绝探测，单元格只会显示一行报错。
-const OFFICIAL_ACCOUNT_API_PLATFORMS = ['command_code', 'cline']
-
 function cnUsageCellAccountMode(account: CNUsageCellAccount): string {
   const mode = account.credentials?.account_mode
   return typeof mode === 'string' ? mode : ''
 }
 
-/** 与后端 Account.GetAPIProtocol 一致：按模型分流的供应商未指定原生协议时为 adaptive。 */
-function accountUsesAdaptiveProtocol(platform: string, mode: string, protocol: unknown): boolean {
-  if (protocol === 'adaptive') return true
-  if (protocol === 'chat_completions' || protocol === 'anthropic') return false
-  if (protocol === 'responses' && cnSupportsNativeResponses(platform, mode)) return false
-  return providerRoutesByModel(platform)
-}
-
-/**
- * 账号实际使用的 Chat Completions 端点（与后端 Account.GetOpenAIBaseURL 一致）：adaptive
- * 账号优先分协议端点，其次 base_url，都没填时为平台清单的默认端点。
- */
-function accountChatBaseUrl(account: CNUsageCellAccount, mode: string): string {
-  const credentials = account.credentials
-  const baseUrls = credentials?.api_base_urls
-  if (baseUrls && typeof baseUrls === 'object' && accountUsesAdaptiveProtocol(account.platform, mode, credentials?.api_protocol)) {
-    const chat = (baseUrls as Record<string, unknown>).chat_completions
-    if (typeof chat === 'string' && chat.trim()) return chat.trim()
-  }
-  const baseUrl = credentials?.base_url
-  if (typeof baseUrl === 'string' && baseUrl.trim()) return baseUrl.trim()
-  return defaultCNBaseUrl(account.platform, mode)
-}
-
-/** 官方主机即平台清单默认端点的主机，且必须是 https。 */
-function officialAccountAPISupported(account: CNUsageCellAccount, mode: string): boolean {
-  if (account.type !== 'apikey') return false
-  try {
-    const target = new URL(accountChatBaseUrl(account, mode))
-    const official = new URL(defaultCNBaseUrl(account.platform, mode))
-    return target.protocol === 'https:' && target.hostname === official.hostname
-  } catch {
-    return false
-  }
-}
-
 export function cnQuotaCellVisible(account: CNUsageCellAccount): boolean {
   const { platform } = account
   const mode = cnUsageCellAccountMode(account)
-  if (platform === 'opencode_go') return mode !== 'zen'
-  // Command Code、Cline：订阅窗口与积分由一次探测同时刷新。
-  if (OFFICIAL_ACCOUNT_API_PLATFORMS.includes(platform)) return officialAccountAPISupported(account, mode)
-  return (platform === 'kimi' || platform === 'zhipu' || platform === 'minimax') && mode === 'coding'
+  return platform === 'zhipu' && mode === 'coding'
 }
 
 export function cnBalanceCellVisible(account: CNUsageCellAccount): boolean {
   const { platform } = account
   const mode = cnUsageCellAccountMode(account)
-  if (OFFICIAL_ACCOUNT_API_PLATFORMS.includes(platform)) return officialAccountAPISupported(account, mode)
-  return (platform === 'kimi' || platform === 'deepseek') && mode !== 'coding'
+  return platform === 'deepseek' && mode !== 'coding'
 }
 
 /**

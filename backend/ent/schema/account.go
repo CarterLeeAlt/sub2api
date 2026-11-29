@@ -3,6 +3,8 @@
 package schema
 
 import (
+	"fmt"
+
 	"github.com/Wei-Shaw/sub2api/ent/schema/mixins"
 	"github.com/Wei-Shaw/sub2api/internal/domain"
 
@@ -60,10 +62,16 @@ func (Account) Fields() []ent.Field {
 			Nillable().
 			SchemaType(map[string]string{dialect.Postgres: "text"}),
 
-		// platform: 所属平台，如 "claude", "gemini", "openai" 等
+		// platform: 平台清单中的具体平台。
 		field.String("platform").
 			MaxLen(50).
-			NotEmpty(),
+			NotEmpty().
+			Validate(func(platform string) error {
+				if !domain.IsConcretePlatform(platform) {
+					return fmt.Errorf("account platform %q is not supported", platform)
+				}
+				return nil
+			}),
 
 		// type: 认证类型，如 "api_key", "oauth", "cookie" 等
 		// 不同类型决定了 credentials 中存储的数据结构

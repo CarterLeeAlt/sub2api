@@ -417,12 +417,9 @@ function platformLabel(value: string) {
       openai: 'OpenAI',
       grok: 'Grok',
       kiro: 'Kiro',
-      gemini: 'Gemini',
       antigravity: 'Antigravity',
-      kimi: 'Kimi',
       zhipu: 'Zhipu GLM',
       deepseek: 'DeepSeek',
-      minimax: 'MiniMax',
       composite: 'Composite',
     } as Record<string, string>
   )[value] || value

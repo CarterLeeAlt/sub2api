@@ -130,7 +130,10 @@ func TestGatewayMessagesClassifiesRequestBodyReadFailures(t *testing.T) {
 func TestGeminiRequestBodyReadTimeoutClassifiedAsClient(t *testing.T) {
 	entry := recordGoogleFormatOpsError(t, func(c *gin.Context) {
 		c.Request.Body = io.NopCloser(iotest.ErrReader(&net.OpError{Op: "read", Net: "tcp", Err: os.ErrDeadlineExceeded}))
-		readGeminiCachedContentBody(c)
+		c.Set(string(middleware.ContextKeyAPIKey), &service.APIKey{Group: &service.Group{Platform: service.PlatformAntigravity}})
+		c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 1})
+		c.Params = gin.Params{{Key: "modelAction", Value: "/gemini-2.5-flash:generateContent"}}
+		(&GatewayHandler{}).GeminiV1BetaModels(c)
 	})
 	require.Equal(t, http.StatusRequestTimeout, entry.StatusCode)
 	require.Equal(t, "invalid_request_error", entry.ErrorType)

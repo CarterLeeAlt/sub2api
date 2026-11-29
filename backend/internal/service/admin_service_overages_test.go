@@ -11,7 +11,7 @@ import (
 )
 
 type updateAccountOveragesRepoStub struct {
-	mockAccountRepoForGemini
+	accountRepositoryStub
 	account     *Account
 	updateCalls int
 }

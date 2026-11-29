@@ -70,7 +70,7 @@ func TestGatewayRequestBodyReuse_InvalidatesReplacedAndUnparsedBodies(t *testing
 				// Violates the borrowing contract; the fingerprint still forces a reparse.
 				copy(body, bytes.Replace(body, []byte(`"old"`), []byte(`"new"`), 1))
 			case "protocol":
-				parsed.protocol = domain.PlatformGemini
+				parsed.protocol = "gemini"
 			}
 			clone, err := parsed.CloneForBody(body)
 			require.NoError(t, err)
@@ -125,7 +125,7 @@ func TestGatewayRequestBodyReuse_FailedParseCannotBeReused(t *testing.T) {
 func TestGatewayRequestBodyReuse_NormalizedBodyAndProtocolRanges(t *testing.T) {
 	for _, tt := range []struct{ protocol, body string }{
 		{domain.PlatformAnthropic, `{"model":"claude-sonnet-4[1m]","system":"sys","messages":[{"content":"hello"}]}`},
-		{domain.PlatformGemini, `{"model":"gemini","systemInstruction":{"parts":[{"text":"sys"}]},"contents":[{"parts":[{"text":"hi"}]}]}`},
+		{"gemini", `{"model":"gemini","systemInstruction":{"parts":[{"text":"sys"}]},"contents":[{"parts":[{"text":"hi"}]}]}`},
 		{"responses", `{"model":"gpt-5.4","input":[{"type":"message","content":"hi"}]}`},
 	} {
 		t.Run(tt.protocol, func(t *testing.T) {

@@ -115,18 +115,17 @@ describe('PlatformTypeBadge OpenAI authentication modes', () => {
   })
 })
 
-describe('PlatformTypeBadge MiniMax', () => {
-  it('labels MiniMax API keys as MiniMax, not Gemini', () => {
+describe('PlatformTypeBadge DeepSeek', () => {
+  it('labels DeepSeek API keys with the platform name and color', () => {
     const wrapper = mount(PlatformTypeBadge, {
       props: {
-        platform: 'minimax',
+        platform: 'deepseek',
         type: 'apikey',
       },
     })
 
-    expect(wrapper.text()).toContain('MiniMax')
+    expect(wrapper.text()).toContain('DeepSeek')
     expect(wrapper.text()).toContain('Key')
-    expect(wrapper.text()).not.toContain('Gemini')
-    expect(wrapper.html()).toContain('bg-rose-100')
+    expect(wrapper.html()).toContain('bg-teal-100')
   })
 })

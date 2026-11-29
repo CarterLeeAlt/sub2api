@@ -51,8 +51,6 @@
             :placeholder="
               account.platform === 'openai'
                 ? 'https://api.openai.com'
-                : account.platform === 'gemini'
-                  ? 'https://generativelanguage.googleapis.com'
                   : account.platform === 'antigravity'
                     ? 'https://cloudcode-pa.googleapis.com'
                     : account.platform === 'grok'
@@ -86,61 +84,9 @@
               <input v-model="editAdaptiveBaseUrls[item.value]" type="text" class="input" />
             </div>
           </div>
-          <p v-if="!cnSupportsNativeResponses(account.platform, currentOpenCodeOrCNMode())" class="input-hint">
+          <p v-if="!cnSupportsNativeResponses(account.platform, editAccountMode)" class="input-hint">
             {{ t('admin.accounts.cnProviders.apiProtocol.responsesFallbackDesc') }}
           </p>
-        </div>
-        <!-- OpenCode Zen vs GO -->
-        <div v-if="isCNApiKeyAccount && account.platform === 'opencode_go'">
-          <label class="input-label">{{ t('admin.accounts.cnProviders.accountMode.title') }}</label>
-          <div class="mt-2 grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <button
-              type="button"
-              @click="editOpenCodeAccountMode = 'zen'"
-              :class="[
-                'flex items-center gap-3 rounded-lg border-2 p-3 text-left transition-all',
-                editOpenCodeAccountMode === 'zen'
-                  ? 'border-amber-500 bg-amber-50 dark:bg-amber-900/20'
-                  : 'border-gray-200 hover:border-gray-400 dark:border-dark-600 dark:hover:border-gray-600'
-              ]"
-            >
-              <div
-                :class="[
-                  'flex h-8 w-8 shrink-0 items-center justify-center rounded-lg',
-                  editOpenCodeAccountMode === 'zen' ? 'bg-amber-500 text-white' : 'bg-gray-100 text-gray-500 dark:bg-dark-600 dark:text-gray-400'
-                ]"
-              >
-                <Icon name="creditCard" size="sm" />
-              </div>
-              <div>
-                <span class="block text-sm font-medium text-gray-900 dark:text-white">{{ t('admin.accounts.opencodeGo.accountMode.zen') }}</span>
-                <span class="text-xs text-gray-500 dark:text-gray-400">{{ t('admin.accounts.opencodeGo.accountMode.zenDesc') }}</span>
-              </div>
-            </button>
-            <button
-              type="button"
-              @click="editOpenCodeAccountMode = 'go'"
-              :class="[
-                'flex items-center gap-3 rounded-lg border-2 p-3 text-left transition-all',
-                editOpenCodeAccountMode === 'go'
-                  ? 'border-amber-500 bg-amber-50 dark:bg-amber-900/20'
-                  : 'border-gray-200 hover:border-gray-400 dark:border-dark-600 dark:hover:border-gray-600'
-              ]"
-            >
-              <div
-                :class="[
-                  'flex h-8 w-8 shrink-0 items-center justify-center rounded-lg',
-                  editOpenCodeAccountMode === 'go' ? 'bg-amber-500 text-white' : 'bg-gray-100 text-gray-500 dark:bg-dark-600 dark:text-gray-400'
-                ]"
-              >
-                <Icon name="bolt" size="sm" />
-              </div>
-              <div>
-                <span class="block text-sm font-medium text-gray-900 dark:text-white">{{ t('admin.accounts.opencodeGo.accountMode.go') }}</span>
-                <span class="text-xs text-gray-500 dark:text-gray-400">{{ t('admin.accounts.opencodeGo.accountMode.goDesc') }}</span>
-              </div>
-            </button>
-          </div>
         </div>
         <!-- Account Mode Selection (providers using the generic form) -->
         <div v-if="isGenericMultiProtocolAccount && genericAccountModes.length > 1" data-testid="edit-generic-account-mode">
@@ -183,7 +129,7 @@
           </div>
           <p class="input-hint">{{ t(`admin.accounts.cnProviders.accountMode.${editAccountMode}Desc`) }}</p>
         </div>
-        <!-- API Protocol Selection (CN providers / OpenCode) -->
+        <!-- API Protocol Selection (CN providers) -->
         <div v-if="isCNApiKeyAccount">
           <label class="input-label">{{ t('admin.accounts.cnProviders.apiProtocol.title') }}</label>
           <div class="mt-2 flex flex-wrap gap-2">
@@ -204,11 +150,11 @@
           </div>
           <p class="input-hint">{{ t(`admin.accounts.cnProviders.apiProtocol.${cnProtocolDescKey}Desc`) }}</p>
         </div>
-        <OpenCodeGoProtocolRulesEditor
+        <ProtocolRulesEditor
           v-if="isCNApiKeyAccount && providerRoutesByModel(account.platform) && editApiProtocol === 'adaptive'"
-          v-model:rows="editOpenCodeGoProtocolRules"
+          v-model:rows="editProtocolRules"
           :platform="account.platform"
-          :plan="currentOpenCodeOrCNMode()"
+          :plan="editAccountMode"
         />
         <!-- Zhipu 团队版 Coding Plan：组织/项目 ID（可选，填写后用量查询走团队版端点） -->
         <div v-if="account.platform === 'zhipu' && editAccountMode === 'coding'">
@@ -252,8 +198,6 @@
             :placeholder="
               account.platform === 'openai'
                 ? 'sk-proj-...'
-                : account.platform === 'gemini'
-                  ? 'AQ.Ab...'
                   : account.platform === 'antigravity'
                     ? 'sk-...'
                     : account.platform === 'grok'
@@ -589,48 +533,6 @@
             />
             <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
               {{ t('admin.accounts.poolModeRetryStatusCodesHint', { default: DEFAULT_POOL_MODE_RETRY_STATUS_CODES.join(', ') }) }}
-            </p>
-          </div>
-        </div>
-
-        <!-- Gemini 显式缓存上游开关：仅自定义地址的 Gemini API Key 账号 -->
-        <div
-          v-if="account.platform === 'gemini' && !isOfficialGeminiBaseUrl(editBaseUrl)"
-          class="border-t border-gray-200 pt-4 dark:border-dark-600"
-          data-testid="explicit-cache-upstream-section"
-        >
-          <div class="flex items-center justify-between gap-4">
-            <div>
-              <label class="input-label mb-0">{{ t('admin.accounts.explicitCacheUpstream') }}</label>
-              <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
-                {{ t('admin.accounts.explicitCacheUpstreamHint') }}
-              </p>
-            </div>
-            <Toggle
-              v-model="explicitCacheUpstreamEnabled"
-              data-testid="explicit-cache-upstream-toggle"
-              :aria-label="t('admin.accounts.explicitCacheUpstream')"
-            />
-          </div>
-          <div v-if="explicitCacheUpstreamEnabled" class="mt-3 rounded-lg bg-blue-50 p-3 dark:bg-blue-900/20">
-            <p class="text-xs text-blue-700 dark:text-blue-400">
-              <Icon name="exclamationCircle" size="sm" class="mr-1 inline" :stroke-width="2" />
-              {{ t('admin.accounts.explicitCacheUpstreamInfo') }}
-            </p>
-          </div>
-          <div v-if="explicitCacheUpstreamEnabled" class="mt-3">
-            <label class="input-label">{{ t('admin.accounts.explicitCacheUpstreamMaxTTL') }}</label>
-            <input
-              v-model="explicitCacheUpstreamMaxTTL"
-              data-testid="explicit-cache-upstream-max-ttl"
-              type="number"
-              min="1"
-              step="1"
-              class="input"
-              placeholder="86400"
-            />
-            <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
-              {{ t('admin.accounts.explicitCacheUpstreamMaxTTLHint') }}
             </p>
           </div>
         </div>
@@ -1127,31 +1029,9 @@
       </div>
 
       <!-- Vertex Service Account -->
-      <div v-if="(account.platform === 'gemini' || account.platform === 'anthropic') && account.type === 'service_account'" class="space-y-4">
-        <div v-if="isVertexAPIKeyMode">
-          <label class="input-label">API Key</label>
-          <input
-            v-model="editVertexApiKey"
-            type="password"
-            class="input font-mono"
-            data-testid="edit-vertex-api-key-input"
-            :placeholder="t('admin.accounts.leaveEmptyToKeep')"
-          />
-          <p class="input-hint">{{ t('admin.accounts.vertexApiKeyHint') }}</p>
-        </div>
+      <div v-if="account.platform === 'anthropic' && account.type === 'service_account'" class="space-y-4">
         <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
-          <div v-if="isVertexAPIKeyMode">
-            <label class="input-label">Project ID</label>
-            <input
-              v-model="editVertexProjectId"
-              type="text"
-              class="input font-mono"
-              data-testid="edit-vertex-api-key-project-id-input"
-              :placeholder="t('admin.accounts.vertexApiKeyProjectIdPlaceholder')"
-            />
-            <p class="input-hint">{{ t('admin.accounts.vertexApiKeyProjectIdHint') }}</p>
-          </div>
-          <div v-else>
+          <div>
             <label class="input-label">Project ID</label>
             <input
               v-model="editVertexProjectId"
@@ -1162,7 +1042,7 @@
             />
             <p class="input-hint">{{ t('admin.accounts.vertexSaJsonEditHint') }}</p>
           </div>
-          <div v-if="!isVertexAPIKeyMode || editVertexProjectId.trim()">
+          <div>
             <label class="input-label">Location</label>
             <select
               v-model="editVertexLocation"
@@ -2319,91 +2199,6 @@
         @updated="handleOllamaCloudUsageUpdated"
       />
 
-      <section
-        v-if="account?.opencode_go_usage?.eligible"
-        class="space-y-4 border-t border-gray-200 pt-4 dark:border-dark-600"
-        data-testid="opencode-go-usage-settings"
-      >
-        <div class="flex items-start justify-between gap-4">
-          <div>
-            <h3 class="text-sm font-semibold text-gray-900 dark:text-white">
-              {{ t('admin.accounts.opencodeGo.title') }}
-            </h3>
-            <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
-              {{ t('admin.accounts.opencodeGo.panelHint') }}
-            </p>
-          </div>
-          <span
-            class="whitespace-nowrap rounded px-2 py-1 text-xs font-medium"
-            :class="opencodeGoStatusOk
-              ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300'
-              : 'bg-gray-100 text-gray-600 dark:bg-dark-700 dark:text-gray-300'"
-          >
-            {{ opencodeGoStatusLabel }}
-          </span>
-        </div>
-
-        <div v-if="opencodeGoLoading" class="flex h-20 items-center justify-center text-gray-400">
-          <Icon name="refresh" size="sm" class="animate-spin" />
-        </div>
-        <template v-else>
-          <div
-            v-if="opencodeGoSnapshot"
-            class="border-y border-gray-100 py-3 dark:border-dark-700"
-            data-testid="opencode-go-usage-details"
-          >
-            <div class="grid grid-cols-[minmax(4rem,auto)_minmax(0,1fr)] gap-x-3 gap-y-1.5 text-xs">
-              <span class="text-gray-500 dark:text-gray-400">{{ t('admin.accounts.opencodeGo.rolling') }}</span>
-              <span class="break-words text-gray-900 dark:text-white">{{ opencodeGoWindowSummary(opencodeGoSnapshot.data?.rolling) }}</span>
-              <span class="text-gray-500 dark:text-gray-400">{{ t('admin.accounts.opencodeGo.weekly') }}</span>
-              <span class="break-words text-gray-900 dark:text-white">{{ opencodeGoWindowSummary(opencodeGoSnapshot.data?.weekly) }}</span>
-              <span class="text-gray-500 dark:text-gray-400">{{ t('admin.accounts.opencodeGo.monthly') }}</span>
-              <span class="break-words text-gray-900 dark:text-white">{{ opencodeGoWindowSummary(opencodeGoSnapshot.data?.monthly) }}</span>
-              <span class="text-gray-500 dark:text-gray-400">{{ t('admin.accounts.opencodeGo.status') }}</span>
-              <span class="break-words font-medium text-gray-900 dark:text-white">{{ opencodeGoStatusLabel }}</span>
-              <span class="text-gray-500 dark:text-gray-400">{{ t('admin.accounts.opencodeGo.updatedAt') }}</span>
-              <span class="break-words text-gray-900 dark:text-white">{{ opencodeGoFormatDate(opencodeGoSnapshot.fetched_at || opencodeGoSnapshot.last_attempt_at) }}</span>
-            </div>
-            <p
-              v-if="opencodeGoSnapshot.last_error"
-              class="mt-2 break-words border-t border-gray-100 pt-2 text-xs text-amber-700 dark:border-dark-700 dark:text-amber-300"
-            >
-              {{ t(`admin.accounts.opencodeGo.errors.${opencodeGoSnapshot.last_error}`, opencodeGoSnapshot.last_error) }}
-            </p>
-          </div>
-
-          <div class="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              class="btn btn-secondary btn-sm"
-              :disabled="opencodeGoRefreshing"
-              data-testid="opencode-go-refresh"
-              @click="refreshOpenCodeGoUsage"
-            >
-              <Icon name="refresh" size="xs" class="mr-1.5" :class="{ 'animate-spin': opencodeGoRefreshing }" />
-              {{ t('admin.accounts.opencodeGo.refreshNow') }}
-            </button>
-          </div>
-
-          <div class="flex items-center justify-between gap-4 border-t border-gray-100 pt-4 dark:border-dark-700">
-            <div>
-              <label class="text-sm font-medium text-gray-900 dark:text-white">
-                {{ t('admin.accounts.opencodeGo.autoRefresh') }}
-              </label>
-              <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
-                {{ t('admin.accounts.opencodeGo.autoRefreshHint') }}
-              </p>
-            </div>
-            <Toggle
-              :model-value="opencodeGoState?.auto_refresh_enabled ?? false"
-              :disabled="opencodeGoSaving"
-              data-testid="opencode-go-auto-refresh"
-              @update:model-value="setOpenCodeGoAutoRefresh"
-            />
-          </div>
-        </template>
-      </section>
-
       <!-- Anthropic API Key 自动透传开关 -->
       <div
         v-if="account?.platform === 'anthropic' && account?.type === 'apikey'"
@@ -3371,7 +3166,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, computed, watch, nextTick, onBeforeUnmount, onMounted } from 'vue'
+import { ref, reactive, computed, watch, nextTick, onBeforeUnmount } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
 
@@ -3391,8 +3186,6 @@ import type {
   GrokMediaEligibilityMode,
   GrokMediaEligibilityState,
   GrokModelDiagnostics,
-  OpenCodeGoUsageState,
-  OpenCodeGoUsageWindow,
   TempUnschedulableScope
 } from '@/types'
 import BaseDialog from '@/components/common/BaseDialog.vue'
@@ -3419,33 +3212,26 @@ import GrokModelDiagnosticsPanel from '@/components/account/GrokModelDiagnostics
 import QuotaLimitCard from '@/components/account/QuotaLimitCard.vue'
 import GrokBaseUrlPresets from '@/components/account/GrokBaseUrlPresets.vue'
 import CnBaseUrlPresets from '@/components/account/CnBaseUrlPresets.vue'
-import {
-  applyExplicitCacheUpstreamCredentials,
-  isOfficialGeminiBaseUrl,
-  normalizeExplicitCacheUpstreamMaxTTL
-} from '@/utils/geminiExplicitCache'
-import OpenCodeGoProtocolRulesEditor from '@/components/account/OpenCodeGoProtocolRulesEditor.vue'
+import ProtocolRulesEditor from '@/components/account/ProtocolRulesEditor.vue'
 import HeaderOverrideEditor from '@/components/account/HeaderOverrideEditor.vue'
 import OllamaCloudUsageSettings from '@/components/account/OllamaCloudUsageSettings.vue'
 import {
   applyAntigravityProjectID,
   applyHeaderOverride,
   applyInterceptWarmup,
-  applyOpenCodeGoProtocolRules,
+  applyProtocolRules,
   applyPlanType,
   buildPlanTypeOptions,
-  cloneOpenCodeGoProtocolRules,
-  defaultOpenCodeProtocolRules,
+  cloneProtocolRules,
   defaultProviderProtocolRules,
   isMultiProtocolApiKeyPlatform,
-  parseOpenCodeGoProtocolRules,
+  parseProtocolRules,
   providerAccountModes,
   providerModeLabel,
   providerNativeProtocols,
   providerRoutesByModel,
   resolveProviderAccountMode,
   readPlanType,
-  resolveOpenCodeAccountMode,
   isCustomGrokBaseUrl,
   isHeaderOverrideCapable,
   splitHeaderOverridesObject,
@@ -3461,8 +3247,7 @@ import {
   type CnNativeApiProtocol,
   type CnProviderPlatform,
   type HeaderOverrideRow,
-  type OpenCodeAccountMode,
-  type OpenCodeGoProtocolRule
+  type AccountProtocolRule
 } from '@/components/account/credentialsBuilder'
 import {
   formatDateTime,
@@ -3470,7 +3255,7 @@ import {
   getBrowserTimeZone,
   parseDateTimeLocalInput
 } from '@/utils/format'
-import { extractApiErrorMessage, extractI18nErrorMessage } from '@/utils/apiError'
+import { extractApiErrorMessage } from '@/utils/apiError'
 import { createStableObjectKeyResolver } from '@/utils/stableObjectKey'
 import { supportsAccountQuota } from '@/utils/accountQuota'
 import { getAccountExpiryTimestamp } from '@/components/account/accountExpiry'
@@ -3534,93 +3319,10 @@ const handleOllamaCloudUsageUpdated = (state: OllamaCloudUsageState) => {
   if (props.account) emit('updated', { ...props.account, ollama_cloud_usage: state })
 }
 
-// OpenCode Go usage panel state
-const opencodeGoState = ref<OpenCodeGoUsageState | null>(props.account?.opencode_go_usage ?? null)
-const opencodeGoLoading = ref(false)
-const opencodeGoSaving = ref(false)
-const opencodeGoRefreshing = ref(false)
-const opencodeGoSnapshot = computed(() => opencodeGoState.value?.snapshot)
-const opencodeGoStatusOk = computed(() => opencodeGoSnapshot.value?.status === 'ok')
-const opencodeGoStatusLabel = computed(() => {
-  if (!opencodeGoSnapshot.value) return t('admin.accounts.opencodeGo.notRefreshed')
-  if (opencodeGoSnapshot.value.status === 'unauthorized') return t('admin.accounts.opencodeGo.unauthorized')
-  if (opencodeGoSnapshot.value.status === 'failed') return t('admin.accounts.opencodeGo.failed')
-  return t('admin.accounts.opencodeGo.ok')
-})
-const opencodeGoFormatPercent = (value?: number) => typeof value === 'number' && Number.isFinite(value)
-  ? `${value.toFixed(value % 1 ? 1 : 0)}%`
-  : '-'
-const opencodeGoFormatDate = (value?: string) => {
-  if (!value) return '-'
-  const date = new Date(value)
-  return Number.isNaN(date.getTime()) ? value : date.toLocaleString()
-}
-const opencodeGoWindowSummary = (window?: OpenCodeGoUsageWindow) => {
-  if (!window) return '-'
-  const reset = window.resets_at ? opencodeGoFormatDate(window.resets_at) : null
-  return reset
-    ? t('admin.accounts.opencodeGo.windowWithReset', { percent: opencodeGoFormatPercent(window.percent), reset })
-    : opencodeGoFormatPercent(window.percent)
-}
-
-const applyOpenCodeGoState = (next: OpenCodeGoUsageState) => {
-  opencodeGoState.value = next
-  if (props.account) emit('updated', { ...props.account, opencode_go_usage: next })
-}
-
-const loadOpenCodeGoUsage = async () => {
-  opencodeGoLoading.value = true
-  try {
-    applyOpenCodeGoState(await adminAPI.accounts.getOpenCodeGoUsage(props.account!.id))
-  } catch (error) {
-    appStore.showError(extractApiErrorMessage(error, t('admin.accounts.opencodeGo.loadFailed')))
-  } finally {
-    opencodeGoLoading.value = false
-  }
-}
-
-const setOpenCodeGoAutoRefresh = async (enabled: boolean) => {
-  opencodeGoSaving.value = true
-  try {
-    applyOpenCodeGoState(await adminAPI.accounts.setOpenCodeGoUsageAutoRefresh(props.account!.id, enabled))
-  } catch (error) {
-    appStore.showError(extractApiErrorMessage(error, t('admin.accounts.opencodeGo.autoRefreshFailed')))
-  } finally {
-    opencodeGoSaving.value = false
-  }
-}
-
-const refreshOpenCodeGoUsage = async () => {
-  opencodeGoRefreshing.value = true
-  try {
-    applyOpenCodeGoState(await adminAPI.accounts.refreshOpenCodeGoUsage(props.account!.id))
-    appStore.showSuccess(t('admin.accounts.opencodeGo.refreshSuccess'))
-  } catch (error) {
-    appStore.showError(extractI18nErrorMessage(
-      error,
-      t,
-      'admin.accounts.opencodeGo.errors',
-      t('admin.accounts.opencodeGo.refreshFailed')
-    ))
-  } finally {
-    opencodeGoRefreshing.value = false
-  }
-}
-
-watch(() => props.account?.id, () => {
-  opencodeGoState.value = props.account?.opencode_go_usage ?? null
-  if (opencodeGoState.value && !opencodeGoState.value.snapshot) void loadOpenCodeGoUsage()
-})
-
-onMounted(() => {
-  if (opencodeGoState.value && !opencodeGoState.value.snapshot) void loadOpenCodeGoUsage()
-})
-
 // Platform-specific hint for Base URL
 const baseUrlHint = computed(() => {
   if (!props.account) return t('admin.accounts.baseUrlHint')
   if (props.account.platform === 'openai') return t('admin.accounts.openai.baseUrlHint')
-  if (props.account.platform === 'gemini') return t('admin.accounts.gemini.baseUrlHint')
   if (props.account.platform === 'grok') return ''
   return t('admin.accounts.baseUrlHint')
 })
@@ -3648,10 +3350,10 @@ const submitting = ref(false)
 const editBaseUrl = ref('https://api.anthropic.com')
 const editApiKey = ref('')
 
-// ── 国产供应商（Kimi / Zhipu / DeepSeek）account_mode / api_protocol 编辑 ──
+// ── 国产供应商（Zhipu / DeepSeek）account_mode / api_protocol 编辑 ──
 // account_mode 决定额度/余额监控路径，api_protocol 决定转发端点与格式；
 // 二者均可修正（早期创建的账号可能存错默认值），切换时重置 base_url 预置。
-// 覆盖全部多协议 API Key 供应商（国产厂商、OpenCode 与走通用表单的供应商）。
+// 覆盖全部多协议 API Key 供应商（国产厂商与走通用表单的供应商）。
 const isCNApiKeyAccount = computed(
   () => props.account?.type === 'apikey' && isMultiProtocolApiKeyPlatform(props.account.platform)
 )
@@ -3659,8 +3361,7 @@ const isCNApiKeyAccount = computed(
 const isGenericMultiProtocolAccount = computed(
   () =>
     isCNApiKeyAccount.value &&
-    !isCNProviderPlatform(props.account?.platform ?? '') &&
-    props.account?.platform !== 'opencode_go'
+    !isCNProviderPlatform(props.account?.platform ?? '')
 )
 const genericAccountModes = computed(() => providerAccountModes(props.account?.platform ?? ''))
 // CnBaseUrlPresets 的 platform prop 是平台字面量联合类型，模板里不能写
@@ -3670,22 +3371,18 @@ const cnPresetPlatform = computed<CnProviderPlatform>(() => {
   if (isCNProviderPlatform(platform ?? '')) {
     return platform as CnProviderPlatform
   }
-  return 'kimi'
+  return 'zhipu'
 })
 const adaptivePresetPlatform = computed<string>(() => {
   if (isCNApiKeyAccount.value) return props.account!.platform
   return cnPresetPlatform.value
 })
 const editApiProtocol = ref<CnApiProtocol>('adaptive')
-const editOpenCodeGoProtocolRules = ref<OpenCodeGoProtocolRule[]>(cloneOpenCodeGoProtocolRules())
-// 多协议供应商（国产厂商与走通用表单的供应商）的接入模式；OpenCode 用 editOpenCodeAccountMode。
+const editProtocolRules = ref<AccountProtocolRule[]>([])
+// 多协议供应商（国产厂商与走通用表单的供应商）的接入模式。
 const editAccountMode = ref<string>('payg')
-const editOpenCodeAccountMode = ref<OpenCodeAccountMode>('go')
 // 国产厂商的接入模式只有 payg / coding。
 const cnPresetMode = computed<CnAccountMode>(() => (editAccountMode.value === 'coding' ? 'coding' : 'payg'))
-function currentOpenCodeOrCNMode(): string {
-  return props.account?.platform === 'opencode_go' ? editOpenCodeAccountMode.value : editAccountMode.value
-}
 // 智谱团队版 Coding Plan：组织/项目 ID，写入 credentials 供额度探测切换团队端点
 const editZhipuOrganization = ref('')
 const editZhipuProject = ref('')
@@ -3718,7 +3415,7 @@ const NATIVE_PROTOCOL_LABEL_KEYS: Record<CnNativeApiProtocol, string> = {
 }
 // 当前供应商与接入模式提供原生端点的协议（profile 中有默认基址的协议）。
 const editAdaptiveProtocolOptions = computed<Array<{ value: CnNativeApiProtocol; labelKey: string }>>(() =>
-  providerNativeProtocols(props.account?.platform ?? '', currentOpenCodeOrCNMode()).map(value => ({
+  providerNativeProtocols(props.account?.platform ?? '', editAccountMode.value).map(value => ({
     value,
     labelKey: NATIVE_PROTOCOL_LABEL_KEYS[value]
   }))
@@ -3730,7 +3427,7 @@ const cnProtocolOptions = computed<Array<{ value: CnApiProtocol; labelKey: strin
 watch(editApiProtocol, (protocol, previousProtocol) => {
   if (!isCNApiKeyAccount.value || syncingForm.value) return
   if (protocol === 'adaptive') {
-    const defaults = defaultCNAdaptiveBaseUrls(adaptivePresetPlatform.value, currentOpenCodeOrCNMode())
+    const defaults = defaultCNAdaptiveBaseUrls(adaptivePresetPlatform.value, editAccountMode.value)
     for (const item of editAdaptiveProtocolOptions.value) {
       if (!editAdaptiveBaseUrls.value[item.value]) editAdaptiveBaseUrls.value[item.value] = defaults[item.value]
     }
@@ -3742,14 +3439,13 @@ watch(editApiProtocol, (protocol, previousProtocol) => {
   }
   if (previousProtocol === 'adaptive') {
     editBaseUrl.value = editAdaptiveBaseUrls.value[protocol] ||
-      defaultCNBaseUrl(props.account!.platform, currentOpenCodeOrCNMode(), protocol)
+      defaultCNBaseUrl(props.account!.platform, editAccountMode.value, protocol)
     return
   }
-  editBaseUrl.value = defaultCNBaseUrl(props.account!.platform, currentOpenCodeOrCNMode(), protocol)
+  editBaseUrl.value = defaultCNBaseUrl(props.account!.platform, editAccountMode.value, protocol)
 })
 watch(editAccountMode, (mode, previousMode) => {
   if (!isCNApiKeyAccount.value || syncingForm.value) return
-  if (props.account?.platform === 'opencode_go') return
   // 供应商没有的接入模式（如 deepseek 无 coding 套餐）防御性回退默认模式（UI 已隐藏该选项）。
   const effectiveMode = resolveProviderAccountMode(props.account!.platform, mode)
   if (effectiveMode !== mode) {
@@ -3758,8 +3454,8 @@ watch(editAccountMode, (mode, previousMode) => {
   }
   if (providerRoutesByModel(props.account!.platform)) {
     const previousRules = JSON.stringify(defaultProviderProtocolRules(props.account!.platform, previousMode))
-    if (JSON.stringify(editOpenCodeGoProtocolRules.value) === previousRules) {
-      editOpenCodeGoProtocolRules.value = cloneOpenCodeGoProtocolRules(
+    if (JSON.stringify(editProtocolRules.value) === previousRules) {
+      editProtocolRules.value = cloneProtocolRules(
         defaultProviderProtocolRules(props.account!.platform, mode)
       )
     }
@@ -3776,25 +3472,6 @@ watch(editAccountMode, (mode, previousMode) => {
     return
   }
   editBaseUrl.value = defaultCNBaseUrl(props.account!.platform, mode, editApiProtocol.value)
-})
-watch(editOpenCodeAccountMode, (mode, previousMode) => {
-  if (!isCNApiKeyAccount.value || props.account?.platform !== 'opencode_go' || syncingForm.value) return
-  if (editApiProtocol.value === 'adaptive') {
-    const previousDefaults = defaultCNAdaptiveBaseUrls('opencode_go', previousMode)
-    const nextDefaults = defaultCNAdaptiveBaseUrls('opencode_go', mode)
-    for (const item of editAdaptiveProtocolOptions.value) {
-      if (!editAdaptiveBaseUrls.value[item.value] || editAdaptiveBaseUrls.value[item.value] === previousDefaults[item.value]) {
-        editAdaptiveBaseUrls.value[item.value] = nextDefaults[item.value]
-      }
-    }
-    editBaseUrl.value = editAdaptiveBaseUrls.value.chat_completions
-  } else {
-    editBaseUrl.value = defaultCNBaseUrl('opencode_go', mode, editApiProtocol.value)
-  }
-  const previousRules = JSON.stringify(defaultOpenCodeProtocolRules(previousMode))
-  if (JSON.stringify(editOpenCodeGoProtocolRules.value) === previousRules) {
-    editOpenCodeGoProtocolRules.value = cloneOpenCodeGoProtocolRules(defaultOpenCodeProtocolRules(mode))
-  }
 })
 const cnProtocolDescKey = computed(
   () => cnProtocolOptions.value.find(o => o.value === editApiProtocol.value)?.labelKey ?? 'chatCompletions'
@@ -3815,12 +3492,6 @@ const editBedrockApiKeyValue = ref('')
 const editVertexProjectId = ref('')
 const editVertexClientEmail = ref('')
 const editVertexLocation = ref('us-central1')
-const editVertexApiKey = ref('')
-const isVertexAPIKeyMode = computed(() =>
-  props.account?.platform === 'gemini' &&
-  props.account?.type === 'service_account' &&
-  (props.account?.credentials as Record<string, unknown>)?.auth_mode === 'apikey'
-)
 const isBedrockAPIKeyMode = computed(() =>
   props.account?.type === 'bedrock' &&
   (props.account?.credentials as Record<string, unknown>)?.auth_mode === 'apikey'
@@ -3834,8 +3505,6 @@ const MAX_POOL_MODE_RETRY_COUNT = 10
 const DEFAULT_POOL_MODE_RETRY_STATUS_CODES = [401, 403, 429]
 const GROK_CLIENT_TOOL_CACHE_EXTRA_KEY = 'grok_client_tool_cache_enabled'
 const poolModeEnabled = ref(false)
-const explicitCacheUpstreamEnabled = ref(false)
-const explicitCacheUpstreamMaxTTL = ref<string | number>('')
 const poolModeRetryCount = ref(DEFAULT_POOL_MODE_RETRY_COUNT)
 const poolModeRetryStatusCodesInput = ref('')
 
@@ -4524,13 +4193,11 @@ const tempUnschedPresets = computed(() => [
 // Computed: default base URL based on platform
 const defaultBaseUrl = computed(() => {
   if (props.account?.platform === 'openai') return 'https://api.openai.com'
-  if (props.account?.platform === 'gemini') return 'https://generativelanguage.googleapis.com'
   if (props.account?.platform === 'grok') return 'https://api.x.ai/v1'
-  if (props.account?.platform === 'typesafe') return 'https://api.typesafe.ai'
   // CN 供应商：按当前模式/协议回落到官方预设（清空输入框提交时使用），
   // 不能落到 anthropic 默认值（会被当 CC base 拼出错误端点）。
   if (props.account && isMultiProtocolApiKeyPlatform(props.account.platform)) {
-    return defaultCNBaseUrl(props.account.platform, currentOpenCodeOrCNMode(), editApiProtocol.value)
+    return defaultCNBaseUrl(props.account.platform, editAccountMode.value, editApiProtocol.value)
   }
   return 'https://api.anthropic.com'
 })
@@ -4695,7 +4362,6 @@ const syncFormFromAccount = (newAccount: Account | null) => {
   editVertexProjectId.value = ''
   editVertexClientEmail.value = ''
   editVertexLocation.value = 'us-central1'
-  editVertexApiKey.value = ''
   antigravityProjectId.value =
     newAccount.platform === 'antigravity' &&
     newAccount.type === 'oauth' &&
@@ -4933,9 +4599,7 @@ const syncFormFromAccount = (newAccount: Account | null) => {
     // 国产供应商：读取 account_mode 与 api_protocol 作为可编辑初始值
     // （编辑弹窗允许修正两者，用于修复早期存错默认值的账号）。
     if (isMultiProtocolApiKeyPlatform(newAccount.platform)) {
-      if (newAccount.platform === 'opencode_go') {
-        editOpenCodeAccountMode.value = resolveOpenCodeAccountMode(credentials.account_mode)
-      } else if (isCNProviderPlatform(newAccount.platform)) {
+      if (isCNProviderPlatform(newAccount.platform)) {
         editAccountMode.value = credentials.account_mode === 'coding' ? 'coding' : 'payg'
       } else {
         editAccountMode.value = resolveProviderAccountMode(newAccount.platform, credentials.account_mode)
@@ -4948,10 +4612,10 @@ const syncFormFromAccount = (newAccount: Account | null) => {
         storedProtocol === 'responses'
           ? storedProtocol
           : 'chat_completions'
-      if (!cnSupportsNativeResponses(newAccount.platform, currentOpenCodeOrCNMode()) && editApiProtocol.value === 'responses') {
+      if (!cnSupportsNativeResponses(newAccount.platform, editAccountMode.value) && editApiProtocol.value === 'responses') {
         editApiProtocol.value = 'chat_completions'
       }
-      const adaptiveDefaults = defaultCNAdaptiveBaseUrls(newAccount.platform, currentOpenCodeOrCNMode())
+      const adaptiveDefaults = defaultCNAdaptiveBaseUrls(newAccount.platform, editAccountMode.value)
       const storedBaseUrls = (credentials.api_base_urls as Record<string, unknown> | undefined) || {}
       const legacyBaseUrl = typeof credentials.base_url === 'string' ? credentials.base_url.trim() : ''
       const storedChatBaseUrl = typeof storedBaseUrls.chat_completions === 'string'
@@ -4988,22 +4652,18 @@ const syncFormFromAccount = (newAccount: Account | null) => {
         editZhipuProject.value = typeof credentials.zhipu_project === 'string' ? credentials.zhipu_project : ''
       }
       if (providerRoutesByModel(newAccount.platform)) {
-        editOpenCodeGoProtocolRules.value =
-          parseOpenCodeGoProtocolRules(credentials.protocol_rules) ??
-          cloneOpenCodeGoProtocolRules(defaultProviderProtocolRules(newAccount.platform, currentOpenCodeOrCNMode()))
+        editProtocolRules.value =
+          parseProtocolRules(credentials.protocol_rules) ??
+          cloneProtocolRules(defaultProviderProtocolRules(newAccount.platform, editAccountMode.value))
       }
     }
     const platformDefaultUrl =
       newAccount.platform === 'openai'
         ? 'https://api.openai.com'
-        : newAccount.platform === 'gemini'
-          ? 'https://generativelanguage.googleapis.com'
           : newAccount.platform === 'grok'
             ? 'https://api.x.ai/v1'
-            : newAccount.platform === 'typesafe'
-              ? 'https://api.typesafe.ai'
             : isMultiProtocolApiKeyPlatform(newAccount.platform)
-              ? defaultCNBaseUrl(newAccount.platform, currentOpenCodeOrCNMode(), editApiProtocol.value)
+              ? defaultCNBaseUrl(newAccount.platform, editAccountMode.value, editApiProtocol.value)
               : 'https://api.anthropic.com'
     editBaseUrl.value = isCNApiKeyAccount.value && editApiProtocol.value === 'adaptive'
       ? editAdaptiveBaseUrls.value.chat_completions
@@ -5018,10 +4678,6 @@ const syncFormFromAccount = (newAccount: Account | null) => {
       Number(credentials.pool_mode_retry_count ?? DEFAULT_POOL_MODE_RETRY_COUNT)
     )
     poolModeRetryStatusCodesInput.value = formatPoolModeRetryStatusCodes(credentials.pool_mode_retry_status_codes)
-
-    explicitCacheUpstreamEnabled.value = credentials.explicit_cache_upstream === true
-    explicitCacheUpstreamMaxTTL.value =
-      normalizeExplicitCacheUpstreamMaxTTL(credentials.explicit_cache_upstream_max_ttl_seconds) ?? ''
 
     // Load custom error codes
     customErrorCodesEnabled.value = credentials.custom_error_codes_enabled === true
@@ -5065,12 +4721,11 @@ const syncFormFromAccount = (newAccount: Account | null) => {
   } else if (newAccount.type === 'upstream' && newAccount.credentials) {
     const credentials = newAccount.credentials as Record<string, unknown>
     editBaseUrl.value = (credentials.base_url as string) || ''
-  } else if ((newAccount.platform === 'gemini' || newAccount.platform === 'anthropic') && newAccount.type === 'service_account' && newAccount.credentials) {
+  } else if (newAccount.platform === 'anthropic' && newAccount.type === 'service_account' && newAccount.credentials) {
     const credentials = newAccount.credentials as Record<string, unknown>
     editVertexProjectId.value = (credentials.project_id as string) || ''
     editVertexClientEmail.value = (credentials.client_email as string) || ''
     editVertexLocation.value = (credentials.location as string) || (credentials.vertex_location as string) || 'us-central1'
-    editVertexApiKey.value = ''
 
     // Load model mappings for service_account
     loadModelRestrictionFromMapping(credentials.model_mapping as Record<string, unknown> | undefined)
@@ -5078,8 +4733,6 @@ const syncFormFromAccount = (newAccount: Account | null) => {
     const platformDefaultUrl =
       newAccount.platform === 'openai'
         ? 'https://api.openai.com'
-        : newAccount.platform === 'gemini'
-          ? 'https://generativelanguage.googleapis.com'
           : newAccount.platform === 'grok'
             ? 'https://api.x.ai/v1'
             : 'https://api.anthropic.com'
@@ -5097,8 +4750,6 @@ const syncFormFromAccount = (newAccount: Account | null) => {
     poolModeEnabled.value = false
     poolModeRetryCount.value = DEFAULT_POOL_MODE_RETRY_COUNT
     poolModeRetryStatusCodesInput.value = ''
-    explicitCacheUpstreamEnabled.value = false
-    explicitCacheUpstreamMaxTTL.value = ''
     customErrorCodesEnabled.value = false
     selectedErrorCodes.value = []
   }
@@ -5764,10 +5415,10 @@ const handleSubmit = async () => {
       if (isCNApiKeyAccount.value) {
         // DeepSeek 没有 Coding Plan；旧数据即使带有 coding 也必须在保存路径归一化。
         newCredentials.account_mode =
-          props.account?.platform === 'deepseek' ? 'payg' : currentOpenCodeOrCNMode()
+          props.account?.platform === 'deepseek' ? 'payg' : editAccountMode.value
         newCredentials.api_protocol = editApiProtocol.value
         if (editApiProtocol.value === 'adaptive') {
-          const defaults = defaultCNAdaptiveBaseUrls(adaptivePresetPlatform.value, currentOpenCodeOrCNMode())
+          const defaults = defaultCNAdaptiveBaseUrls(adaptivePresetPlatform.value, editAccountMode.value)
           const protocolBaseUrls: Record<string, string> = {}
           for (const item of editAdaptiveProtocolOptions.value) {
             protocolBaseUrls[item.value] = (editAdaptiveBaseUrls.value[item.value] || defaults[item.value]).trim()
@@ -5778,7 +5429,7 @@ const handleSubmit = async () => {
           delete newCredentials.api_base_urls
         }
         if (providerRoutesByModel(props.account.platform)) {
-          applyOpenCodeGoProtocolRules(newCredentials, editOpenCodeGoProtocolRules.value, 'edit')
+          applyProtocolRules(newCredentials, editProtocolRules.value, 'edit')
         }
         // 智谱团队版 Coding Plan：组织/项目 ID 写入凭据（非空才写，清空即移除回落个人版路径）
         if (props.account.platform === 'zhipu') {
@@ -5846,12 +5497,6 @@ const handleSubmit = async () => {
         delete newCredentials.pool_mode_retry_status_codes
       }
 
-      applyExplicitCacheUpstreamCredentials(
-        newCredentials,
-        props.account.platform === 'gemini' && !isOfficialGeminiBaseUrl(editBaseUrl.value) && explicitCacheUpstreamEnabled.value,
-        explicitCacheUpstreamMaxTTL.value
-      )
-
       // Add custom error codes if enabled
       if (customErrorCodesEnabled.value) {
         newCredentials.custom_error_codes_enabled = true
@@ -5902,36 +5547,11 @@ const handleSubmit = async () => {
       }
 
       updatePayload.credentials = newCredentials
-    } else if ((props.account.platform === 'gemini' || props.account.platform === 'anthropic') && props.account.type === 'service_account') {
+    } else if (props.account.platform === 'anthropic' && props.account.type === 'service_account') {
       const currentCredentials = (props.account.credentials as Record<string, unknown>) || {}
       const newCredentials: Record<string, unknown> = { ...currentCredentials }
       const credentialsStatus = props.account.credentials_status
 
-      if (isVertexAPIKeyMode.value) {
-        // API Key 已脱敏不再随 credentials 返回，存在性读 credentials_status；留空表示保留原 Key。
-        const newApiKey = editVertexApiKey.value.trim()
-        const hasExistingApiKey = credentialsStatus
-          ? Boolean(credentialsStatus.has_api_key)
-          : Boolean(currentCredentials.api_key)
-        if (!newApiKey && !hasExistingApiKey) {
-          appStore.showError(t('admin.accounts.vertexApiKeyRequired'))
-          return
-        }
-        const projectId = editVertexProjectId.value.trim()
-        if (projectId && !editVertexLocation.value.trim()) {
-          appStore.showError(t('admin.accounts.vertexLocationRequired'))
-          return
-        }
-        if (newApiKey) {
-          newCredentials.api_key = newApiKey
-        }
-        if (projectId) {
-          newCredentials.project_id = projectId
-        } else {
-          delete newCredentials.project_id
-        }
-        newCredentials.location = editVertexLocation.value.trim() || 'global'
-      } else {
         if (!editVertexProjectId.value.trim()) {
           appStore.showError(t('admin.accounts.vertexSaJsonMissingProjectId'))
           return
@@ -5959,7 +5579,6 @@ const handleSubmit = async () => {
         newCredentials.project_id = editVertexProjectId.value.trim()
         newCredentials.client_email = editVertexClientEmail.value.trim()
         newCredentials.location = editVertexLocation.value.trim()
-      }
       newCredentials.tier_id = 'vertex'
 
       // Add model mapping if configured

@@ -15,7 +15,7 @@ func recordGoogleFormatOpsError(t *testing.T, handle gin.HandlerFunc) *service.O
 	t.Helper()
 	setupOpsErrorLogTestQueue(t, 1)
 	gin.SetMode(gin.TestMode)
-	ops := service.NewOpsService(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	ops := service.NewOpsService(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	router := gin.New()
 	router.Use(OpsErrorLoggerMiddleware(ops))
 	router.POST("/v1beta/cachedContents", handle)
@@ -103,13 +103,13 @@ func TestOpsErrorLoggerMiddleware_GoogleErrorAfterUpstreamFailureKeepsUpstreamAt
 
 func TestOpsErrorLoggerMiddleware_RequestScopedUpstreamErrorClassifiedAsClient(t *testing.T) {
 	entry := recordGoogleFormatOpsError(t, func(c *gin.Context) {
-		service.SetOpsUpstreamError(c, http.StatusBadRequest, "Invalid resource state for cache content 8079767076522164224.", "")
+		service.SetOpsUpstreamError(c, http.StatusBadRequest, "Input resource is not accessible", "")
 		c.Set(service.OpsUpstreamErrorsKey, []*service.OpsUpstreamErrorEvent{{
-			Platform: service.PlatformGemini, AccountID: 173, UpstreamStatusCode: http.StatusBadRequest, Kind: "http_error",
-			Message: "Invalid resource state for cache content 8079767076522164224.",
+			Platform: service.PlatformAntigravity, AccountID: 173, UpstreamStatusCode: http.StatusBadRequest, Kind: "http_error",
+			Message: "Input resource is not accessible",
 		}})
 		service.MarkOpsRequestScopedError(c, "permission_error")
-		c.Data(http.StatusForbidden, "application/json", []byte(service.GeminiCachedContentNotFoundResponse))
+		c.JSON(http.StatusForbidden, gin.H{"error": gin.H{"code": http.StatusForbidden, "status": "PERMISSION_DENIED", "message": "Input resource is not accessible"}})
 	})
 	require.Equal(t, http.StatusForbidden, entry.StatusCode)
 	require.Equal(t, "permission_error", entry.ErrorType)

@@ -88,7 +88,7 @@ describe('UserDashboardStats 按平台拆分', () => {
       [
         quota({ platform: 'anthropic' }),
         quota({ platform: 'openai' }),
-        quota({ platform: 'gemini' }),
+        quota({ platform: 'antigravity' }),
         quota({ platform: 'grok' }),
       ]
     )
@@ -118,26 +118,26 @@ describe('UserDashboardStats 按平台拆分', () => {
   })
 
   it('限额为 0 的平台视为已配置，渲染禁用态', () => {
-    const w = mountStats(makeStats(), [quota({ platform: 'gemini', weekly_limit_usd: 0 })])
-    expect(cardPlatforms(w)).toEqual(['gemini'])
+    const w = mountStats(makeStats(), [quota({ platform: 'antigravity', weekly_limit_usd: 0 })])
+    expect(cardPlatforms(w)).toEqual(['antigravity'])
     expect(w.text()).toContain('dashboard.platformQuota.disabled')
     expect(w.text()).toContain('dashboard.platformCount:{"count":1}')
   })
 
   it('固定顺序之外的平台也产生卡片，并排在固定顺序之后', () => {
     const w = mountStats(
-      makeStats({ total_actual_cost: 0.5, today_actual_cost: 0, by_platform: [usage('kimi', 0.3), usage('anthropic', 0.2)] })
+      makeStats({ total_actual_cost: 0.5, today_actual_cost: 0, by_platform: [usage('deepseek', 0.3), usage('anthropic', 0.2)] })
     )
-    expect(cardPlatforms(w)).toEqual(['anthropic', 'kimi'])
-    expect(w.text()).toContain('Kimi')
+    expect(cardPlatforms(w)).toEqual(['anthropic', 'deepseek'])
+    expect(w.text()).toContain('DeepSeek')
   })
 
-  it('TypeSafe 使用 Jev 标签并位于未知平台之前', () => {
+  it('Antigravity 位于未知平台之前', () => {
     const w = mountStats(
-      makeStats({ total_actual_cost: 0.5, today_actual_cost: 0, by_platform: [usage('kimi', 0.3), usage('typesafe', 0.2)] })
+      makeStats({ total_actual_cost: 0.5, today_actual_cost: 0, by_platform: [usage('unknown', 0.3), usage('antigravity', 0.2)] })
     )
-    expect(cardPlatforms(w)).toEqual(['typesafe', 'kimi'])
-    expect(w.text()).toContain('TypeSafe / Jev')
+    expect(cardPlatforms(w)).toEqual(['antigravity', 'unknown'])
+    expect(w.text()).toContain('Antigravity')
   })
 
   it('总值大于各平台之和时追加"其他"卡片，且不计入平台计数', () => {

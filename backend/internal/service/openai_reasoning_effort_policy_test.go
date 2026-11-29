@@ -202,7 +202,7 @@ func TestNormalizeReasoningEffortMappings(t *testing.T) {
 	})
 
 	t.Run("rejects mappings for non OpenAI platforms", func(t *testing.T) {
-		for _, platform := range []string{PlatformGemini, PlatformAntigravity, PlatformGrok} {
+		for _, platform := range []string{PlatformZhipu, PlatformAntigravity, PlatformGrok} {
 			_, err := NormalizeReasoningEffortMappings(platform, []ReasoningEffortMapping{{From: "low", To: "high"}})
 			require.ErrorContains(t, err, "only supported for platforms")
 		}
@@ -239,7 +239,7 @@ func TestNormalizeReasoningEffortMappings(t *testing.T) {
 			{From: "max", To: ReasoningEffortMappingDeny, MatchType: domain.ReasoningEffortMatchPrefix, Model: "gpt"},
 		}, got)
 
-		_, err = NormalizeReasoningEffortMappings(PlatformGemini, []ReasoningEffortMapping{{From: "high", To: "deny"}})
+		_, err = NormalizeReasoningEffortMappings(PlatformZhipu, []ReasoningEffortMapping{{From: "high", To: "deny"}})
 		require.ErrorContains(t, err, "only supported for platforms")
 	})
 
@@ -267,7 +267,7 @@ func TestNormalizeMaxReasoningEffortForPlatform(t *testing.T) {
 	_, err = normalizeMaxReasoningEffortForPlatform(PlatformAnthropic, "minimal")
 	require.ErrorContains(t, err, "not supported")
 
-	for _, platform := range []string{PlatformGemini, PlatformAntigravity, PlatformGrok} {
+	for _, platform := range []string{PlatformZhipu, PlatformAntigravity, PlatformGrok} {
 		_, err = normalizeMaxReasoningEffortForPlatform(platform, "low")
 		require.ErrorContains(t, err, "only supported for platforms")
 	}

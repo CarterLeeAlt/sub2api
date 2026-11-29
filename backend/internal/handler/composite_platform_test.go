@@ -31,11 +31,8 @@ func TestOpenAICompatibleTextTargetAllowsCompositeProviders(t *testing.T) {
 		platform string
 	}{
 		{model: "grok-4.3", platform: service.PlatformGrok},
-		{model: "kimi-k2-thinking", platform: service.PlatformKimi},
-		{model: "k3", platform: service.PlatformKimi},
 		{model: "glm-5.2", platform: service.PlatformZhipu},
 		{model: "deepseek-v3.2", platform: service.PlatformDeepseek},
-		{model: "MiniMax-M3", platform: service.PlatformMiniMax},
 	}
 	for _, path := range []string{"/v1/messages", "/v1/chat/completions", "/v1/responses", "/v1/responses/input_tokens", "/v1/messages/count_tokens"} {
 		for _, provider := range providers {
@@ -57,8 +54,8 @@ func TestResponsesWebSocketCompositePlatformGuardKeepsOpenAIAndGrokOnly(t *testi
 	require.True(t, isResponsesWebSocketCompositePlatform(service.PlatformOpenAI))
 	require.True(t, isResponsesWebSocketCompositePlatform(service.PlatformGrok))
 	for _, platform := range []string{
-		service.PlatformKimi, service.PlatformZhipu, service.PlatformDeepseek, service.PlatformMiniMax,
-		service.PlatformAnthropic, service.PlatformGemini,
+		service.PlatformZhipu, service.PlatformDeepseek,
+		service.PlatformAnthropic, service.PlatformAntigravity,
 	} {
 		require.False(t, isResponsesWebSocketCompositePlatform(platform), "platform=%s", platform)
 	}

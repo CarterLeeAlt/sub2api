@@ -419,7 +419,7 @@ func TestShouldEmulateWebSearchFor_AccountChannelModes(t *testing.T) {
 	settingSvc := newSettingServiceForWebSearchTest(true)
 	groupID := int64(42)
 	platforms := []string{
-		PlatformOpenAI, PlatformAnthropic, PlatformZhipu, PlatformCommandCode, PlatformOpenCodeGo, PlatformMiniMax,
+		PlatformOpenAI, PlatformAnthropic, PlatformZhipu, PlatformDeepseek,
 	}
 	for _, platform := range platforms {
 		for _, accountType := range []string{AccountTypeAPIKey, AccountTypeOAuth, AccountTypeSetupToken} {
@@ -441,7 +441,7 @@ func TestShouldEmulateWebSearchFor_AccountChannelModes(t *testing.T) {
 							},
 						})
 						want := channelEnabled
-						if accountType == AccountTypeAPIKey {
+						if accountType == AccountTypeAPIKey && platform != PlatformDeepseek {
 							switch mode {
 							case WebSearchModeEnabled:
 								want = true

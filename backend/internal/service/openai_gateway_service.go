@@ -333,7 +333,7 @@ func (r *OpenAIForwardResult) SucceededForScheduling() bool {
 const openAIResponsesUpstreamEndpoint = "/v1/responses"
 
 // stampOpenAIResponsesUpstreamEndpoint records that this attempt hit the
-// Responses API. OpenCode Go / CN accounts cannot derive that from inbound
+// Responses API. CN accounts cannot derive that from inbound
 // path (DeriveUpstreamEndpoint falls back to the client URL).
 func stampOpenAIResponsesUpstreamEndpoint(c *gin.Context, result *OpenAIForwardResult) {
 	SetActualOpenAIUpstreamEndpoint(c, openAIResponsesUpstreamEndpoint)
@@ -625,8 +625,8 @@ func (s *OpenAIGatewayService) ResolveChannelMappingAndRestrict(ctx context.Cont
 }
 
 // isCodexImageGenerationBridgeEnabled 决定是否为 Codex 客户端自动注入 hosted
-// image_generation 工具。该工具是 OpenAI Responses 专属能力，Kimi / DeepSeek /
-// MiniMax 等经 OpenAI 网关转发的原生 Responses 上游不识别，注入后会被 400 拒绝，
+// image_generation 工具。该工具是 OpenAI Responses 专属能力，其他平台的
+// 原生 Responses 上游不识别，注入后会被 400 拒绝，
 // 因此非 OpenAI 平台账号一律不桥接，后续再按账号 → 渠道 → 全局的优先级取开关。
 func (s *OpenAIGatewayService) isCodexImageGenerationBridgeEnabled(ctx context.Context, account *Account, apiKey *APIKey) bool {
 	if account == nil || account.Platform != PlatformOpenAI {

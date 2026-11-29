@@ -28,7 +28,7 @@ describe('useModelWhitelist', () => {
     })
     try {
       expect(getModelsByPlatform('acme_router')).toEqual([])
-      expect(getModelsByPlatform('kimi').length).toBeGreaterThan(0)
+      expect(getModelsByPlatform('deepseek').length).toBeGreaterThan(0)
       // 非多协议供应商的未知平台维持原有回退。
       expect(getModelsByPlatform('bedrock')).toEqual(getModelsByPlatform('anthropic'))
     } finally {
@@ -176,27 +176,6 @@ describe('useModelWhitelist', () => {
     expect(models).toContain('composer-2.5')
   })
 
-  it('gemini 模型列表包含原生生图模型', () => {
-    const models = getModelsByPlatform('gemini')
-
-    expect(models).toContain('gemini-3.1-flash-image')
-    expect(models).toContain('gemini-3-pro-image')
-    expect(models.indexOf('gemini-3.1-flash-image')).toBeLessThan(models.indexOf('gemini-3-flash'))
-    expect(models.indexOf('gemini-3-pro-image')).toBeLessThan(models.indexOf('gemini-3.5-flash'))
-  })
-
-  it('gemini 模型列表不含已停用的 2.x 模型与 Antigravity 档位别名', () => {
-    const models = getModelsByPlatform('gemini')
-
-    for (const model of ['gemini-2.0-flash', 'gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.5-flash-image', 'gemini-3-pro-preview']) {
-      expect(models).not.toContain(model)
-    }
-    for (const model of ['gemini-3.1-pro', 'gemini-3.1-pro-high', 'gemini-3.1-pro-low']) {
-      expect(models).not.toContain(model)
-    }
-    expect(models).toContain('gemini-3.8-flash')
-  })
-
   it('antigravity 模型列表会把新的 Gemini 图片模型排在前面', () => {
     const models = getModelsByPlatform('antigravity')
 
@@ -211,7 +190,7 @@ describe('useModelWhitelist', () => {
   })
 
   it('Gemini 4 Carbon exposes the official API model without invented aliases', () => {
-    const models = getModelsByPlatform('gemini')
+    const models = getModelsByPlatform('antigravity')
     expect(models).toContain('gemini-4-carbon')
     expect(models).not.toContain('gemini-4-carbon-preview')
     expect(getModelsByPlatform('antigravity')).toContain('gemini-4-carbon')
@@ -223,8 +202,7 @@ describe('useModelWhitelist', () => {
     })
   })
 
-  it('Gemini 4 Argon 在 gemini 与 antigravity 平台使用对应真实模型 ID 与预设映射', () => {
-    expect(getModelsByPlatform('gemini')).toContain('gemini-4-argon')
+  it('Gemini 4 Argon 在 antigravity 平台使用对应模型 ID 与预设映射', () => {
     const agModels = getModelsByPlatform('antigravity')
     expect(agModels).not.toContain('gemini-4-argon')
     expect(agModels).toContain('gemini-4-argon-high')

@@ -6,43 +6,35 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// 重构前各处手写的平台列表，作为平台清单派生结果的等价基准；重构后新登记的平台
-// （Command Code、Cline）按同类平台（OpenCode）的位置补入。
+// 平台清单及各网关族的完整业务契约。
 var (
-	legacyDisplayOrder = []string{
-		PlatformAnthropic, PlatformOpenAI, PlatformGemini, PlatformAntigravity, PlatformGrok,
-		PlatformKimi, PlatformZhipu, PlatformDeepseek, PlatformMiniMax, PlatformOpenCodeGo, PlatformTypeSafe,
-		PlatformCommandCode,
-		PlatformCline,
+	expectedDisplayOrder = []string{
+		PlatformAnthropic, PlatformOpenAI, PlatformAntigravity, PlatformGrok,
+		PlatformZhipu, PlatformDeepseek,
 	}
-	legacyCompositePrecedence = []string{
-		PlatformAnthropic, PlatformGemini, PlatformOpenAI, PlatformAntigravity, PlatformGrok,
-		PlatformKimi, PlatformZhipu, PlatformDeepseek, PlatformMiniMax, PlatformOpenCodeGo, PlatformTypeSafe,
-		PlatformCommandCode,
-		PlatformCline,
+	expectedCompositePrecedence = []string{
+		PlatformAnthropic, PlatformOpenAI, PlatformAntigravity, PlatformGrok,
+		PlatformZhipu, PlatformDeepseek,
 	}
-	legacyOpenAIGateway = []string{
-		PlatformOpenAI, PlatformGrok, PlatformKimi, PlatformZhipu, PlatformDeepseek, PlatformMiniMax, PlatformOpenCodeGo,
-		PlatformCommandCode,
-		PlatformCline,
+	expectedOpenAIGateway = []string{
+		PlatformOpenAI, PlatformGrok, PlatformZhipu, PlatformDeepseek,
 	}
-	legacyCNProviders    = []string{PlatformKimi, PlatformZhipu, PlatformDeepseek, PlatformMiniMax}
-	legacyLiteLLMByPlatf = map[string]string{
-		PlatformAnthropic: "anthropic", PlatformOpenAI: "openai", PlatformGemini: "gemini",
-		PlatformAntigravity: "anthropic", PlatformGrok: "xai", PlatformKimi: "moonshot",
-		PlatformZhipu: "zhipu", PlatformDeepseek: "deepseek", PlatformMiniMax: "minimax",
-		PlatformOpenCodeGo: "opencode-go", PlatformTypeSafe: "typesafe", PlatformCommandCode: "", PlatformCline: "",
+	expectedCNProviders      = []string{PlatformZhipu, PlatformDeepseek}
+	expectedLiteLLMProviders = map[string]string{
+		PlatformAnthropic: "anthropic", PlatformOpenAI: "openai",
+		PlatformAntigravity: "anthropic", PlatformGrok: "xai",
+		PlatformZhipu: "zhipu", PlatformDeepseek: "deepseek",
 	}
 )
 
-func TestPlatformListMatchesLegacyLists(t *testing.T) {
-	require.Equal(t, legacyDisplayOrder, ConcretePlatformIDs())
-	require.Equal(t, legacyCompositePrecedence, CompositePrecedencePlatformIDs())
-	require.Equal(t, legacyOpenAIGateway, PlatformIDsWhere(func(spec PlatformSpec) bool {
+func TestPlatformListMatchesSupportedPlatforms(t *testing.T) {
+	require.Equal(t, expectedDisplayOrder, ConcretePlatformIDs())
+	require.Equal(t, expectedCompositePrecedence, CompositePrecedencePlatformIDs())
+	require.Equal(t, expectedOpenAIGateway, PlatformIDsWhere(func(spec PlatformSpec) bool {
 		return spec.Gateway == PlatformGatewayOpenAI
 	}))
-	require.Equal(t, legacyCNProviders, PlatformIDsWhere(func(spec PlatformSpec) bool { return spec.CNProvider }))
-	for platform, provider := range legacyLiteLLMByPlatf {
+	require.Equal(t, expectedCNProviders, PlatformIDsWhere(func(spec PlatformSpec) bool { return spec.CNProvider }))
+	for platform, provider := range expectedLiteLLMProviders {
 		spec, ok := LookupPlatform(platform)
 		require.True(t, ok, platform)
 		require.Equal(t, provider, spec.LiteLLMProvider, platform)
@@ -50,7 +42,7 @@ func TestPlatformListMatchesLegacyLists(t *testing.T) {
 }
 
 func TestPlatformListPredicates(t *testing.T) {
-	for _, platform := range legacyDisplayOrder {
+	for _, platform := range expectedDisplayOrder {
 		require.True(t, IsConcretePlatform(platform), platform)
 		require.True(t, IsGroupPlatform(platform), platform)
 		spec, ok := LookupPlatform(platform)
@@ -60,7 +52,7 @@ func TestPlatformListPredicates(t *testing.T) {
 	}
 	require.False(t, IsConcretePlatform(PlatformComposite))
 	require.True(t, IsGroupPlatform(PlatformComposite))
-	for _, invalid := range []string{"", "moonshot", "Kimi", "openai ", "glm", "bogus"} {
+	for _, invalid := range []string{"", "gemini", "typesafe", "kimi", "minimax", "opencode_go", "command_code", "cline", "moonshot", "Kimi", "openai ", "glm", "bogus"} {
 		require.False(t, IsConcretePlatform(invalid), invalid)
 		require.False(t, IsGroupPlatform(invalid), invalid)
 		require.False(t, UsesOpenAIGateway(invalid), invalid)

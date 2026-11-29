@@ -263,7 +263,7 @@ func TestGatewaySelectAccountWithLoadAwareness_SkipsAntigravityGeminiFamilyRateL
 			groups: map[int64]*Group{
 				groupID: {
 					ID:       groupID,
-					Platform: PlatformGemini,
+					Platform: PlatformAntigravity,
 					Status:   StatusActive,
 					Hydrated: true,
 				},

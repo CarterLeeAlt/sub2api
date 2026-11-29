@@ -22,14 +22,14 @@ func TestCompositeRouteResolverCodexFilteringMatchesProductionPriority(t *testin
 			name: "endpoint beats priority",
 			routes: []CompositeModelRoute{
 				{ID: 1, PublicModel: "alias", MatchType: CompositeRouteMatchExact, Endpoint: CompositeRouteEndpointAny, TargetPlatform: PlatformOpenAI, Priority: 1},
-				{ID: 2, PublicModel: "alias", MatchType: CompositeRouteMatchExact, Endpoint: CompositeRouteEndpointResponses, TargetPlatform: PlatformTypeSafe, Priority: 100},
+				{ID: 2, PublicModel: "alias", MatchType: CompositeRouteMatchExact, Endpoint: CompositeRouteEndpointResponses, TargetPlatform: "unsupported", Priority: 100},
 			},
 			want: []string{"unrouted"},
 		},
 		{
-			name: "Responses OpenAI overrides any TypeSafe",
+			name: "Responses OpenAI overrides unsupported any route",
 			routes: []CompositeModelRoute{
-				{ID: 1, PublicModel: "alias", MatchType: CompositeRouteMatchExact, Endpoint: CompositeRouteEndpointAny, TargetPlatform: PlatformTypeSafe, Priority: 1},
+				{ID: 1, PublicModel: "alias", MatchType: CompositeRouteMatchExact, Endpoint: CompositeRouteEndpointAny, TargetPlatform: "unsupported", Priority: 1},
 				{ID: 2, PublicModel: "alias", MatchType: CompositeRouteMatchExact, Endpoint: CompositeRouteEndpointResponses, TargetPlatform: PlatformOpenAI, Priority: 100},
 			},
 			want: []string{"alias", "unrouted"},
@@ -38,14 +38,14 @@ func TestCompositeRouteResolverCodexFilteringMatchesProductionPriority(t *testin
 			name: "longer prefix beats priority",
 			routes: []CompositeModelRoute{
 				{ID: 1, PublicModel: "a", MatchType: CompositeRouteMatchPrefix, TargetPlatform: PlatformOpenAI, Priority: 1},
-				{ID: 2, PublicModel: "ali", MatchType: CompositeRouteMatchPrefix, TargetPlatform: PlatformTypeSafe, Priority: 100},
+				{ID: 2, PublicModel: "ali", MatchType: CompositeRouteMatchPrefix, TargetPlatform: "unsupported", Priority: 100},
 			},
 			want: []string{"unrouted"},
 		},
 		{
 			name: "exact beats endpoint prefix",
 			routes: []CompositeModelRoute{
-				{ID: 1, PublicModel: "alias", MatchType: CompositeRouteMatchPrefix, Endpoint: CompositeRouteEndpointResponses, TargetPlatform: PlatformTypeSafe},
+				{ID: 1, PublicModel: "alias", MatchType: CompositeRouteMatchPrefix, Endpoint: CompositeRouteEndpointResponses, TargetPlatform: "unsupported"},
 				{ID: 2, PublicModel: "alias", MatchType: CompositeRouteMatchExact, Endpoint: CompositeRouteEndpointAny, TargetPlatform: PlatformOpenAI},
 			},
 			want: []string{"alias", "unrouted"},
@@ -53,7 +53,7 @@ func TestCompositeRouteResolverCodexFilteringMatchesProductionPriority(t *testin
 		{
 			name: "lower priority wins",
 			routes: []CompositeModelRoute{
-				{ID: 1, PublicModel: "alias", MatchType: CompositeRouteMatchExact, TargetPlatform: PlatformTypeSafe, Priority: 100},
+				{ID: 1, PublicModel: "alias", MatchType: CompositeRouteMatchExact, TargetPlatform: "unsupported", Priority: 100},
 				{ID: 2, PublicModel: "alias", MatchType: CompositeRouteMatchExact, TargetPlatform: PlatformOpenAI, Priority: 1},
 			},
 			want: []string{"alias", "unrouted"},
@@ -62,7 +62,7 @@ func TestCompositeRouteResolverCodexFilteringMatchesProductionPriority(t *testin
 			name: "lower ID breaks tie",
 			routes: []CompositeModelRoute{
 				{ID: 2, PublicModel: "alias", MatchType: CompositeRouteMatchExact, TargetPlatform: PlatformOpenAI},
-				{ID: 1, PublicModel: "alias", MatchType: CompositeRouteMatchExact, TargetPlatform: PlatformTypeSafe},
+				{ID: 1, PublicModel: "alias", MatchType: CompositeRouteMatchExact, TargetPlatform: "unsupported"},
 			},
 			want: []string{"unrouted"},
 		},
@@ -77,12 +77,17 @@ func TestCompositeRouteResolverCodexFilteringMatchesProductionPriority(t *testin
 			require.NoError(t, err)
 			require.Equal(t, scenario.want, models)
 			decision, err := resolver.Resolve(context.Background(), 7, "alias", CompositeRouteEndpointResponses)
+			if len(scenario.want) == 1 {
+				require.ErrorContains(t, err, "unsupported platform")
+				require.False(t, decision.Matched)
+			} else {
+				require.NoError(t, err)
+				require.True(t, decision.Matched)
+				require.Equal(t, PlatformOpenAI, decision.TargetPlatform)
+			}
+			exactModels, err := resolver.ListExactPublicModels(context.Background(), 7, CompositeRouteEndpointResponses)
 			require.NoError(t, err)
-			require.True(t, decision.Matched)
-			require.Equal(t, decision.TargetPlatform != PlatformTypeSafe, len(models) == 2)
-			exactModels, err := resolver.ListExactPublicModels(context.Background(), 7, CompositeRouteEndpointResponses, false)
-			require.NoError(t, err)
-			if decision.TargetPlatform == PlatformTypeSafe {
+			if scenario.name == "longer prefix beats priority" {
 				require.Empty(t, exactModels)
 			} else {
 				require.Contains(t, exactModels, "alias")
@@ -390,7 +395,7 @@ func TestCompositeRouteResolverIgnoresDisabledRoutesAndFallsBackToDetector(t *te
 	require.Nil(t, decision.Route)
 }
 
-func TestCompositeRouteResolverDetectsKimiCodeBareModels(t *testing.T) {
+func TestCompositeRouteResolverDoesNotGuessRetiredPlatformModels(t *testing.T) {
 	resolver := NewCompositeRouteResolver(nil)
 
 	for _, model := range []string{"k3", "k3-256k", "kimi-code/k3"} {
@@ -398,10 +403,9 @@ func TestCompositeRouteResolverDetectsKimiCodeBareModels(t *testing.T) {
 			decision, err := resolver.Resolve(context.Background(), 7, model, CompositeRouteEndpointMessages)
 
 			require.NoError(t, err)
-			require.True(t, decision.Matched)
-			require.Equal(t, CompositeRouteSourceDetector, decision.Source)
-			require.Equal(t, PlatformKimi, decision.TargetPlatform)
-			require.Equal(t, model, decision.UpstreamModel)
+			require.False(t, decision.Matched)
+			require.Empty(t, decision.TargetPlatform)
+			require.Empty(t, decision.UpstreamModel)
 		})
 	}
 }
@@ -436,7 +440,7 @@ func TestCompositeRouteResolverExplicitRoutesCoverBucketTwoProviders(t *testing.
 				GroupID:        7,
 				PublicModel:    "all/gemini-pro",
 				MatchType:      CompositeRouteMatchExact,
-				TargetPlatform: PlatformGemini,
+				TargetPlatform: PlatformAntigravity,
 				UpstreamModel:  "gemini-2.5-pro",
 				Endpoint:       CompositeRouteEndpointGemini,
 				Priority:       100,
@@ -464,7 +468,7 @@ func TestCompositeRouteResolverExplicitRoutesCoverBucketTwoProviders(t *testing.
 	}{
 		{"all/gpt-5", CompositeRouteEndpointResponses, PlatformOpenAI, "gpt-5"},
 		{"all/claude-sonnet", CompositeRouteEndpointMessages, PlatformAnthropic, "claude-sonnet-4-6"},
-		{"all/gemini-pro", CompositeRouteEndpointGemini, PlatformGemini, "gemini-2.5-pro"},
+		{"all/gemini-pro", CompositeRouteEndpointGemini, PlatformAntigravity, "gemini-2.5-pro"},
 		{"all/grok", CompositeRouteEndpointResponses, PlatformGrok, "grok-4.3"},
 	}
 

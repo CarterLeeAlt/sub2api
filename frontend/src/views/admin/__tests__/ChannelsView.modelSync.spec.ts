@@ -95,10 +95,11 @@ describe('ChannelsView pricing model sync', () => {
 
   it.each([
     ['openai', true],
-    ['opencode_go', true],
-    ['typesafe', true],
-    ['command_code', false],
-    ['cline', false]
+    ['anthropic', true],
+    ['grok', true],
+    ['antigravity', true],
+    ['zhipu', true],
+    ['deepseek', true]
   ] as const)('offers pricing model sync for %s only when its pricing catalog exists', async (platform, expected) => {
     const wrapper = mountView()
     await openDialog(wrapper)
@@ -137,7 +138,7 @@ describe('ChannelsView pricing model sync', () => {
     await enablePlatform(wrapper, 'openai')
     await visibleSyncButtons(wrapper)[0].trigger('click')
     await visibleSyncButtons(wrapper)[0].trigger('click')
-    await enablePlatform(wrapper, 'opencode_go')
+    await enablePlatform(wrapper, 'deepseek')
 
     expect(visibleSyncButtons(wrapper)[0].attributes('disabled')).toBeDefined()
     await visibleSyncButtons(wrapper)[0].trigger('click')

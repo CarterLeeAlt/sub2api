@@ -87,10 +87,10 @@ func TestUserPlatformQuotaRepository_RejectsUnregisteredPlatform(t *testing.T) {
 	repo := NewUserPlatformQuotaRepository(client)
 	daily := 5.0
 	require.NoError(t, repo.UpsertForUser(txCtx, userID, []UserPlatformQuotaRecord{
-		{UserID: userID, Platform: service.PlatformOpenCodeGo, DailyLimitUSD: &daily},
+		{UserID: userID, Platform: service.PlatformDeepseek, DailyLimitUSD: &daily},
 	}))
 
-	for _, platform := range []string{"bogus", "moonshot", "Kimi", service.PlatformComposite} {
+	for _, platform := range []string{"bogus", "moonshot", "Kimi", "gemini", "kimi", "minimax", "opencode_go", "typesafe", "commandcode", "cline", service.PlatformComposite} {
 		err := repo.BulkInsertInitial(txCtx, []UserPlatformQuotaRecord{
 			{UserID: userID, Platform: service.PlatformAnthropic, DailyLimitUSD: &daily},
 			{UserID: userID, Platform: platform, DailyLimitUSD: &daily},
@@ -106,7 +106,7 @@ func TestUserPlatformQuotaRepository_RejectsUnregisteredPlatform(t *testing.T) {
 	got, err := repo.ListByUser(txCtx, userID)
 	require.NoError(t, err)
 	require.Len(t, got, 1)
-	require.Equal(t, service.PlatformOpenCodeGo, got[0].Platform)
+	require.Equal(t, service.PlatformDeepseek, got[0].Platform)
 
 	// 三档全空的记录不写入，也不参与校验（与既有 configuredRecords 语义一致）。
 	require.NoError(t, repo.BulkInsertInitial(txCtx, []UserPlatformQuotaRecord{{UserID: userID, Platform: "bogus"}}))

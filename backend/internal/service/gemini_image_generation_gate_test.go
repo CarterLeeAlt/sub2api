@@ -3,7 +3,6 @@
 package service
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -57,10 +56,9 @@ func TestGeminiImageGenerationDenied_GroupScope(t *testing.T) {
 		want  bool
 	}{
 		{name: "ungrouped key", group: nil, want: false},
-		{name: "gemini disabled", group: &Group{Platform: PlatformGemini}, want: true},
 		{name: "antigravity disabled", group: &Group{Platform: PlatformAntigravity}, want: true},
 		{name: "composite disabled", group: &Group{Platform: PlatformComposite}, want: true},
-		{name: "gemini enabled", group: &Group{Platform: PlatformGemini, AllowImageGeneration: true}, want: false},
+		{name: "antigravity enabled", group: &Group{Platform: PlatformAntigravity, AllowImageGeneration: true}, want: false},
 		{name: "anthropic group without the switch", group: &Group{Platform: PlatformAnthropic}, want: false},
 		{name: "openai group gated elsewhere", group: &Group{Platform: PlatformOpenAI}, want: false},
 	}
@@ -76,7 +74,7 @@ func withGeminiImageGateAPIKey(c *gin.Context, group *Group) {
 }
 
 func imageDisabledGroup() *Group {
-	return &Group{ID: 10, Platform: PlatformGemini, AllowImageGeneration: false}
+	return &Group{ID: 10, Platform: PlatformAntigravity, AllowImageGeneration: false}
 }
 
 func requireGeminiImagePermissionError(t *testing.T, rec *httptest.ResponseRecorder, wantGoogleStatus string) {
@@ -111,15 +109,15 @@ func TestGeminiForwardNative_ImageGenerationDisabledGroupRejectsBeforeUpstream(t
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			svc, httpStub := newGeminiVertexAPIKeyTestService()
+			svc, httpStub := newGeminiSkippedWriteService(http.StatusOK, geminiRetryTestOKBody)
 			c, rec := newGeminiNativeTestContext(t)
 			withGeminiImageGateAPIKey(c, imageDisabledGroup())
-			account := geminiVertexAPIKeyTestAccount("")
+			account := geminiSignalTestAccount()
 			if tc.mapping != nil {
 				account.Credentials["model_mapping"] = tc.mapping
 			}
 
-			result, err := svc.ForwardNative(context.Background(), c, account, tc.model, "generateContent", false, tc.body)
+			result, err := svc.forwardGeminiProxy(context.Background(), c, account, tc.model, "generateContent", false, tc.body)
 			require.Error(t, err)
 			require.Nil(t, result)
 			require.Zero(t, httpStub.calls)
@@ -138,54 +136,22 @@ func TestGeminiForwardNative_ImageGenerationGateAllowsPermittedRequests(t *testi
 		model  string
 		action string
 	}{
-		{name: "group allows image generation", group: &Group{ID: 34, Platform: PlatformGemini, AllowImageGeneration: true}, model: "gemini-3-pro-image", action: "generateContent"},
+		{name: "group allows image generation", group: &Group{ID: 34, Platform: PlatformAntigravity, AllowImageGeneration: true}, model: "gemini-3-pro-image", action: "generateContent"},
 		{name: "ungrouped key", group: nil, model: "gemini-3-pro-image", action: "generateContent"},
 		{name: "text model in disabled group", group: imageDisabledGroup(), model: "gemini-3.7-flash", action: "generateContent"},
 		{name: "countTokens on image model", group: imageDisabledGroup(), model: "gemini-3-pro-image", action: "countTokens"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			svc, httpStub := newGeminiVertexAPIKeyTestService()
+			svc, httpStub := newGeminiSkippedWriteService(http.StatusOK, geminiRetryTestOKBody)
 			c, rec := newGeminiNativeTestContext(t)
 			withGeminiImageGateAPIKey(c, tc.group)
 
-			_, _ = svc.ForwardNative(context.Background(), c, geminiVertexAPIKeyTestAccount(""), tc.model, tc.action, false, body)
+			_, _ = svc.forwardGeminiProxy(context.Background(), c, geminiSignalTestAccount(), tc.model, tc.action, false, body)
 			require.Equal(t, 1, httpStub.calls)
 			require.NotEqual(t, http.StatusBadRequest, rec.Code)
 		})
 	}
-}
-
-func TestGeminiCompatForward_ImageGenerationDisabledGroupRejectsBeforeUpstream(t *testing.T) {
-	gin.SetMode(gin.TestMode)
-	svc, httpStub := newGeminiVertexAPIKeyTestService()
-	rec := httptest.NewRecorder()
-	c, _ := gin.CreateTestContext(rec)
-	c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
-	withGeminiImageGateAPIKey(c, imageDisabledGroup())
-	body := []byte(`{"model":"gemini-3-pro-image","max_tokens":16,"messages":[{"role":"user","content":"draw a cat"}]}`)
-
-	result, err := svc.Forward(context.Background(), c, geminiVertexAPIKeyTestAccount(""), body)
-	require.Error(t, err)
-	require.Nil(t, result)
-	require.Zero(t, httpStub.calls)
-	requireGeminiImagePermissionError(t, rec, "")
-}
-
-func TestGeminiForwardAsChatCompletions_ImageGenerationDisabledGroupRejectsBeforeUpstream(t *testing.T) {
-	gin.SetMode(gin.TestMode)
-	svc, httpStub := newGeminiVertexAPIKeyTestService()
-	rec := httptest.NewRecorder()
-	c, _ := gin.CreateTestContext(rec)
-	body := []byte(`{"model":"gemini-3.1-flash-image","messages":[{"role":"user","content":"draw a cat"}]}`)
-	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader(body))
-	withGeminiImageGateAPIKey(c, imageDisabledGroup())
-
-	result, err := svc.ForwardAsChatCompletions(context.Background(), c, geminiVertexAPIKeyTestAccount(""), body)
-	require.Error(t, err)
-	require.Nil(t, result)
-	require.Zero(t, httpStub.calls)
-	requireGeminiImagePermissionError(t, rec, "")
 }
 
 func newAntigravityImageGateAccount() *Account {

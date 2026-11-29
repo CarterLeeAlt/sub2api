@@ -33,7 +33,7 @@ func (s *availableModelsAdminService) GetAccount(_ context.Context, id int64) (*
 func setupAvailableModelsRouter(adminSvc service.AdminService) *gin.Engine {
 	gin.SetMode(gin.TestMode)
 	router := gin.New()
-	handler := NewAccountHandler(adminSvc, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	handler := newTestAccountHandler(adminSvc)
 	router.GET("/api/v1/admin/accounts/:id/models", handler.GetAvailableModels)
 	return router
 }
@@ -65,15 +65,16 @@ func setupSyncUpstreamModelsRouter(adminSvc service.AdminService, upstream servi
 	router := gin.New()
 	accountTestSvc := service.NewAccountTestService(
 		nil,
-		nil,
+
 		nil,
 		nil,
 		nil,
 		upstream,
 		&config.Config{Security: config.SecurityConfig{URLAllowlist: config.URLAllowlistConfig{Enabled: false}}},
-		nil,
-	)
-	handler := NewAccountHandler(adminSvc, nil, nil, nil, nil, nil, nil, nil, accountTestSvc, nil, nil, nil, nil, nil)
+		nil)
+
+	handler := newTestAccountHandler(adminSvc)
+	handler.accountTestService = accountTestSvc
 	router.POST("/api/v1/admin/accounts/:id/models/sync-upstream", handler.SyncUpstreamModels)
 	router.POST("/api/v1/admin/accounts/models/sync-upstream-preview", handler.SyncUpstreamModelsPreview)
 	return router
@@ -293,42 +294,6 @@ func TestAccountHandlerGetAvailableModels_OpenAISparkShadowReturnsMappingModels(
 	require.ElementsMatch(t, []string{
 		"gpt-5.3-codex-spark",
 	}, ids, "影子可用模型由 model_mapping 派生（非写死）")
-}
-
-func TestAccountHandlerGetAvailableModels_GeminiGoogleOneUsesConservativeCatalog(t *testing.T) {
-	svc := &availableModelsAdminService{
-		stubAdminService: newStubAdminService(),
-		account: service.Account{
-			ID:       45,
-			Name:     "google-one",
-			Platform: service.PlatformGemini,
-			Type:     service.AccountTypeOAuth,
-			Status:   service.StatusActive,
-			Credentials: map[string]any{
-				"oauth_type": "google_one",
-			},
-		},
-	}
-	router := setupAvailableModelsRouter(svc)
-
-	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/admin/accounts/45/models", nil)
-	router.ServeHTTP(rec, req)
-
-	require.Equal(t, http.StatusOK, rec.Code)
-	var resp struct {
-		Data []struct {
-			ID string `json:"id"`
-		} `json:"data"`
-	}
-	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
-	ids := make([]string, 0, len(resp.Data))
-	for _, model := range resp.Data {
-		ids = append(ids, model.ID)
-	}
-	require.ElementsMatch(t, []string{"gemini-2.0-flash", "gemini-2.5-flash", "gemini-2.5-pro"}, ids)
-	require.NotContains(t, ids, "gemini-3.5-flash")
-	require.NotContains(t, ids, "gemini-2.5-flash-image")
 }
 
 func TestAccountHandlerGetAvailableModels_Antigravity(t *testing.T) {
@@ -575,37 +540,4 @@ func TestAccountHandlerSyncUpstreamModels_MetadataEnrichmentFailureReturnsWarnin
 	require.Equal(t, []string{"x-preview-f-free"}, resp.Data.Models)
 	require.Len(t, resp.Data.Warnings, 1)
 	require.Equal(t, "upstream_model_metadata_incomplete", resp.Data.Warnings[0].Code)
-}
-
-func TestAccountHandlerGetAvailableModels_TypeSafeOnlyReturnsJev(t *testing.T) {
-	for _, credentials := range []map[string]any{
-		{"api_key": "ts-secret"},
-		{"api_key": "ts-secret", "model_mapping": map[string]any{"jev-latest": "jev-latest"}},
-	} {
-		svc := &availableModelsAdminService{
-			stubAdminService: newStubAdminService(),
-			account: service.Account{
-				ID:          46,
-				Name:        "typesafe",
-				Platform:    service.PlatformTypeSafe,
-				Type:        service.AccountTypeAPIKey,
-				Status:      service.StatusActive,
-				Credentials: credentials,
-			},
-		}
-		router := setupAvailableModelsRouter(svc)
-
-		rec := httptest.NewRecorder()
-		router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/admin/accounts/46/models", nil))
-		require.Equal(t, http.StatusOK, rec.Code)
-
-		var resp struct {
-			Data []struct {
-				ID string `json:"id"`
-			} `json:"data"`
-		}
-		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
-		require.Len(t, resp.Data, 1)
-		require.Equal(t, "jev-latest", resp.Data[0].ID)
-	}
 }

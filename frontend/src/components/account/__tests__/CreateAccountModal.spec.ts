@@ -283,7 +283,7 @@ describe('CreateAccountModal OpenAI long-context billing', () => {
 
   it('fills the name and notes from the unsaved API key and its adaptive Chat URL', async () => {
     const wrapper = mountModal()
-    await selectButtonByText(wrapper, 'Kimi')
+    await selectButtonByText(wrapper, 'DeepSeek')
     await wrapper.get('[data-testid="cn-adaptive-base-url-chat_completions"]').setValue('https://relay.example/v1')
     await wrapper.get('form input[type="password"]').setValue('test-key')
     previewUpstreamGroup.mockResolvedValue({ name: '标准组', notes: '共享账号' })
@@ -292,7 +292,7 @@ describe('CreateAccountModal OpenAI long-context billing', () => {
     await flushPromises()
 
     expect(previewUpstreamGroup).toHaveBeenCalledWith({
-      platform: 'kimi', base_url: 'https://relay.example/v1', api_key: 'test-key', proxy_id: null
+      platform: 'deepseek', base_url: 'https://relay.example/v1', api_key: 'test-key', proxy_id: null
     }, expect.anything())
     expect(wrapper.get<HTMLInputElement>('[data-tour="account-form-name"]').element.value).toBe('标准组')
     expect(wrapper.get<HTMLTextAreaElement>('textarea').element.value).toBe('共享账号')
@@ -606,66 +606,6 @@ describe('CreateAccountModal OpenAI long-context billing', () => {
     expect(probeUpstreamBillingMock).not.toHaveBeenCalled()
   })
 
-  it('submits OpenCode Zen default protocol rules with adaptive endpoints', async () => {
-    const wrapper = mountModal()
-    await selectButtonByText(wrapper, 'OpenCode')
-    await wrapper.get('form#create-account-form input[type="text"]').setValue('oc')
-    await wrapper.get('form#create-account-form input[type="password"]').setValue('sk-opencode-zen')
-
-    await wrapper.get('form#create-account-form').trigger('submit.prevent')
-    await flushPromises()
-
-    expect(createAccountMock).toHaveBeenCalledTimes(1)
-    expect(createAccountMock.mock.calls[0]?.[0]?.credentials).toMatchObject({
-      account_mode: 'zen',
-      api_protocol: 'adaptive',
-      base_url: 'https://opencode.ai/zen/v1',
-      api_base_urls: {
-        chat_completions: 'https://opencode.ai/zen/v1',
-        anthropic: 'https://opencode.ai/zen',
-        responses: 'https://opencode.ai/zen/v1'
-      },
-      protocol_rules: [
-        { pattern: 'grok-*', protocol: 'responses' },
-        { pattern: 'gpt-*', protocol: 'responses' },
-        { pattern: 'muse-spark-*', protocol: 'responses' },
-        { pattern: 'claude-*', protocol: 'anthropic' },
-        { pattern: 'qwen3.8-max', protocol: 'chat_completions' },
-        { pattern: 'qwen*', protocol: 'anthropic' }
-      ]
-    })
-  })
-
-  it('submits OpenCode GO endpoints after switching account type', async () => {
-    const wrapper = mountModal()
-    await selectButtonByText(wrapper, 'OpenCode')
-    await selectButtonByText(wrapper, 'admin.accounts.opencodeGo.accountMode.go')
-    await wrapper.get('form#create-account-form input[type="text"]').setValue('oc-go')
-    await wrapper.get('form#create-account-form input[type="password"]').setValue('sk-opencode-go')
-
-    await wrapper.get('form#create-account-form').trigger('submit.prevent')
-    await flushPromises()
-
-    expect(createAccountMock).toHaveBeenCalledTimes(1)
-    expect(createAccountMock.mock.calls[0]?.[0]?.credentials).toMatchObject({
-      account_mode: 'go',
-      api_protocol: 'adaptive',
-      base_url: 'https://opencode.ai/zen/go/v1',
-      api_base_urls: {
-        chat_completions: 'https://opencode.ai/zen/go/v1',
-        anthropic: 'https://opencode.ai/zen/go',
-        responses: 'https://opencode.ai/zen/go/v1'
-      },
-      protocol_rules: [
-        { pattern: 'grok-*', protocol: 'responses' },
-        { pattern: 'gpt-*', protocol: 'responses' },
-        { pattern: 'muse-spark-*', protocol: 'responses' },
-        { pattern: 'minimax-*', protocol: 'anthropic' },
-        { pattern: 'qwen*', protocol: 'anthropic' }
-      ]
-    })
-  })
-
   describe('providers using the generic form', () => {
     const serverOnlyProviders = {
       platforms: [
@@ -793,61 +733,41 @@ describe('CreateAccountModal OpenAI long-context billing', () => {
       expect(credentials).not.toHaveProperty('protocol_rules')
     })
 
-    it('falls back to the Kimi default mode after a server-only provider', async () => {
+    it('falls back to the DeepSeek default mode after a server-only provider', async () => {
       const wrapper = mountModal()
       await wrapper.get('[data-testid="platform-button-acme_router"]').trigger('click')
-      await selectButtonByText(wrapper, 'Kimi')
-      await wrapper.get('form#create-account-form input[type="text"]').setValue('kimi')
-      await wrapper.get('form#create-account-form input[type="password"]').setValue('sk-kimi')
+      await selectButtonByText(wrapper, 'DeepSeek')
+      await wrapper.get('form#create-account-form input[type="text"]').setValue('deepseek')
+      await wrapper.get('form#create-account-form input[type="password"]').setValue('sk-deepseek')
 
       await wrapper.get('form#create-account-form').trigger('submit.prevent')
       await flushPromises()
 
       expect(createAccountMock.mock.calls[0]?.[0]?.credentials).toMatchObject({
         account_mode: 'payg',
-        base_url: 'https://api.moonshot.cn/v1',
+        base_url: 'https://api.deepseek.com',
       })
       expect(createAccountMock.mock.calls[0]?.[0]?.credentials).not.toHaveProperty('protocol_rules')
     })
   })
 
-  it('groups the aggregators on their own row below the CN providers', () => {
+  it('offers the six supported providers and hides the empty aggregator row', () => {
     const wrapper = mountModal()
     const labels = (testid: string) =>
       wrapper.get(`[data-testid="${testid}"]`).findAll('button').map(button => button.text().trim())
-    expect(labels('platform-row-cn')).toEqual(['Kimi', 'Zhipu GLM', 'DeepSeek', 'MiniMax'])
-    expect(labels('platform-row-aggregators')).toEqual(['OpenCode', 'Command Code', 'Cline'])
+    expect(labels('platform-row-cn')).toEqual(['Zhipu GLM', 'DeepSeek'])
+    expect(wrapper.find('[data-testid="platform-row-aggregators"]').exists()).toBe(false)
+    const buttons = wrapper.findAll('button').map(button => button.text().trim())
+    for (const removed of ['Gemini', 'TypeSafe / Jev', 'Kimi', 'MiniMax', 'OpenCode', 'Command Code', 'Cline']) {
+      expect(buttons).not.toContain(removed)
+    }
   })
 
-  it('creates a Cline account without an account type and with only the Chat Completions endpoint', async () => {
+  it('submits adaptive DeepSeek protocol endpoints', async () => {
     const wrapper = mountModal()
-    await wrapper.get('[data-testid="platform-button-cline"]').trigger('click')
-    // 积分与 ClinePass 共用同一个 Key，按模型计费，不需要选择账号类型。
-    expect(wrapper.find('[data-testid="generic-account-mode"]').exists()).toBe(false)
-    await wrapper.get('form#create-account-form input[type="text"]').setValue('cline')
-    await wrapper.get('form#create-account-form input[type="password"]').setValue('sk-cline')
-
-    await wrapper.get('form#create-account-form').trigger('submit.prevent')
-    await flushPromises()
-
-    const payload = createAccountMock.mock.calls[0]?.[0]
-    expect(payload?.platform).toBe('cline')
-    expect(payload?.credentials).toMatchObject({
-      account_mode: 'payg',
-      api_protocol: 'adaptive',
-      base_url: 'https://api.cline.bot/api/v1',
-      api_base_urls: { chat_completions: 'https://api.cline.bot/api/v1' },
-    })
-    expect(payload?.credentials).not.toHaveProperty('protocol_rules')
-    expect(payload?.credentials?.api_base_urls).not.toHaveProperty('responses')
-    expect(payload?.credentials?.api_base_urls).not.toHaveProperty('anthropic')
-  })
-
-  it('submits adaptive Kimi protocol endpoints', async () => {
-    const wrapper = mountModal()
-    await selectButtonByText(wrapper, 'Kimi')
-    await wrapper.get('form#create-account-form input[type="text"]').setValue('Kimi adaptive')
-    await wrapper.get('form#create-account-form input[type="password"]').setValue('sk-kimi')
+    await selectButtonByText(wrapper, 'DeepSeek')
+    await wrapper.get('form#create-account-form input[type="text"]').setValue('DeepSeek adaptive')
+    await wrapper.get('form#create-account-form input[type="password"]').setValue('sk-deepseek')
 
     await wrapper.get('form#create-account-form').trigger('submit.prevent')
     await flushPromises()
@@ -856,21 +776,21 @@ describe('CreateAccountModal OpenAI long-context billing', () => {
     expect(createAccountMock.mock.calls[0]?.[0]?.credentials).toMatchObject({
       account_mode: 'payg',
       api_protocol: 'adaptive',
-      base_url: 'https://api.moonshot.cn/v1',
+      base_url: 'https://api.deepseek.com',
       api_base_urls: {
-        chat_completions: 'https://api.moonshot.cn/v1',
-        anthropic: 'https://api.moonshot.cn/anthropic',
-        responses: 'https://api.moonshot.cn/v1'
+        chat_completions: 'https://api.deepseek.com',
+        anthropic: 'https://api.deepseek.com/anthropic',
+        responses: 'https://api.deepseek.com'
       }
     })
   })
 
-  it('submits adaptive Kimi Coding Plan Responses endpoint', async () => {
+  it('submits adaptive Zhipu Coding Plan endpoints', async () => {
     const wrapper = mountModal()
-    await selectButtonByText(wrapper, 'Kimi')
+    await selectButtonByText(wrapper, 'Zhipu GLM')
     await selectButtonByText(wrapper, 'admin.accounts.cnProviders.accountMode.coding')
-    await wrapper.get('form#create-account-form input[type="text"]').setValue('Kimi coding')
-    await wrapper.get('form#create-account-form input[type="password"]').setValue('sk-kimi-coding')
+    await wrapper.get('form#create-account-form input[type="text"]').setValue('Zhipu coding')
+    await wrapper.get('form#create-account-form input[type="password"]').setValue('sk-zhipu-coding')
 
     await wrapper.get('form#create-account-form').trigger('submit.prevent')
     await flushPromises()
@@ -879,47 +799,24 @@ describe('CreateAccountModal OpenAI long-context billing', () => {
     expect(createAccountMock.mock.calls[0]?.[0]?.credentials).toMatchObject({
       account_mode: 'coding',
       api_protocol: 'adaptive',
-      base_url: 'https://api.kimi.com/coding/v1',
+      base_url: 'https://open.bigmodel.cn/api/coding/paas/v4',
       api_base_urls: {
-        chat_completions: 'https://api.kimi.com/coding/v1',
-        anthropic: 'https://api.kimi.com/coding',
-        responses: 'https://api.kimi.com/coding/v1'
-      }
-    })
-  })
-
-  it('submits adaptive MiniMax protocol endpoints', async () => {
-    const wrapper = mountModal()
-    await selectButtonByText(wrapper, 'MiniMax')
-    await wrapper.get('form#create-account-form input[type="text"]').setValue('MiniMax adaptive')
-    await wrapper.get('form#create-account-form input[type="password"]').setValue('sk-minimax')
-
-    await wrapper.get('form#create-account-form').trigger('submit.prevent')
-    await flushPromises()
-
-    expect(createAccountMock).toHaveBeenCalledTimes(1)
-    expect(createAccountMock.mock.calls[0]?.[0]?.credentials).toMatchObject({
-      account_mode: 'payg',
-      api_protocol: 'adaptive',
-      base_url: 'https://api.minimaxi.com/v1',
-      api_base_urls: {
-        chat_completions: 'https://api.minimaxi.com/v1',
-        anthropic: 'https://api.minimaxi.com/anthropic',
-        responses: 'https://api.minimaxi.com/v1'
+        chat_completions: 'https://open.bigmodel.cn/api/coding/paas/v4',
+        anthropic: 'https://open.bigmodel.cn/api/anthropic'
       }
     })
   })
 
   it('uses the edited adaptive Chat endpoint when previewing upstream models', async () => {
     const wrapper = mountModal()
-    await selectButtonByText(wrapper, 'Kimi')
+    await selectButtonByText(wrapper, 'DeepSeek')
     await wrapper
       .get('[data-testid="cn-adaptive-base-url-chat_completions"]')
       .setValue('https://relay.example.com/v1')
     await wrapper.get('form#create-account-form input[type="password"]').setValue('sk-relay')
 
     expect(wrapper.getComponent(ModelWhitelistSelectorStub).props('syncCredentials')).toMatchObject({
-      platform: 'kimi',
+      platform: 'deepseek',
       type: 'apikey',
       base_url: 'https://relay.example.com/v1',
       api_key: 'sk-relay'
@@ -979,18 +876,18 @@ describe('CreateAccountModal OpenAI long-context billing', () => {
 
   it('passes CN account mode and protocol to the upstream model preview', async () => {
     const wrapper = mountModal()
-    await selectButtonByText(wrapper, 'Kimi')
+    await selectButtonByText(wrapper, 'DeepSeek')
     await selectButtonByText(wrapper, 'admin.accounts.cnProviders.apiProtocol.anthropic')
-    await wrapper.get('form#create-account-form input[type="text"]').setValue('Kimi account')
-    await wrapper.get('form#create-account-form input[type="password"]').setValue('sk-kimi')
+    await wrapper.get('form#create-account-form input[type="text"]').setValue('DeepSeek account')
+    await wrapper.get('form#create-account-form input[type="password"]').setValue('sk-deepseek')
 
     const preview = JSON.parse(wrapper.get('[data-testid="sync-preview-credentials"]').text())
     expect(preview).toMatchObject({
-      platform: 'kimi',
+      platform: 'deepseek',
       type: 'apikey',
       account_mode: 'payg',
       api_protocol: 'anthropic',
-      api_key: 'sk-kimi'
+      api_key: 'sk-deepseek'
     })
   })
 
@@ -1093,142 +990,12 @@ describe('CreateAccountModal OpenAI long-context billing', () => {
   })
 })
 
-describe('CreateAccountModal gemini explicit cache upstream switch', () => {
+describe('CreateAccountModal Anthropic Vertex auth', () => {
   beforeEach(() => {
     authIsSimpleMode.value = true
-    createAccountMock.mockReset().mockResolvedValue({ id: 43, platform: 'gemini', type: 'apikey' })
+    createAccountMock.mockReset().mockResolvedValue({ id: 44, platform: 'anthropic', type: 'service_account' })
     probeUpstreamBillingMock.mockReset().mockResolvedValue({})
     syncUpstreamModelsMock.mockReset().mockResolvedValue({ models: [], metadata: {} })
-  })
-
-  it('only offers the switch for a custom base url and sends it on create', async () => {
-    const wrapper = mountModal()
-    await selectButtonByText(wrapper, 'Gemini')
-    await selectButtonByText(wrapper, 'admin.accounts.gemini.accountType.apiKeyTitle')
-    expect(wrapper.find('[data-testid="explicit-cache-upstream-section"]').exists()).toBe(false)
-
-    const baseUrlInput = wrapper
-      .findAll('form#create-account-form input[type="text"]')
-      .find((input) => (input.element as HTMLInputElement).value === 'https://generativelanguage.googleapis.com')
-    expect(baseUrlInput).toBeDefined()
-    await baseUrlInput!.setValue('https://upstream.example.com')
-    expect(wrapper.find('[data-testid="explicit-cache-upstream-section"]').exists()).toBe(true)
-
-    await wrapper.get('[data-testid="explicit-cache-upstream-toggle"]').trigger('click')
-    await wrapper.get('[data-testid="explicit-cache-upstream-max-ttl"]').setValue('1800')
-    await wrapper.get('form#create-account-form input[type="text"]').setValue('gemini upstream gateway')
-    await wrapper.get('form#create-account-form input[type="password"]').setValue('sk-upstream')
-    await wrapper.get('form#create-account-form').trigger('submit.prevent')
-    await flushPromises()
-
-    expect(createAccountMock).toHaveBeenCalledTimes(1)
-    expect(createAccountMock.mock.calls[0]?.[0]?.credentials).toMatchObject({
-      base_url: 'https://upstream.example.com',
-      explicit_cache_upstream: true,
-      explicit_cache_upstream_max_ttl_seconds: 1800
-    })
-  })
-
-  it('only offers the AI Studio tier for the official base url', async () => {
-    const wrapper = mountModal()
-    await selectButtonByText(wrapper, 'Gemini')
-    await selectButtonByText(wrapper, 'admin.accounts.gemini.accountType.apiKeyTitle')
-    expect(wrapper.find('[data-testid="gemini-oauth-tier"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="gemini-apikey-note"]').exists()).toBe(true)
-    await wrapper.get('[data-testid="gemini-apikey-tier"]').setValue('aistudio_paid')
-
-    const baseUrlInput = wrapper
-      .findAll('form#create-account-form input[type="text"]')
-      .find((input) => (input.element as HTMLInputElement).value === 'https://generativelanguage.googleapis.com')
-    expect(baseUrlInput).toBeDefined()
-    await baseUrlInput!.setValue('https://upstream.example.com')
-    expect(wrapper.find('[data-testid="gemini-apikey-tier"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="gemini-apikey-note"]').exists()).toBe(false)
-
-    await wrapper.get('form#create-account-form input[type="text"]').setValue('gemini relay')
-    await wrapper.get('form#create-account-form input[type="password"]').setValue('sk-upstream')
-    await wrapper.get('form#create-account-form').trigger('submit.prevent')
-    await flushPromises()
-
-    expect(createAccountMock).toHaveBeenCalledTimes(1)
-    const credentials = createAccountMock.mock.calls[0]?.[0]?.credentials
-    expect(credentials).toMatchObject({ base_url: 'https://upstream.example.com' })
-    expect(credentials).not.toHaveProperty('tier_id')
-  })
-
-  it('shows the OAuth tier fallback only on the OAuth form', async () => {
-    const wrapper = mountModal()
-    await selectButtonByText(wrapper, 'Gemini')
-    await selectButtonByText(wrapper, 'admin.accounts.gemini.accountType.oauthTitle')
-    expect(wrapper.find('[data-testid="gemini-oauth-tier"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="gemini-apikey-note"]').exists()).toBe(false)
-  })
-
-  it('keeps the selected AI Studio tier for the official base url', async () => {
-    const wrapper = mountModal()
-    await selectButtonByText(wrapper, 'Gemini')
-    await selectButtonByText(wrapper, 'admin.accounts.gemini.accountType.apiKeyTitle')
-    await wrapper.get('[data-testid="gemini-apikey-tier"]').setValue('aistudio_paid')
-    await wrapper.get('form#create-account-form input[type="text"]').setValue('gemini official')
-    await wrapper.get('form#create-account-form input[type="password"]').setValue('AIza-official')
-    await wrapper.get('form#create-account-form').trigger('submit.prevent')
-    await flushPromises()
-
-    expect(createAccountMock).toHaveBeenCalledTimes(1)
-    expect(createAccountMock.mock.calls[0]?.[0]?.credentials).toMatchObject({
-      base_url: 'https://generativelanguage.googleapis.com',
-      tier_id: 'aistudio_paid'
-    })
-  })
-})
-
-describe('CreateAccountModal Vertex API key auth', () => {
-  beforeEach(() => {
-    authIsSimpleMode.value = true
-    createAccountMock.mockReset().mockResolvedValue({ id: 44, platform: 'gemini', type: 'service_account' })
-    probeUpstreamBillingMock.mockReset().mockResolvedValue({})
-    syncUpstreamModelsMock.mockReset().mockResolvedValue({ models: [], metadata: {} })
-  })
-
-  async function openGeminiVertexApiKeyForm() {
-    const wrapper = mountModal()
-    await selectButtonByText(wrapper, 'Gemini')
-    await selectButtonByText(wrapper, 'admin.accounts.vertexLabel')
-    await wrapper.get('[data-testid="vertex-auth-mode-apikey"]').setValue(true)
-    await wrapper.get('form#create-account-form input[type="text"]').setValue('vertex api key account')
-    await wrapper.get('[data-testid="vertex-api-key-input"]').setValue(' vertex-key ')
-    return wrapper
-  }
-
-  it('creates a Gemini Vertex account with API key auth and no project for the express endpoint', async () => {
-    const wrapper = await openGeminiVertexApiKeyForm()
-    await wrapper.get('form#create-account-form').trigger('submit.prevent')
-    await flushPromises()
-
-    expect(createAccountMock).toHaveBeenCalledTimes(1)
-    const payload = createAccountMock.mock.calls[0]?.[0]
-    expect(payload?.platform).toBe('gemini')
-    expect(payload?.type).toBe('service_account')
-    expect(payload?.credentials).toEqual({
-      auth_mode: 'apikey',
-      api_key: 'vertex-key',
-      location: 'global',
-      tier_id: 'vertex'
-    })
-  })
-
-  it('sends the project id when an API key account targets a project endpoint', async () => {
-    const wrapper = await openGeminiVertexApiKeyForm()
-    await wrapper.get('[data-testid="vertex-api-key-project-id-input"]').setValue(' my-project ')
-    await wrapper.get('form#create-account-form').trigger('submit.prevent')
-    await flushPromises()
-
-    expect(createAccountMock.mock.calls[0]?.[0]?.credentials).toMatchObject({
-      auth_mode: 'apikey',
-      api_key: 'vertex-key',
-      project_id: 'my-project',
-      location: 'global'
-    })
   })
 
   it('keeps Anthropic Vertex accounts on Service Account JSON only', async () => {

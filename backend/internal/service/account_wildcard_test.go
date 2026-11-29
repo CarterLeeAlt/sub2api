@@ -212,7 +212,7 @@ func TestAccountIsModelSupported(t *testing.T) {
 		},
 		{
 			name:     "gemini customtools alias matches normalized mapping",
-			platform: PlatformGemini,
+			platform: PlatformAntigravity,
 			credentials: map[string]any{
 				"model_mapping": map[string]any{
 					"gemini-3.1-pro-preview": "gemini-3.1-pro-preview",
@@ -340,7 +340,7 @@ func TestAccountGetMappedModel(t *testing.T) {
 		},
 		{
 			name:           "no mapping preserves gemini customtools model",
-			platform:       PlatformGemini,
+			platform:       PlatformOpenAI,
 			credentials:    nil,
 			requestedModel: "gemini-3.1-pro-preview-customtools",
 			expected:       "gemini-3.1-pro-preview-customtools",
@@ -374,7 +374,7 @@ func TestAccountGetMappedModel(t *testing.T) {
 		// 无匹配返回原始模型
 		{
 			name:     "gemini customtools alias resolves through normalized mapping",
-			platform: PlatformGemini,
+			platform: PlatformAntigravity,
 			credentials: map[string]any{
 				"model_mapping": map[string]any{
 					"gemini-3.1-pro-preview": "gemini-3.1-pro-preview",
@@ -385,7 +385,7 @@ func TestAccountGetMappedModel(t *testing.T) {
 		},
 		{
 			name:     "gemini customtools exact mapping wins over normalized fallback",
-			platform: PlatformGemini,
+			platform: PlatformAntigravity,
 			credentials: map[string]any{
 				"model_mapping": map[string]any{
 					"gemini-3.1-pro-preview":             "gemini-3.1-pro-preview",
@@ -541,7 +541,7 @@ func TestAccountResolveMappedModel(t *testing.T) {
 		},
 		{
 			name:     "gemini customtools alias reports normalized match",
-			platform: PlatformGemini,
+			platform: PlatformAntigravity,
 			credentials: map[string]any{
 				"model_mapping": map[string]any{
 					"gemini-3.1-pro-preview": "gemini-3.1-pro-preview",
@@ -553,7 +553,7 @@ func TestAccountResolveMappedModel(t *testing.T) {
 		},
 		{
 			name:     "gemini customtools exact mapping reports exact match",
-			platform: PlatformGemini,
+			platform: PlatformAntigravity,
 			credentials: map[string]any{
 				"model_mapping": map[string]any{
 					"gemini-3.1-pro-preview":             "gemini-3.1-pro-preview",
@@ -610,52 +610,6 @@ func TestAccountGetModelMapping_AntigravityEnsuresGeminiDefaultPassthroughs(t *t
 	}
 	if mapping["gemini-3.1-pro-low"] != "gemini-3.1-pro-low" {
 		t.Fatalf("expected gemini-3.1-pro-low passthrough to be auto-filled, got: %q", mapping["gemini-3.1-pro-low"])
-	}
-}
-
-func TestAccountGetModelMapping_GoogleOneUsesConservativeDefaults(t *testing.T) {
-	account := &Account{
-		Platform: PlatformGemini,
-		Type:     AccountTypeOAuth,
-		Credentials: map[string]any{
-			"oauth_type": "google_one",
-		},
-	}
-
-	mapping := account.GetModelMapping()
-	for _, model := range []string{"gemini-2.0-flash", "gemini-2.5-flash", "gemini-2.5-pro"} {
-		if mapping[model] != model {
-			t.Fatalf("expected Google One model %q to map to itself, got %q", model, mapping[model])
-		}
-	}
-	for _, model := range []string{"gemini-2.5-flash-image", "gemini-3.1-flash-image", "gemini-3.5-flash"} {
-		if _, ok := mapping[model]; ok {
-			t.Fatalf("did not expect unsupported Google One model %q", model)
-		}
-	}
-	if account.IsModelSupported("gemini-3.5-flash") {
-		t.Fatal("Google One defaults must not treat unsupported models as eligible")
-	}
-}
-
-func TestAccountGetModelMapping_GoogleOnePreservesExplicitMapping(t *testing.T) {
-	account := &Account{
-		Platform: PlatformGemini,
-		Type:     AccountTypeOAuth,
-		Credentials: map[string]any{
-			"oauth_type": "google_one",
-			"model_mapping": map[string]any{
-				"custom-model": "gemini-2.5-flash",
-			},
-		},
-	}
-
-	mapping := account.GetModelMapping()
-	if mapping["custom-model"] != "gemini-2.5-flash" {
-		t.Fatalf("expected explicit Google One mapping to be preserved, got %v", mapping)
-	}
-	if _, ok := mapping["gemini-2.5-flash"]; ok {
-		t.Fatalf("did not expect defaults to overwrite an explicit mapping: %v", mapping)
 	}
 }
 

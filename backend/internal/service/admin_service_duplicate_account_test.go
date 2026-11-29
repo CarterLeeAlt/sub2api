@@ -53,7 +53,7 @@ func (s *duplicateAccountRepoStub) CreateWithAccountGroups(ctx context.Context, 
 	}
 	stored := *account
 	s.accounts[account.ID] = &stored
-	s.mockAccountRepoForGemini.accountsByID[account.ID] = &stored
+	s.accountRepositoryStub.accountsByID[account.ID] = &stored
 	return nil
 }
 

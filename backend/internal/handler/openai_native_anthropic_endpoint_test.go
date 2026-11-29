@@ -67,9 +67,9 @@ func TestOpenAINativeAnthropicEndpointDiagnostics(t *testing.T) {
 		protocol string
 		platform string
 	}{
-		{"messages", "/v1/messages", service.APIProtocolAnthropic, service.PlatformKimi},
-		{"chat", "/v1/chat/completions", service.APIProtocolAnthropic, service.PlatformKimi},
-		{"responses", "/v1/responses", service.APIProtocolAnthropic, service.PlatformKimi},
+		{"messages", "/v1/messages", service.APIProtocolAnthropic, service.PlatformZhipu},
+		{"chat", "/v1/chat/completions", service.APIProtocolAnthropic, service.PlatformZhipu},
+		{"responses", "/v1/responses", service.APIProtocolAnthropic, service.PlatformZhipu},
 		{"adaptive messages", "/v1/messages", service.APIProtocolAdaptive, service.PlatformZhipu},
 	} {
 		for _, stream := range []bool{false, true} {
@@ -92,7 +92,7 @@ func TestOpenAINativeAnthropicEndpointDiagnostics(t *testing.T) {
 							},
 						},
 					}
-					model := "k3"
+					model := "glm-5.2"
 					if route.protocol == service.APIProtocolAdaptive {
 						require.False(t, account.SupportsNativeCNResponses())
 						model = "glm-5.3"

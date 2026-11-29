@@ -113,7 +113,7 @@ func noAccountRateLimited() noAccountErrorClassification {
 // the same value for both.
 //
 // platform is the platform the request was routed to (use
-// service.PlatformOpenAI / PlatformAnthropic / PlatformGemini). It is
+// service.PlatformOpenAI / PlatformAnthropic / PlatformAntigravity). It is
 // required because Anthropic/Gemini routes additionally surface
 // mixed-scheduled Antigravity accounts; passing the wrong platform would
 // flip a legitimate 503 to a misleading 404 (or vice versa).

@@ -228,10 +228,10 @@ func TestClampOllamaCloudUpstreamMaxTokens(t *testing.T) {
 			want:    `{"model":"deepseek-v4-flash","max_completion_tokens":65535}`,
 		},
 		{
-			// 新增范围只限 DeepSeek 系模型：kimi/zhipu 平台挂 ollama.com 跑非
+			// 新增范围只限 DeepSeek 系模型：智谱平台挂 ollama.com 跑非
 			// DeepSeek 模型的请求保持不变。
-			name:    "kimi platform non-deepseek model untouched",
-			account: ollamaUpstreamTestAccount(PlatformKimi, 302),
+			name:    "zhipu platform non-deepseek model untouched",
+			account: ollamaUpstreamTestAccount(PlatformZhipu, 302),
 			body:    `{"model":"k3-256k","max_tokens":256000}`,
 			want:    `{"model":"k3-256k","max_tokens":256000}`,
 		},

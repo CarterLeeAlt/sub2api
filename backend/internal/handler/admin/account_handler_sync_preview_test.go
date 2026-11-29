@@ -48,15 +48,16 @@ func setupSyncUpstreamModelsPreviewRouter(upstream service.HTTPUpstream) *gin.En
 	gin.SetMode(gin.TestMode)
 	accountTestSvc := service.NewAccountTestService(
 		nil,
-		nil,
+
 		nil,
 		nil,
 		nil,
 		upstream,
 		&config.Config{Security: config.SecurityConfig{URLAllowlist: config.URLAllowlistConfig{Enabled: false}}},
-		nil,
-	)
-	handler := NewAccountHandler(newStubAdminService(), nil, nil, nil, nil, nil, nil, nil, accountTestSvc, nil, nil, nil, nil, nil)
+		nil)
+
+	handler := newTestAccountHandler(newStubAdminService())
+	handler.accountTestService = accountTestSvc
 	router := gin.New()
 	router.POST("/api/v1/admin/accounts/models/sync-upstream-preview", handler.SyncUpstreamModelsPreview)
 	return router

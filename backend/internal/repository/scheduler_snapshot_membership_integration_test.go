@@ -14,11 +14,13 @@ import (
 )
 
 func TestSchedulerSnapshotConfiguredMembership(t *testing.T) {
-	for _, platform := range []string{service.PlatformOpenAI, service.PlatformAnthropic, service.PlatformGemini} {
+	for _, platform := range []string{service.PlatformOpenAI, service.PlatformAnthropic, service.PlatformAntigravity} {
 		t.Run(platform, func(t *testing.T) {
 			ctx := context.Background()
 			tx := testEntTx(t)
 			client := tx.Client()
+			// 简单模式读取全库；在本事务内隔离其他测试留下的账号。
+			require.NoError(t, client.Account.Update().SetSchedulable(false).Exec(ctx))
 			repo := newAccountRepositoryWithSQL(client, tx, nil)
 			group := mustCreateGroup(t, client, &service.Group{Name: "snapshot-pool", Platform: platform})
 			other := mustCreateGroup(t, client, &service.Group{Name: "snapshot-other", Platform: platform})
@@ -75,12 +77,15 @@ func TestSchedulerSnapshotConfiguredMembership(t *testing.T) {
 							cfg.RunMode = config.RunModeSimple
 							groupID, groups = &group.ID, []int64{0, group.ID, other.ID}
 						}
-						mixed := platform != service.PlatformOpenAI && !forced
+						mixed := platform == service.PlatformAnthropic && !forced
 						var wantReady, wantMembers []int64
 						for _, gid := range groups {
 							wantReady = append(wantReady, ids[gid]["ready"])
 							wantMembers = append(wantMembers, ids[gid]["ready"], ids[gid]["cooling"], ids[gid]["expired"])
-							if mixed {
+							if platform == service.PlatformAntigravity {
+								wantReady = append(wantReady, ids[gid]["mixed_on"], ids[gid]["mixed_off"])
+								wantMembers = append(wantMembers, ids[gid]["mixed_on"], ids[gid]["mixed_off"])
+							} else if mixed {
 								wantReady = append(wantReady, ids[gid]["mixed_on"])
 								wantMembers = append(wantMembers, ids[gid]["mixed_on"])
 							}

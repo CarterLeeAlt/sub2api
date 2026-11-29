@@ -517,34 +517,6 @@ func TestGatewayService_SelectAccountForModelWithPlatform_PriorityAndLastUsed(t 
 	require.Equal(t, int64(2), acc.ID, "同优先级应选择最久未用的账户")
 }
 
-func TestGatewayService_SelectAccountForModelWithPlatform_GeminiOAuthPreference(t *testing.T) {
-	ctx := context.Background()
-
-	repo := &mockAccountRepoForPlatform{
-		accounts: []Account{
-			{ID: 1, Platform: PlatformGemini, Priority: 1, Status: StatusActive, Schedulable: true, Type: AccountTypeAPIKey},
-			{ID: 2, Platform: PlatformGemini, Priority: 1, Status: StatusActive, Schedulable: true, Type: AccountTypeOAuth},
-		},
-		accountsByID: map[int64]*Account{},
-	}
-	for i := range repo.accounts {
-		repo.accountsByID[repo.accounts[i].ID] = &repo.accounts[i]
-	}
-
-	cache := &mockGatewayCacheForPlatform{}
-
-	svc := &GatewayService{
-		accountRepo: repo,
-		cache:       cache,
-		cfg:         testConfig(),
-	}
-
-	acc, err := svc.selectAccountForModelWithPlatform(ctx, nil, "", "gemini-2.5-pro", nil, PlatformGemini)
-	require.NoError(t, err)
-	require.NotNil(t, acc)
-	require.Equal(t, int64(2), acc.ID, "同优先级且未使用时应优先选择OAuth账户")
-}
-
 // TestGatewayService_SelectAccountForModelWithPlatform_NoAvailableAccounts 测试无可用账户
 func TestGatewayService_SelectAccountForModelWithPlatform_NoAvailableAccounts(t *testing.T) {
 	ctx := context.Background()
@@ -1006,42 +978,14 @@ func TestGatewayService_SelectAccountForModelWithPlatform_NoModelSupport(t *test
 	require.Contains(t, err.Error(), "supporting model")
 }
 
-func TestGatewayService_SelectAccountForModelWithPlatform_GeminiPreferOAuth(t *testing.T) {
-	ctx := context.Background()
-
-	repo := &mockAccountRepoForPlatform{
-		accounts: []Account{
-			{ID: 1, Platform: PlatformGemini, Priority: 1, Status: StatusActive, Schedulable: true, Type: AccountTypeAPIKey},
-			{ID: 2, Platform: PlatformGemini, Priority: 1, Status: StatusActive, Schedulable: true, Type: AccountTypeOAuth},
-		},
-		accountsByID: map[int64]*Account{},
-	}
-	for i := range repo.accounts {
-		repo.accountsByID[repo.accounts[i].ID] = &repo.accounts[i]
-	}
-
-	cache := &mockGatewayCacheForPlatform{}
-
-	svc := &GatewayService{
-		accountRepo: repo,
-		cache:       cache,
-		cfg:         testConfig(),
-	}
-
-	acc, err := svc.selectAccountForModelWithPlatform(ctx, nil, "", "gemini-2.5-pro", nil, PlatformGemini)
-	require.NoError(t, err)
-	require.NotNil(t, acc)
-	require.Equal(t, int64(2), acc.ID)
-}
-
-func TestGatewayService_SelectAccountForModelWithPlatform_GeminiAPIKeyModelMappingFilter(t *testing.T) {
+func TestGatewayService_SelectAccountForModelWithPlatform_AntigravityAPIKeyModelMappingFilter(t *testing.T) {
 	ctx := context.Background()
 
 	repo := &mockAccountRepoForPlatform{
 		accounts: []Account{
 			{
 				ID:          1,
-				Platform:    PlatformGemini,
+				Platform:    PlatformAntigravity,
 				Type:        AccountTypeAPIKey,
 				Priority:    1,
 				Status:      StatusActive,
@@ -1050,7 +994,7 @@ func TestGatewayService_SelectAccountForModelWithPlatform_GeminiAPIKeyModelMappi
 			},
 			{
 				ID:          2,
-				Platform:    PlatformGemini,
+				Platform:    PlatformAntigravity,
 				Type:        AccountTypeAPIKey,
 				Priority:    2,
 				Status:      StatusActive,
@@ -1072,12 +1016,12 @@ func TestGatewayService_SelectAccountForModelWithPlatform_GeminiAPIKeyModelMappi
 		cfg:         testConfig(),
 	}
 
-	acc, err := svc.selectAccountForModelWithPlatform(ctx, nil, "", "gemini-2.5-flash", nil, PlatformGemini)
+	acc, err := svc.selectAccountForModelWithPlatform(ctx, nil, "", "gemini-2.5-flash", nil, PlatformAntigravity)
 	require.NoError(t, err)
 	require.NotNil(t, acc)
 	require.Equal(t, int64(2), acc.ID, "应过滤不支持请求模型的 APIKey 账号")
 
-	acc, err = svc.selectAccountForModelWithPlatform(ctx, nil, "", "gemini-3-pro-preview", nil, PlatformGemini)
+	acc, err = svc.selectAccountForModelWithPlatform(ctx, nil, "", "gemini-3-pro-preview", nil, PlatformAntigravity)
 	require.Error(t, err)
 	require.Nil(t, acc)
 	require.Contains(t, err.Error(), "supporting model")
@@ -1259,15 +1203,15 @@ func TestGatewayService_isModelSupportedByAccount(t *testing.T) {
 			expected: true,
 		},
 		{
-			name:     "Gemini平台-无映射配置-支持所有模型",
-			account:  &Account{Platform: PlatformGemini, Type: AccountTypeAPIKey},
+			name:     "OpenAI平台-无映射配置-支持Gemini同名模型",
+			account:  &Account{Platform: PlatformOpenAI, Type: AccountTypeAPIKey},
 			model:    "gemini-2.5-flash",
 			expected: true,
 		},
 		{
-			name: "Gemini平台-有映射配置-只支持配置的模型",
+			name: "Antigravity平台-有映射配置-只支持配置的模型",
 			account: &Account{
-				Platform: PlatformGemini,
+				Platform: PlatformAntigravity,
 				Type:     AccountTypeAPIKey,
 				Credentials: map[string]any{
 					"model_mapping": map[string]any{"gemini-2.5-pro": "gemini-2.5-pro"},
@@ -1277,9 +1221,9 @@ func TestGatewayService_isModelSupportedByAccount(t *testing.T) {
 			expected: false,
 		},
 		{
-			name: "Gemini平台-有映射配置-支持配置的模型",
+			name: "Antigravity平台-有映射配置-支持配置的模型",
 			account: &Account{
-				Platform: PlatformGemini,
+				Platform: PlatformAntigravity,
 				Type:     AccountTypeAPIKey,
 				Credentials: map[string]any{
 					"model_mapping": map[string]any{"gemini-2.5-pro": "gemini-2.5-pro"},
@@ -1302,11 +1246,11 @@ func TestGatewayService_isModelSupportedByAccount(t *testing.T) {
 func TestGatewayService_selectAccountWithMixedScheduling(t *testing.T) {
 	ctx := context.Background()
 
-	t.Run("混合调度-Gemini优先选择OAuth账户", func(t *testing.T) {
+	t.Run("Antigravity调度按优先级选择账户", func(t *testing.T) {
 		repo := &mockAccountRepoForPlatform{
 			accounts: []Account{
-				{ID: 1, Platform: PlatformGemini, Priority: 1, Status: StatusActive, Schedulable: true, Type: AccountTypeAPIKey},
-				{ID: 2, Platform: PlatformGemini, Priority: 1, Status: StatusActive, Schedulable: true, Type: AccountTypeOAuth},
+				{ID: 1, Platform: PlatformAntigravity, Priority: 2, Status: StatusActive, Schedulable: true, Type: AccountTypeAPIKey, Extra: map[string]any{"mixed_scheduling": true}},
+				{ID: 2, Platform: PlatformAntigravity, Priority: 1, Status: StatusActive, Schedulable: true, Type: AccountTypeOAuth, Extra: map[string]any{"mixed_scheduling": true}},
 			},
 			accountsByID: map[int64]*Account{},
 		}
@@ -1322,10 +1266,10 @@ func TestGatewayService_selectAccountWithMixedScheduling(t *testing.T) {
 			cfg:         testConfig(),
 		}
 
-		acc, err := svc.selectAccountWithMixedScheduling(ctx, nil, "", "gemini-2.5-pro", nil, PlatformGemini)
+		acc, err := svc.selectAccountWithMixedScheduling(ctx, nil, "", "gemini-2.5-pro", nil, PlatformAntigravity)
 		require.NoError(t, err)
 		require.NotNil(t, acc)
-		require.Equal(t, int64(2), acc.ID, "同优先级且未使用时应优先选择OAuth账户")
+		require.Equal(t, int64(2), acc.ID, "按账号优先级选择")
 	})
 
 	t.Run("混合调度-包含启用mixed_scheduling的antigravity账户", func(t *testing.T) {
@@ -1409,7 +1353,7 @@ func TestGatewayService_selectAccountWithMixedScheduling(t *testing.T) {
 			cfg:         testConfig(),
 		}
 
-		acc, err := svc.selectAccountWithMixedScheduling(ctx, nil, "", "gemini-3-pro-preview", nil, PlatformGemini)
+		acc, err := svc.selectAccountWithMixedScheduling(ctx, nil, "", "gemini-3-pro-preview", nil, PlatformAntigravity)
 		require.NoError(t, err)
 		require.NotNil(t, acc)
 		require.Equal(t, int64(3), acc.ID)
@@ -3040,13 +2984,13 @@ func TestGatewayService_SelectAccountWithLoadAwareness(t *testing.T) {
 		require.Equal(t, int64(1), result.Account.ID)
 	})
 
-	t.Run("Gemini负载排序-优先OAuth", func(t *testing.T) {
+	t.Run("Antigravity负载排序保留账号优先级", func(t *testing.T) {
 		groupID := int64(24)
 
 		repo := &mockAccountRepoForPlatform{
 			accounts: []Account{
-				{ID: 1, Platform: PlatformGemini, Priority: 1, Status: StatusActive, Schedulable: true, Concurrency: 5, Type: AccountTypeAPIKey},
-				{ID: 2, Platform: PlatformGemini, Priority: 1, Status: StatusActive, Schedulable: true, Concurrency: 5, Type: AccountTypeOAuth},
+				{ID: 1, Platform: PlatformAntigravity, Priority: 2, Status: StatusActive, Schedulable: true, Concurrency: 5, Type: AccountTypeAPIKey},
+				{ID: 2, Platform: PlatformAntigravity, Priority: 1, Status: StatusActive, Schedulable: true, Concurrency: 5, Type: AccountTypeOAuth},
 			},
 			accountsByID: map[int64]*Account{},
 		}
@@ -3060,7 +3004,7 @@ func TestGatewayService_SelectAccountWithLoadAwareness(t *testing.T) {
 			groups: map[int64]*Group{
 				groupID: {
 					ID:       groupID,
-					Platform: PlatformGemini,
+					Platform: PlatformAntigravity,
 					Status:   StatusActive,
 					Hydrated: true,
 				},
@@ -3176,7 +3120,7 @@ func TestGatewayService_SelectAccountWithLoadAwareness(t *testing.T) {
 
 		repo := &mockAccountRepoForPlatform{
 			accounts: []Account{
-				{ID: 1, Platform: PlatformGemini, Priority: 1, Status: StatusActive, Schedulable: true},
+				{ID: 1, Platform: PlatformAntigravity, Priority: 1, Status: StatusActive, Schedulable: true},
 			},
 			accountsByID: map[int64]*Account{},
 		}
@@ -3199,7 +3143,7 @@ func TestGatewayService_SelectAccountWithLoadAwareness(t *testing.T) {
 				},
 				fallbackID: {
 					ID:       fallbackID,
-					Platform: PlatformGemini,
+					Platform: PlatformAntigravity,
 					Status:   StatusActive,
 					Hydrated: true,
 				},
@@ -3534,8 +3478,8 @@ func TestModelRoutingAppliesToPlatform(t *testing.T) {
 		{"openai group", PlatformOpenAI, PlatformOpenAI, true},
 		{"composite group resolved to anthropic", PlatformAnthropic, PlatformComposite, true},
 		{"composite group resolved to openai", PlatformOpenAI, PlatformComposite, true},
-		{"target platform outside the allowed set", PlatformGemini, PlatformGemini, false},
-		{"composite group resolved outside the allowed set", PlatformGemini, PlatformComposite, false},
+		{"target platform outside the allowed set", PlatformAntigravity, PlatformAntigravity, false},
+		{"composite group resolved outside the allowed set", PlatformAntigravity, PlatformComposite, false},
 		{"group platform does not match target", PlatformOpenAI, PlatformAnthropic, false},
 		{"empty target platform", "", PlatformOpenAI, false},
 	} {

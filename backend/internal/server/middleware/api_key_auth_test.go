@@ -864,7 +864,7 @@ func TestAPIKeyAuthGoogleSetsOpsFallbackKeyOnEarlyAbort(t *testing.T) {
 			ID:       groupID,
 			Name:     "disabled",
 			Status:   service.StatusDisabled,
-			Platform: service.PlatformGemini,
+			Platform: service.PlatformAntigravity,
 			Hydrated: true,
 		},
 	}

@@ -2,7 +2,6 @@ import { readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
-import en from '@/i18n/locales/en'
 import zh from '@/i18n/locales/zh'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -26,10 +25,8 @@ describe('Prompt Audit integration surface', () => {
     expect(group).toContain("path: '/admin/prompt-audit'")
   })
 
-  it('keeps Prompt Audit locale trees symmetric and all operational controls named', () => {
-    expect(Object.keys(zh.admin.promptAudit)).toEqual(Object.keys(en.admin.promptAudit))
+  it('keeps Prompt Audit labels and all operational controls named', () => {
     expect(zh.nav.securityAudit).toBeTruthy()
-    expect(en.nav.securityAudit).toBeTruthy()
     const endpoint = read('../components/EndpointPool.vue')
     const events = read('../components/EventWorkspace.vue')
     expect(endpoint).toContain('aria-label')

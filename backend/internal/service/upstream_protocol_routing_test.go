@@ -4,6 +4,8 @@ package service
 
 import (
 	"context"
+	"io"
+	"net/http"
 	"strings"
 	"testing"
 
@@ -22,8 +24,6 @@ func routingTestAccount(platform, accountType string, credentials, extra map[str
 }
 
 func TestResolveUpstreamProtocol(t *testing.T) {
-	t.Parallel()
-
 	const (
 		cc        = APIProtocolChatCompletions
 		responses = APIProtocolResponses
@@ -35,12 +35,12 @@ func TestResolveUpstreamProtocol(t *testing.T) {
 	pinned := func(platform, protocol string) *Account {
 		return routingTestAccount(platform, AccountTypeAPIKey, map[string]any{"api_protocol": protocol}, nil)
 	}
-	openCode := func(mode string, credentials map[string]any) *Account {
-		if credentials == nil {
-			credentials = map[string]any{}
+	modelRouted := func(credentials map[string]any) *Account {
+		account := modelCatalogTestAccount(t, 703)
+		for key, value := range credentials {
+			account.Credentials[key] = value
 		}
-		credentials["account_mode"] = mode
-		return routingTestAccount(PlatformOpenCodeGo, AccountTypeAPIKey, credentials, nil)
+		return account
 	}
 	openAIWithProbe := func(accountType string, supported any) *Account {
 		extra := map[string]any{}
@@ -58,33 +58,33 @@ func TestResolveUpstreamProtocol(t *testing.T) {
 		want    string
 	}{
 		// 按入站协议分流（国产单一厂商 adaptive）
-		{"kimi adaptive anthropic inbound", adaptive(PlatformKimi), anthropic, "", anthropic},
-		{"kimi adaptive cc inbound", adaptive(PlatformKimi), cc, "", cc},
-		{"kimi adaptive responses inbound", adaptive(PlatformKimi), responses, "", responses},
+		{"deepseek adaptive anthropic inbound", adaptive(PlatformDeepseek), anthropic, "", anthropic},
+		{"deepseek adaptive cc inbound", adaptive(PlatformDeepseek), cc, "", cc},
+		{"deepseek adaptive responses inbound", adaptive(PlatformDeepseek), responses, "", responses},
 		{"zhipu adaptive responses inbound falls back to cc", adaptive(PlatformZhipu), responses, "", cc},
 		{"zhipu adaptive anthropic inbound", adaptive(PlatformZhipu), anthropic, "", anthropic},
 
 		// 显式固定协议，与入站无关
-		{"kimi pinned anthropic", pinned(PlatformKimi, anthropic), cc, "", anthropic},
-		{"kimi pinned cc", pinned(PlatformKimi, cc), responses, "", cc},
-		{"kimi pinned responses", pinned(PlatformKimi, responses), anthropic, "", responses},
+		{"deepseek pinned anthropic", pinned(PlatformDeepseek, anthropic), cc, "", anthropic},
+		{"deepseek pinned cc", pinned(PlatformDeepseek, cc), responses, "", cc},
+		{"deepseek pinned responses", pinned(PlatformDeepseek, responses), anthropic, "", responses},
 		{"zhipu pinned responses is unsupported and stays cc", pinned(PlatformZhipu, responses), responses, "", cc},
 
 		// 按模型分流（多模型聚合平台），与入站无关
-		{"opencode go gpt", openCode(AccountModeGo, nil), anthropic, "gpt-5.6-luna", responses},
-		{"opencode go minimax", openCode(AccountModeGo, nil), responses, "minimax-m3", anthropic},
-		{"opencode go glm falls back to cc", openCode(AccountModeGo, nil), anthropic, "glm-5.3", cc},
-		{"opencode go claude has no rule", openCode(AccountModeGo, nil), anthropic, "claude-sonnet-4", cc},
-		{"opencode zen claude", openCode(AccountModeZen, nil), cc, "claude-sonnet-4", anthropic},
-		{"opencode account rules override defaults", openCode(AccountModeGo, map[string]any{
+		{"account rules select anthropic", modelRouted(map[string]any{
 			"protocol_rules": []any{map[string]any{"pattern": "glm-*", "protocol": anthropic}},
 		}), cc, "glm-5.3", anthropic},
-		{"opencode account rules miss falls back to cc", openCode(AccountModeGo, map[string]any{
+		{"account rules miss falls back to cc", modelRouted(map[string]any{
 			"protocol_rules": []any{map[string]any{"pattern": "glm-*", "protocol": anthropic}},
 		}), cc, "gpt-5.6-luna", cc},
-		{"opencode pinned protocol beats rules", openCode(AccountModeGo, map[string]any{"api_protocol": cc}), anthropic, "gpt-5.6-luna", cc},
-		{"opencode ignores responses probe", func() *Account {
-			account := openCode(AccountModeGo, nil)
+		{"pinned protocol beats rules", modelRouted(map[string]any{
+			"api_protocol":   cc,
+			"protocol_rules": []any{map[string]any{"pattern": "gpt-*", "protocol": responses}},
+		}), anthropic, "gpt-5.6-luna", cc},
+		{"model rule ignores responses probe", func() *Account {
+			account := modelRouted(map[string]any{
+				"protocol_rules": []any{map[string]any{"pattern": "gpt-*", "protocol": responses}},
+			})
 			account.Extra = map[string]any{openai_compat.ExtraKeyResponsesSupported: false}
 			return account
 		}(), cc, "gpt-5.6-luna", responses},
@@ -99,60 +99,50 @@ func TestResolveUpstreamProtocol(t *testing.T) {
 	}
 }
 
-func TestRoutesByModelOnlyForAggregators(t *testing.T) {
+func TestBuiltinProfilesRouteByInboundProtocol(t *testing.T) {
 	t.Parallel()
 
-	aggregators := map[string]bool{PlatformOpenCodeGo: true, PlatformCommandCode: true}
 	for platform, profile := range providerProfiles {
 		account := &Account{Platform: platform}
-		require.Equal(t, aggregators[platform], account.routesByModel(), platform)
-		require.Equal(t, aggregators[platform], profile.Routing == ProviderRoutingByModel, platform)
+		require.False(t, account.routesByModel(), platform)
+		require.NotEqual(t, ProviderRoutingByModel, profile.Routing, platform)
 	}
 	require.False(t, (&Account{Platform: PlatformOpenAI}).routesByModel())
 	require.False(t, (*Account)(nil).routesByModel())
 }
 
 func TestUpstreamRoutingModelOnlyForModelRoutedAccounts(t *testing.T) {
-	t.Parallel()
-
 	body := []byte(`{"model":"gpt-5.6-luna","input":"hi"}`)
-	openCode := routingTestAccount(PlatformOpenCodeGo, AccountTypeAPIKey, map[string]any{
-		"model_mapping": map[string]any{"gpt-5.6-luna": "glm-5.3"},
-	}, nil)
-	require.Equal(t, "glm-5.3", upstreamRoutingModel(openCode, body, ""))
-	require.Empty(t, upstreamRoutingModel(routingTestAccount(PlatformKimi, AccountTypeAPIKey, nil, nil), body, ""))
+	account := modelCatalogTestAccount(t, 704)
+	account.Credentials["model_mapping"] = map[string]any{"gpt-5.6-luna": "glm-5.3"}
+	require.Equal(t, "glm-5.3", upstreamRoutingModel(account, body, ""))
+	require.Empty(t, upstreamRoutingModel(routingTestAccount(PlatformDeepseek, AccountTypeAPIKey, nil, nil), body, ""))
 }
 
 // /v1/responses 转 Anthropic 上游时，计费模型名与上游模型名都应是去除首尾空白的
-// 请求模型；按模型分流（OpenCode）与显式 anthropic 协议（Kimi）账号行为一致。
+// 请求模型；按模型分流与显式 anthropic 协议账号行为一致。
 func TestResponsesToNativeAnthropicTrimsBillingModel(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
-	openCode := &Account{
-		ID:          703,
-		Name:        "opencode-go",
-		Platform:    PlatformOpenCodeGo,
-		Type:        AccountTypeAPIKey,
-		Concurrency: 1,
-		Credentials: map[string]any{
-			"api_key":      "sk-test",
-			"account_mode": AccountModeGo,
-			"api_base_urls": map[string]any{
-				APIProtocolAnthropic: "http://anthropic.example",
-			},
-		},
-	}
+	modelRouted := modelCatalogTestAccount(t, 703)
+	modelRouted.Credentials["api_base_urls"] = map[string]any{APIProtocolAnthropic: "http://anthropic.example"}
+	modelRouted.Credentials["protocol_rules"] = []any{map[string]any{"pattern": "claude-*", "protocol": APIProtocolAnthropic}}
 	for _, tc := range []struct {
 		name    string
 		account *Account
 		model   string
 	}{
-		{"opencode by model", openCode, "minimax-m3"},
-		{"kimi pinned anthropic", nativeAnthropicTestAccount(), "kimi-k2"},
+		{"routed by model", modelRouted, "claude-sonnet-4"},
+		{"pinned anthropic", nativeAnthropicTestAccount(), "glm-5.3"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			body := []byte(`{"model":" ` + tc.model + ` ","input":"hello","stream":false}`)
-			upstream := &httpUpstreamRecorder{resp: nativeAnthropicStreamResponse()}
+			upstream := &httpUpstreamRecorder{onRequest: func(req *http.Request) (*http.Response, error) {
+				if req.Method == http.MethodGet {
+					return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(modelProtocolCatalogSample))}, nil
+				}
+				return nativeAnthropicStreamResponse(), nil
+			}}
 			svc := &OpenAIGatewayService{cfg: rawChatCompletionsTestConfig(), httpUpstream: upstream}
 
 			result, err := svc.Forward(context.Background(), adaptiveProtocolTestContext("/v1/responses", body), tc.account, body)

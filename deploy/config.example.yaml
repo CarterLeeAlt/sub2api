@@ -163,12 +163,7 @@ security:
     upstream_hosts:
       - "api.openai.com"
       - "api.anthropic.com"
-      - "api.kimi.com"
-      - "api.moonshot.ai"
-      - "api.moonshot.cn"
       - "open.bigmodel.cn"
-      - "api.minimaxi.com"
-      - "opencode.ai"
       - "generativelanguage.googleapis.com"
       - "cloudcode-pa.googleapis.com"
       - "*.openai.azure.com"
@@ -283,12 +278,6 @@ gateway:
   # Max bytes to read for proxy probe responses (default: 1MB)
   # 代理探测响应体读取上限（默认 1MB）
   proxy_probe_response_read_max_bytes: 1048576
-  # Enable Gemini upstream response header debug logs (default: false)
-  # 是否开启 Gemini 上游响应头调试日志（默认 false）
-  gemini_debug_response_headers: false
-  # Maximum TTL (seconds) a Gemini explicit context cache may be created or extended to (default: 86400)
-  # Gemini 显式上下文缓存单次可设置的最长有效期（秒，默认 86400）；存储费在创建/延长请求中一次性收取
-  gemini_cached_content_max_ttl_seconds: 86400
   # Connection pool isolation strategy:
   # 连接池隔离策略：
   # - proxy: Isolate by proxy, same proxy shares connection pool (suitable for few proxies, many accounts)
@@ -1137,7 +1126,11 @@ pricing:
   # Sync prices from the upstream pricing repository in the background. With no
   # network, the server starts with cached prices or its embedded catalog.
   # 后台从上游价格仓库同步。离线启动时优先使用缓存，无可用缓存时使用内置价目表。
-  # Set remote_url to "" for local pricing only. 留空可关闭远程同步。
+  # Empty remote_url disables third-party catalog sync. OpenAI's independent
+  # reference catalog checks developers.openai.com every 10 minutes and uses
+  # update.proxy_url. Its cache is <data_dir>/platform-pricing/openai.json.
+  # 留空关闭第三方目录同步；OpenAI 独立基础价目表每 10 分钟检查官方来源，
+  # 使用 update.proxy_url，并缓存到 <data_dir>/platform-pricing/openai.json。
   remote_url: "https://raw.githubusercontent.com/Wei-Shaw/model-price-repo/main/model_prices_and_context_window.json"
   # Hash verification URL (optional)
   # 哈希校验 URL（可选）
@@ -1156,13 +1149,6 @@ pricing:
   # 覆盖补丁文件（可选，优先级最高）：条目按字段浅合并覆盖目录/回退数据，
   # 字段值为 null 表示删除该字段。模型名须与目录键完全一致。
   # 修改后在下一次哈希检查时按内容哈希自动重载，无需重启。
-  # Gemini explicit context caching storage price (USD per token per hour) comes
-  # from the field cache_storage_cost_per_token_per_hour here, e.g.
-  # {"gemini-3.8-flash": {"cache_storage_cost_per_token_per_hour": 0.0000005}};
-  # without it, built-in official prices apply (released models first, then the
-  # Pro / Flash series rate). Models with no price at all reject POST /v1beta/cachedContents.
-  # Gemini 显式缓存存储单价（每 token 每小时，USD）优先取这里的 cache_storage_cost_per_token_per_hour 字段，
-  # 未配置时使用内置官方价（先按已发布型号，再按 Pro / Flash 系列兜底）；两者都没有的模型拒绝创建缓存。
   # 目录中不存在的模型条目还须同时提供 input_cost_per_token / output_cost_per_token。
   # Explicit nonnegative DeepSeek input/output/cache-read token prices here,
   # including zero, are final rates and do not receive the official peak multiplier.
@@ -1244,75 +1230,6 @@ turnstile:
   # Require Turnstile in release mode (when enabled, login/register will fail if not configured)
   # 在 release 模式下要求 Turnstile 验证（启用后，若未配置则登录/注册会失败）
   required: false
-
-# =============================================================================
-# Gemini OAuth (Required for Gemini accounts)
-# Gemini OAuth 配置（Gemini 账户必需）
-# =============================================================================
-# Sub2API supports TWO Gemini OAuth modes:
-# Sub2API 支持两种 Gemini OAuth 模式：
-#
-# 1. Code Assist OAuth (requires GCP project_id)
-# 1. Code Assist OAuth（需要 GCP project_id）
-#    - Uses: cloudcode-pa.googleapis.com (Code Assist API)
-#    - 使用：cloudcode-pa.googleapis.com（Code Assist API）
-#
-# 2. AI Studio OAuth (no project_id needed)
-# 2. AI Studio OAuth（不需要 project_id）
-#    - Uses: generativelanguage.googleapis.com (AI Studio API)
-#    - 使用：generativelanguage.googleapis.com（AI Studio API）
-#
-# Default: Uses Gemini CLI's public OAuth credentials (same as Google's official CLI tool)
-# 默认：使用 Gemini CLI 的公开 OAuth 凭证（与 Google 官方 CLI 工具相同）
-gemini:
-  oauth:
-    # OAuth 客户端配置说明：
-    # 1) 留空 client_id/client_secret：使用 Gemini CLI 内置 OAuth Client（其 client_secret 需通过环境变量注入）
-    #    - GEMINI_CLI_OAUTH_CLIENT_SECRET
-    # 2) 同时设置 client_id/client_secret：使用你自建的 OAuth Client（推荐，权限更完整）
-    #
-    # 注意：client_id 与 client_secret 必须同时为空或同时非空。
-    client_id: ""
-    client_secret: ""
-    # Optional scopes (space-separated). Leave empty to auto-select based on oauth_type.
-    # 可选的权限范围（空格分隔）。留空则根据 oauth_type 自动选择。
-    scopes: ""
-  quota:
-    # Optional: local quota simulation for Gemini Code Assist (local billing).
-    # 可选：Gemini Code Assist 本地配额模拟（本地计费）。
-    # These values are used for UI progress + precheck scheduling, not official Google quotas.
-    # 这些值用于 UI 进度显示和预检调度，并非 Google 官方配额。
-    tiers:
-      LEGACY:
-        # Pro model requests per day
-        # Pro 模型每日请求数
-        pro_rpd: 50
-        # Flash model requests per day
-        # Flash 模型每日请求数
-        flash_rpd: 1500
-        # Cooldown time (minutes) after hitting quota
-        # 达到配额后的冷却时间（分钟）
-        cooldown_minutes: 30
-      PRO:
-        # Pro model requests per day
-        # Pro 模型每日请求数
-        pro_rpd: 1500
-        # Flash model requests per day
-        # Flash 模型每日请求数
-        flash_rpd: 4000
-        # Cooldown time (minutes) after hitting quota
-        # 达到配额后的冷却时间（分钟）
-        cooldown_minutes: 5
-      ULTRA:
-        # Pro model requests per day
-        # Pro 模型每日请求数
-        pro_rpd: 2000
-        # Flash model requests per day (0 = unlimited)
-        # Flash 模型每日请求数（0 = 无限制）
-        flash_rpd: 0
-        # Cooldown time (minutes) after hitting quota
-        # 达到配额后的冷却时间（分钟）
-        cooldown_minutes: 5
 
 # =============================================================================
 # Update Configuration (在线更新配置)

@@ -57,7 +57,7 @@ func BenchmarkParseGatewayRequest_LargeGeminiContents(b *testing.B) {
 			b.ReportAllocs()
 			b.ResetTimer()
 			for i := 0; i < b.N; i++ {
-				parsed, err := ParseGatewayRequest(NewRequestBodyRef(body), domain.PlatformGemini)
+				parsed, err := ParseGatewayRequest(NewRequestBodyRef(body), "gemini")
 				if err != nil {
 					b.Fatalf("解析 Gemini 请求失败: %v", err)
 				}

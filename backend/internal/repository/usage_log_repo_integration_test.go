@@ -805,6 +805,9 @@ func (s *UsageLogRepoSuite) TestDashboardStats_TodayTotalsAndPerformance() {
 }
 
 func (s *UsageLogRepoSuite) TestDashboardStatsWithRange_Fallback() {
+	// 全站统计需要空基线；删除仅发生在本测试最终回滚的事务中。
+	_, err := s.client.UsageLog.Delete().Exec(s.ctx)
+	s.Require().NoError(err)
 	now := time.Now().UTC()
 	todayStart := truncateToDayUTC(now)
 	rangeStart := todayStart.Add(-24 * time.Hour)
@@ -829,7 +832,7 @@ func (s *UsageLogRepoSuite) TestDashboardStatsWithRange_Fallback() {
 		DurationMs:   &d3,
 		CreatedAt:    rangeStart.Add(-1 * time.Hour),
 	}
-	_, err := s.repo.Create(s.ctx, logOutside)
+	_, err = s.repo.Create(s.ctx, logOutside)
 	s.Require().NoError(err)
 
 	logRange := &service.UsageLog{

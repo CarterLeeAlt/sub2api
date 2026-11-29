@@ -23,7 +23,6 @@ type RateLimitService struct {
 	accountRepo           AccountRepository
 	usageRepo             UsageLogRepository
 	cfg                   *config.Config
-	geminiQuotaService    *GeminiQuotaService
 	tempUnschedCache      TempUnschedCache
 	openAIAPIKeyHealth    OpenAIAPIKeyHealthCache
 	timeoutCounterCache   TimeoutCounterCache
@@ -36,8 +35,6 @@ type RateLimitService struct {
 	// ratelimit_service_ollama_429.go for how real-Ollama 429s schedule an async
 	// probe to learn the true usage-window reset.
 	ollamaCloudUsageProbe  ollamaCloudUsageProbeScheduler
-	usageCacheMu           sync.RWMutex
-	usageCache             map[int64]*geminiUsageCacheEntry
 	thresholdReconcileOnce sync.Once
 	thresholdRetryBase     time.Duration
 
@@ -90,18 +87,6 @@ type AccountRecoveryOptions struct {
 	InvalidateToken bool
 }
 
-type geminiUsageCacheEntry struct {
-	windowStart time.Time
-	cachedAt    time.Time
-	totals      GeminiUsageTotals
-}
-
-type geminiUsageTotalsBatchProvider interface {
-	GetGeminiUsageTotalsBatch(ctx context.Context, accountIDs []int64, startTime, endTime time.Time) (map[int64]GeminiUsageTotals, error)
-}
-
-const geminiPrecheckCacheTTL = time.Minute
-
 const (
 	accountSchedulingThresholdStartupAttempts = 3
 	accountSchedulingThresholdStartupTimeout  = 2 * time.Minute
@@ -123,10 +108,6 @@ const (
 
 var openAIImageTryAgainPattern = regexp.MustCompile(`(?i)try again in\s+([0-9]+(?:\.[0-9]+)?)\s*(ms|s|sec|secs|second|seconds|m|min|mins|minute|minutes)`)
 
-var openCodeGoUsageLimitResetPattern = regexp.MustCompile(`(?i)\bresets\s+in\s+`)
-
-var openCodeGoUsageLimitDurationPartPattern = regexp.MustCompile(`(?i)^([0-9]+(?:\.[0-9]+)?)\s*(s|sec|secs|second|seconds|m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days|w|week|weeks)\b`)
-
 const (
 	openAI403CooldownMinutesDefault = 10
 	openAI403DisableThreshold       = 3
@@ -134,14 +115,12 @@ const (
 )
 
 // NewRateLimitService 创建RateLimitService实例
-func NewRateLimitService(accountRepo AccountRepository, usageRepo UsageLogRepository, cfg *config.Config, geminiQuotaService *GeminiQuotaService, tempUnschedCache TempUnschedCache) *RateLimitService {
+func NewRateLimitService(accountRepo AccountRepository, usageRepo UsageLogRepository, cfg *config.Config, tempUnschedCache TempUnschedCache) *RateLimitService {
 	return &RateLimitService{
 		accountRepo:        accountRepo,
 		usageRepo:          usageRepo,
 		cfg:                cfg,
-		geminiQuotaService: geminiQuotaService,
 		tempUnschedCache:   tempUnschedCache,
-		usageCache:         make(map[int64]*geminiUsageCacheEntry),
 		thresholdRetryBase: accountSchedulingThresholdRetryBase,
 	}
 }
@@ -867,7 +846,7 @@ func (s *RateLimitService) HandleUpstreamError(ctx context.Context, account *Acc
 
 	// 先尝试临时不可调度规则（401 仅限非凭据级且命中显式模型级规则）
 	// 如果匹配成功，直接返回，不执行后续禁用逻辑
-	if tempUnschedRulesApply(account, statusCode, responseBody, tempUnschedulableModel(ctx, requestedModel)) {
+	if !customErrorCodesEnabled && tempUnschedRulesApply(account, statusCode, responseBody, tempUnschedulableModel(ctx, requestedModel)) {
 		if s.tryTempUnschedulable(ctx, account, statusCode, responseBody, firstRequestedModel(requestedModel)) {
 			return true
 		}
@@ -879,27 +858,6 @@ func (s *RateLimitService) HandleUpstreamError(ctx context.Context, account *Acc
 		upstreamMsg = truncateForLog([]byte(upstreamMsg), 512)
 	}
 
-	// Command Code 用量超限按文案区分、与状态码无关（见 ratelimit_command_code.go）；
-	// 未识别的错误（含普通频率限制）继续走下面的默认逻辑。
-	if account.IsCommandCode() && (statusCode == http.StatusPaymentRequired ||
-		statusCode == http.StatusForbidden || statusCode == http.StatusTooManyRequests) {
-		if handled, disable := s.handleCommandCodeUsageError(ctx, account, statusCode, responseBody, upstreamMsg); handled {
-			return disable
-		}
-	}
-	// Cline 积分、花费上限与 ClinePass 超限按结构化错误区分，只冷却对应的钱包。
-	// 400 是请求错误，不能因回显的模型名或请求内容触发钱包冷却。
-	if account.IsCline() && (statusCode == http.StatusPaymentRequired ||
-		statusCode == http.StatusForbidden || statusCode == http.StatusTooManyRequests) {
-		if s.handleClineError(ctx, account, statusCode, responseBody, upstreamMsg) {
-			return false
-		}
-		// 402 只会是积分不足：冷却没写进去也不能落到下面的 402 默认分支——那里永久置
-		// status=error，而周期探测只覆盖激活账号，充值后无法自动恢复。
-		if statusCode == http.StatusPaymentRequired {
-			return false
-		}
-	}
 	if account.IsBedrock() {
 		if handled, disable := s.handleBedrockUpstreamError(ctx, account, statusCode, upstreamMsg, firstRequestedModel(requestedModel)); handled {
 			return disable
@@ -1022,10 +980,10 @@ func (s *RateLimitService) HandleUpstreamError(ctx context.Context, account *Acc
 			shouldDisable = true
 		}
 	case 402:
-		// 国产供应商 / OpenCode Zen / Command Code：余额（积分）不足是可恢复状态
+		// 国产供应商：余额不足是可恢复状态
 		// （充值/检测恢复后由周期任务自动解除），不能走 handleAuthError 永久置
 		// status=error。改为可恢复的临时停调。
-		if account.IsCNProvider() || account.IsOpenCodeZen() || account.IsCommandCode() {
+		if account.IsCNProvider() {
 			s.handleCNProviderInsufficientBalance(ctx, account, upstreamMsg)
 			shouldDisable = true
 			break
@@ -1082,376 +1040,6 @@ func (s *RateLimitService) HandleUpstreamError(ctx context.Context, account *Acc
 	return shouldDisable
 }
 
-// PreCheckUsage proactively checks local quota before dispatching a request.
-// Returns false when the account should be skipped.
-func (s *RateLimitService) PreCheckUsage(ctx context.Context, account *Account, requestedModel string) (bool, error) {
-	if account == nil || account.Platform != PlatformGemini {
-		return true, nil
-	}
-	if s.usageRepo == nil || s.geminiQuotaService == nil {
-		return true, nil
-	}
-
-	quota, ok := s.geminiQuotaService.QuotaForAccount(ctx, account)
-	if !ok {
-		return true, nil
-	}
-
-	now := time.Now()
-	modelClass := geminiModelClassFromName(requestedModel)
-
-	// 1) Daily quota precheck (RPD; resets at PST midnight)
-	{
-		var limit int64
-		if quota.SharedRPD > 0 {
-			limit = quota.SharedRPD
-		} else {
-			switch modelClass {
-			case geminiModelFlash:
-				limit = quota.FlashRPD
-			default:
-				limit = quota.ProRPD
-			}
-		}
-
-		if limit > 0 {
-			start := geminiDailyWindowStart(now)
-			totals, ok := s.getGeminiUsageTotals(account.ID, start, now)
-			if !ok {
-				stats, err := s.usageRepo.GetModelStatsWithFilters(ctx, start, now, 0, 0, account.ID, 0, nil, nil, nil)
-				if err != nil {
-					return true, err
-				}
-				totals = geminiAggregateUsage(stats)
-				s.setGeminiUsageTotals(account.ID, start, now, totals)
-			}
-
-			var used int64
-			if quota.SharedRPD > 0 {
-				used = totals.ProRequests + totals.FlashRequests
-			} else {
-				switch modelClass {
-				case geminiModelFlash:
-					used = totals.FlashRequests
-				default:
-					used = totals.ProRequests
-				}
-			}
-
-			if used >= limit {
-				resetAt := geminiDailyResetTime(now)
-				// NOTE:
-				// - This is a local precheck to reduce upstream 429s.
-				// - Do NOT mark the account as rate-limited here; rate_limit_reset_at should reflect real upstream 429s.
-				slog.Info("gemini_precheck_daily_quota_reached", "account_id", account.ID, "used", used, "limit", limit, "reset_at", resetAt)
-				return false, nil
-			}
-		}
-	}
-
-	// 2) Minute quota precheck (RPM; fixed window current minute)
-	{
-		var limit int64
-		if quota.SharedRPM > 0 {
-			limit = quota.SharedRPM
-		} else {
-			switch modelClass {
-			case geminiModelFlash:
-				limit = quota.FlashRPM
-			default:
-				limit = quota.ProRPM
-			}
-		}
-
-		if limit > 0 {
-			start := now.Truncate(time.Minute)
-			stats, err := s.usageRepo.GetModelStatsWithFilters(ctx, start, now, 0, 0, account.ID, 0, nil, nil, nil)
-			if err != nil {
-				return true, err
-			}
-			totals := geminiAggregateUsage(stats)
-
-			var used int64
-			if quota.SharedRPM > 0 {
-				used = totals.ProRequests + totals.FlashRequests
-			} else {
-				switch modelClass {
-				case geminiModelFlash:
-					used = totals.FlashRequests
-				default:
-					used = totals.ProRequests
-				}
-			}
-
-			if used >= limit {
-				resetAt := start.Add(time.Minute)
-				// Do not persist "rate limited" status from local precheck. See note above.
-				slog.Info("gemini_precheck_minute_quota_reached", "account_id", account.ID, "used", used, "limit", limit, "reset_at", resetAt)
-				return false, nil
-			}
-		}
-	}
-
-	return true, nil
-}
-
-// PreCheckUsageBatch performs quota precheck for multiple accounts in one request.
-// Returned map value=false means the account should be skipped.
-func (s *RateLimitService) PreCheckUsageBatch(ctx context.Context, accounts []*Account, requestedModel string) (map[int64]bool, error) {
-	result := make(map[int64]bool, len(accounts))
-	for _, account := range accounts {
-		if account == nil {
-			continue
-		}
-		result[account.ID] = true
-	}
-
-	if len(accounts) == 0 || requestedModel == "" {
-		return result, nil
-	}
-	if s.usageRepo == nil || s.geminiQuotaService == nil {
-		return result, nil
-	}
-
-	modelClass := geminiModelClassFromName(requestedModel)
-	now := time.Now()
-	dailyStart := geminiDailyWindowStart(now)
-	minuteStart := now.Truncate(time.Minute)
-
-	type quotaAccount struct {
-		account *Account
-		quota   GeminiQuota
-	}
-	quotaAccounts := make([]quotaAccount, 0, len(accounts))
-	for _, account := range accounts {
-		if account == nil || account.Platform != PlatformGemini {
-			continue
-		}
-		quota, ok := s.geminiQuotaService.QuotaForAccount(ctx, account)
-		if !ok {
-			continue
-		}
-		quotaAccounts = append(quotaAccounts, quotaAccount{
-			account: account,
-			quota:   quota,
-		})
-	}
-	if len(quotaAccounts) == 0 {
-		return result, nil
-	}
-
-	// 1) Daily precheck (cached + batch DB fallback)
-	dailyTotalsByID := make(map[int64]GeminiUsageTotals, len(quotaAccounts))
-	dailyMissIDs := make([]int64, 0, len(quotaAccounts))
-	for _, item := range quotaAccounts {
-		limit := geminiDailyLimit(item.quota, modelClass)
-		if limit <= 0 {
-			continue
-		}
-		accountID := item.account.ID
-		if totals, ok := s.getGeminiUsageTotals(accountID, dailyStart, now); ok {
-			dailyTotalsByID[accountID] = totals
-			continue
-		}
-		dailyMissIDs = append(dailyMissIDs, accountID)
-	}
-	if len(dailyMissIDs) > 0 {
-		totalsBatch, err := s.getGeminiUsageTotalsBatch(ctx, dailyMissIDs, dailyStart, now)
-		if err != nil {
-			return result, err
-		}
-		for _, accountID := range dailyMissIDs {
-			totals := totalsBatch[accountID]
-			dailyTotalsByID[accountID] = totals
-			s.setGeminiUsageTotals(accountID, dailyStart, now, totals)
-		}
-	}
-	for _, item := range quotaAccounts {
-		limit := geminiDailyLimit(item.quota, modelClass)
-		if limit <= 0 {
-			continue
-		}
-		accountID := item.account.ID
-		used := geminiUsedRequests(item.quota, modelClass, dailyTotalsByID[accountID], true)
-		if used >= limit {
-			resetAt := geminiDailyResetTime(now)
-			slog.Info("gemini_precheck_daily_quota_reached_batch", "account_id", accountID, "used", used, "limit", limit, "reset_at", resetAt)
-			result[accountID] = false
-		}
-	}
-
-	// 2) Minute precheck (batch DB)
-	minuteIDs := make([]int64, 0, len(quotaAccounts))
-	for _, item := range quotaAccounts {
-		accountID := item.account.ID
-		if !result[accountID] {
-			continue
-		}
-		if geminiMinuteLimit(item.quota, modelClass) <= 0 {
-			continue
-		}
-		minuteIDs = append(minuteIDs, accountID)
-	}
-	if len(minuteIDs) == 0 {
-		return result, nil
-	}
-
-	minuteTotalsByID, err := s.getGeminiUsageTotalsBatch(ctx, minuteIDs, minuteStart, now)
-	if err != nil {
-		return result, err
-	}
-	for _, item := range quotaAccounts {
-		accountID := item.account.ID
-		if !result[accountID] {
-			continue
-		}
-
-		limit := geminiMinuteLimit(item.quota, modelClass)
-		if limit <= 0 {
-			continue
-		}
-
-		used := geminiUsedRequests(item.quota, modelClass, minuteTotalsByID[accountID], false)
-		if used >= limit {
-			resetAt := minuteStart.Add(time.Minute)
-			slog.Info("gemini_precheck_minute_quota_reached_batch", "account_id", accountID, "used", used, "limit", limit, "reset_at", resetAt)
-			result[accountID] = false
-		}
-	}
-
-	return result, nil
-}
-
-func (s *RateLimitService) getGeminiUsageTotalsBatch(ctx context.Context, accountIDs []int64, start, end time.Time) (map[int64]GeminiUsageTotals, error) {
-	result := make(map[int64]GeminiUsageTotals, len(accountIDs))
-	if len(accountIDs) == 0 {
-		return result, nil
-	}
-
-	ids := make([]int64, 0, len(accountIDs))
-	seen := make(map[int64]struct{}, len(accountIDs))
-	for _, accountID := range accountIDs {
-		if accountID <= 0 {
-			continue
-		}
-		if _, ok := seen[accountID]; ok {
-			continue
-		}
-		seen[accountID] = struct{}{}
-		ids = append(ids, accountID)
-	}
-	if len(ids) == 0 {
-		return result, nil
-	}
-
-	if batchReader, ok := s.usageRepo.(geminiUsageTotalsBatchProvider); ok {
-		stats, err := batchReader.GetGeminiUsageTotalsBatch(ctx, ids, start, end)
-		if err != nil {
-			return nil, err
-		}
-		for _, accountID := range ids {
-			result[accountID] = stats[accountID]
-		}
-		return result, nil
-	}
-
-	for _, accountID := range ids {
-		stats, err := s.usageRepo.GetModelStatsWithFilters(ctx, start, end, 0, 0, accountID, 0, nil, nil, nil)
-		if err != nil {
-			return nil, err
-		}
-		result[accountID] = geminiAggregateUsage(stats)
-	}
-	return result, nil
-}
-
-func geminiDailyLimit(quota GeminiQuota, modelClass geminiModelClass) int64 {
-	if quota.SharedRPD > 0 {
-		return quota.SharedRPD
-	}
-	switch modelClass {
-	case geminiModelFlash:
-		return quota.FlashRPD
-	default:
-		return quota.ProRPD
-	}
-}
-
-func geminiMinuteLimit(quota GeminiQuota, modelClass geminiModelClass) int64 {
-	if quota.SharedRPM > 0 {
-		return quota.SharedRPM
-	}
-	switch modelClass {
-	case geminiModelFlash:
-		return quota.FlashRPM
-	default:
-		return quota.ProRPM
-	}
-}
-
-func geminiUsedRequests(quota GeminiQuota, modelClass geminiModelClass, totals GeminiUsageTotals, daily bool) int64 {
-	if daily {
-		if quota.SharedRPD > 0 {
-			return totals.ProRequests + totals.FlashRequests
-		}
-	} else {
-		if quota.SharedRPM > 0 {
-			return totals.ProRequests + totals.FlashRequests
-		}
-	}
-	switch modelClass {
-	case geminiModelFlash:
-		return totals.FlashRequests
-	default:
-		return totals.ProRequests
-	}
-}
-
-func (s *RateLimitService) getGeminiUsageTotals(accountID int64, windowStart, now time.Time) (GeminiUsageTotals, bool) {
-	s.usageCacheMu.RLock()
-	defer s.usageCacheMu.RUnlock()
-
-	if s.usageCache == nil {
-		return GeminiUsageTotals{}, false
-	}
-
-	entry, ok := s.usageCache[accountID]
-	if !ok || entry == nil {
-		return GeminiUsageTotals{}, false
-	}
-	if !entry.windowStart.Equal(windowStart) {
-		return GeminiUsageTotals{}, false
-	}
-	if now.Sub(entry.cachedAt) >= geminiPrecheckCacheTTL {
-		return GeminiUsageTotals{}, false
-	}
-	return entry.totals, true
-}
-
-func (s *RateLimitService) setGeminiUsageTotals(accountID int64, windowStart, now time.Time, totals GeminiUsageTotals) {
-	s.usageCacheMu.Lock()
-	defer s.usageCacheMu.Unlock()
-	if s.usageCache == nil {
-		s.usageCache = make(map[int64]*geminiUsageCacheEntry)
-	}
-	s.usageCache[accountID] = &geminiUsageCacheEntry{
-		windowStart: windowStart,
-		cachedAt:    now,
-		totals:      totals,
-	}
-}
-
-// GeminiCooldown returns the fallback cooldown duration for Gemini 429s based on tier.
-func (s *RateLimitService) GeminiCooldown(ctx context.Context, account *Account) time.Duration {
-	if account == nil {
-		return 5 * time.Minute
-	}
-	if s.geminiQuotaService == nil {
-		return 5 * time.Minute
-	}
-	return s.geminiQuotaService.CooldownForAccount(ctx, account)
-}
-
 // handleAuthError 处理认证类错误(401/403)，停止账号调度
 func (s *RateLimitService) handleAuthError(ctx context.Context, account *Account, errorMsg string) {
 	if usesConditionalOAuthState(account) {
@@ -1506,18 +1094,8 @@ func (s *RateLimitService) handle403(ctx context.Context, account *Account, upst
 	if account.Platform == PlatformAntigravity {
 		return s.handleAntigravity403(ctx, account, upstreamMsg, responseBody)
 	}
-	// Kimi reports its transient per-account concurrency/business limit as a 403.
-	// Keep the normal 403 failover signal (true), but never feed this exact message
-	// into the escalating 403 counter that can permanently mark the account error.
-	if isCNProviderConcurrencyLimit403(account, upstreamMsg) {
-		s.handleCNProviderConcurrencyLimit403(ctx, account)
-		return true
-	}
-	// Kimi 等 CN 供应商把 Coding Plan 配额窗口耗尽打成 403
-	// （error.type=access_terminated_error），这是窗口到期后自动恢复的限流
-	// 信号而非封禁：按 429 口径冷却到真实窗口重置点，避免落入下方通用 403
-	// 升级计数后被永久 SetError。
-	if isCNProviderQuotaExhausted403(account, responseBody, upstreamMsg) {
+	// Coding Plan 窗口耗尽按 429 口径冷却到重置点。
+	if isCNProviderQuotaExhausted403(account, upstreamMsg) {
 		s.handleCNProviderQuotaExhausted403(ctx, account, upstreamMsg)
 		return true
 	}
@@ -1751,9 +1329,9 @@ func (s *RateLimitService) handle429(ctx context.Context, account *Account, head
 		s.handleOllamaCloudUsage429(ctx, account, headers)
 		return
 	}
-	// 国产供应商（kimi/zhipu/deepseek）的 429 走专用可恢复路径：余额不足 → 临时停调，
+	// 国产供应商（zhipu/deepseek）的 429 走专用可恢复路径：余额不足 → 临时停调，
 	// Coding Plan 窗口耗尽 → 冷却到快照重置点。未命中则继续默认 429 逻辑。
-	if account.IsCNProvider() || account.IsOpenCodeGo() {
+	if account.IsCNProvider() {
 		if s.applyCNProviderReactive429(ctx, account, headers, responseBody) {
 			return
 		}
@@ -1844,7 +1422,7 @@ func (s *RateLimitService) handle429(ctx context.Context, account *Account, head
 				slog.Info("account_rate_limited", "account_id", account.ID, "platform", account.Platform, "reset_at", resetTime, "reset_in", time.Until(resetTime).Truncate(time.Second))
 				return
 			}
-		case PlatformGemini, PlatformAntigravity:
+		case PlatformAntigravity:
 			// 尝试解析 Gemini 格式（用于其他平台）
 			if resetAt := ParseGeminiRateLimitResetTime(responseBody); resetAt != nil {
 				resetTime := time.Unix(*resetAt, 0)
@@ -2456,7 +2034,7 @@ func parseOpenAIRateLimitResetTime(body []byte) *int64 {
 
 	// 检查是否为已知的账号用量限制类型。
 	errType, _ := errObj["type"].(string)
-	if errType != "usage_limit_reached" && errType != "rate_limit_exceeded" && errType != "GoUsageLimitError" {
+	if errType != "usage_limit_reached" && errType != "rate_limit_exceeded" {
 		return nil
 	}
 
@@ -2483,74 +2061,7 @@ func parseOpenAIRateLimitResetTime(body []byte) *int64 {
 		}
 	}
 
-	// OpenCode Go subscriptions expose the reset only in a human-readable message,
-	// for example: "Weekly usage limit reached. Resets in 2 days."
-	if errType == "GoUsageLimitError" {
-		message, _ := errObj["message"].(string)
-		if resetAfter := parseOpenCodeGoUsageLimitResetDuration(message); resetAfter > 0 {
-			ts := time.Now().Add(resetAfter).Unix()
-			return &ts
-		}
-	}
-
 	return nil
-}
-
-func parseOpenCodeGoUsageLimitResetDuration(message string) time.Duration {
-	resetPrefix := openCodeGoUsageLimitResetPattern.FindStringIndex(message)
-	if resetPrefix == nil {
-		return 0
-	}
-
-	remainder := message[resetPrefix[1]:]
-	var total time.Duration
-	for {
-		remainder = strings.TrimSpace(remainder)
-		matches := openCodeGoUsageLimitDurationPartPattern.FindStringSubmatchIndex(remainder)
-		if matches == nil {
-			break
-		}
-
-		value, err := strconv.ParseFloat(remainder[matches[2]:matches[3]], 64)
-		if err != nil || value <= 0 {
-			return 0
-		}
-
-		unit := openCodeGoUsageLimitDurationUnit(remainder[matches[4]:matches[5]])
-		if unit <= 0 {
-			return 0
-		}
-
-		const maxDuration = time.Duration(1<<63 - 1)
-		if value >= float64(maxDuration)/float64(unit) {
-			return 0
-		}
-		part := time.Duration(value * float64(unit))
-		if part <= 0 || total > maxDuration-part {
-			return 0
-		}
-		total += part
-		remainder = remainder[matches[1]:]
-	}
-
-	return total
-}
-
-func openCodeGoUsageLimitDurationUnit(raw string) time.Duration {
-	switch strings.ToLower(raw) {
-	case "s", "sec", "secs", "second", "seconds":
-		return time.Second
-	case "m", "min", "mins", "minute", "minutes":
-		return time.Minute
-	case "h", "hr", "hrs", "hour", "hours":
-		return time.Hour
-	case "d", "day", "days":
-		return 24 * time.Hour
-	case "w", "week", "weeks":
-		return 7 * 24 * time.Hour
-	default:
-		return 0
-	}
 }
 
 func parseOpenAIRateLimitPlanType(body []byte) string {

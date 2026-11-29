@@ -3637,7 +3637,7 @@ func TestOpenAIWSHTTPBridgeSSEErrorSideEffectsRunOncePerPlatform(t *testing.T) {
 				httpUpstream: upstream,
 			}
 			if platform == PlatformOpenAI {
-				svc.rateLimitService = NewRateLimitService(repo, nil, cfg, nil, nil)
+				svc.rateLimitService = NewRateLimitService(repo, nil, cfg, nil)
 			}
 			account := &Account{ID: 70, Platform: platform, Type: AccountTypeOAuth, Concurrency: 1}
 			recorder := httptest.NewRecorder()

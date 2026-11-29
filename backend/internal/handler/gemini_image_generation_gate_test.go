@@ -101,7 +101,7 @@ func runGeminiImageGateEndpoint(t *testing.T, ep geminiImageGateEndpoint, group 
 
 func TestGatewayHandlers_GeminiImageGenerationDisabledGroupRejectsBeforeSelection(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	for _, platform := range []string{service.PlatformGemini, service.PlatformAntigravity} {
+	for _, platform := range []string{service.PlatformAntigravity} {
 		for _, ep := range geminiImageGateEndpoints("gemini-3-pro-image") {
 			if platform == service.PlatformAntigravity && ep.params != nil {
 				ep.path = "/antigravity" + ep.path
@@ -155,10 +155,10 @@ func TestGatewayHandlers_GeminiImageGenerationGateAllowsTextModelsAndEnabledGrou
 		for _, ep := range geminiImageGateEndpoints(tc.model)[:3] {
 			t.Run(tc.name+"/"+ep.name, func(t *testing.T) {
 				group := &service.Group{
-					ID: 9402, Hydrated: true, Platform: service.PlatformGemini, Status: service.StatusActive,
+					ID: 9402, Hydrated: true, Platform: service.PlatformAntigravity, Status: service.StatusActive,
 					AllowImageGeneration: tc.allow,
 				}
-				recorder, _, schedulerCache := runGeminiImageGateEndpoint(t, ep, group, service.PlatformGemini)
+				recorder, _, schedulerCache := runGeminiImageGateEndpoint(t, ep, group, service.PlatformAntigravity)
 
 				require.NotContains(t, recorder.Body.String(), service.ImageGenerationPermissionMessage())
 				require.NotEmpty(t, schedulerCache.queriedGroupIDs())

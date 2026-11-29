@@ -516,7 +516,7 @@ func TestGetAvailableModels_UsesShortCacheAndSupportsInvalidation(t *testing.T) 
 				},
 				{
 					ID:       2,
-					Platform: PlatformGemini,
+					Platform: PlatformAntigravity,
 					Credentials: map[string]any{
 						"model_mapping": map[string]any{
 							"gemini-2.5-pro": "gemini-2.5-pro",
@@ -635,7 +635,7 @@ func TestGetAvailableModels_ErrorAndGlobalListBranches(t *testing.T) {
 			},
 			{
 				ID:       2,
-				Platform: PlatformGemini,
+				Platform: PlatformOpenAI,
 				Credentials: map[string]any{
 					"model_mapping": map[string]any{
 						"gemini-2.5-pro": "gemini-2.5-pro",
@@ -820,7 +820,7 @@ func TestInvalidateAvailableModelsCache_ByDimensions(t *testing.T) {
 	group9 := int64(9)
 	group10 := int64(10)
 	svc.modelsListCache.Set(modelsListCacheKey(&group9, PlatformAnthropic), []string{"a"}, time.Minute)
-	svc.modelsListCache.Set(modelsListCacheKey(&group9, PlatformGemini), []string{"b"}, time.Minute)
+	svc.modelsListCache.Set(modelsListCacheKey(&group9, PlatformAntigravity), []string{"b"}, time.Minute)
 	svc.modelsListCache.Set(modelsListCacheKey(&group10, PlatformAnthropic), []string{"c"}, time.Minute)
 	svc.modelsListCache.Set("invalid-key", []string{"d"}, time.Minute)
 
@@ -828,14 +828,14 @@ func TestInvalidateAvailableModelsCache_ByDimensions(t *testing.T) {
 		svc.InvalidateAvailableModelsCache(&group9, PlatformAnthropic)
 		_, found := svc.modelsListCache.Get(modelsListCacheKey(&group9, PlatformAnthropic))
 		require.False(t, found)
-		_, stillFound := svc.modelsListCache.Get(modelsListCacheKey(&group9, PlatformGemini))
+		_, stillFound := svc.modelsListCache.Get(modelsListCacheKey(&group9, PlatformAntigravity))
 		require.True(t, stillFound)
 	})
 
 	t.Run("invalidate_group_only", func(t *testing.T) {
 		svc.InvalidateAvailableModelsCache(&group9, "")
 		_, foundA := svc.modelsListCache.Get(modelsListCacheKey(&group9, PlatformAnthropic))
-		_, foundB := svc.modelsListCache.Get(modelsListCacheKey(&group9, PlatformGemini))
+		_, foundB := svc.modelsListCache.Get(modelsListCacheKey(&group9, PlatformAntigravity))
 		require.False(t, foundA)
 		require.False(t, foundB)
 		_, foundOtherGroup := svc.modelsListCache.Get(modelsListCacheKey(&group10, PlatformAnthropic))
@@ -845,13 +845,13 @@ func TestInvalidateAvailableModelsCache_ByDimensions(t *testing.T) {
 	t.Run("invalidate_platform_only", func(t *testing.T) {
 		// 重建数据后仅按 platform 失效
 		svc.modelsListCache.Set(modelsListCacheKey(&group9, PlatformAnthropic), []string{"a"}, time.Minute)
-		svc.modelsListCache.Set(modelsListCacheKey(&group9, PlatformGemini), []string{"b"}, time.Minute)
+		svc.modelsListCache.Set(modelsListCacheKey(&group9, PlatformAntigravity), []string{"b"}, time.Minute)
 		svc.modelsListCache.Set(modelsListCacheKey(&group10, PlatformAnthropic), []string{"c"}, time.Minute)
 
 		svc.InvalidateAvailableModelsCache(nil, PlatformAnthropic)
 		_, found9Anthropic := svc.modelsListCache.Get(modelsListCacheKey(&group9, PlatformAnthropic))
 		_, found10Anthropic := svc.modelsListCache.Get(modelsListCacheKey(&group10, PlatformAnthropic))
-		_, found9Gemini := svc.modelsListCache.Get(modelsListCacheKey(&group9, PlatformGemini))
+		_, found9Gemini := svc.modelsListCache.Get(modelsListCacheKey(&group9, PlatformAntigravity))
 		require.False(t, found9Anthropic)
 		require.False(t, found10Anthropic)
 		require.True(t, found9Gemini)

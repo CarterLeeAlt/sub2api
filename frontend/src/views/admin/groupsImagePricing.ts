@@ -1,7 +1,6 @@
 export const imagePricingPlatforms = new Set([
   "antigravity",
   "composite",
-  "gemini",
   "grok",
   "openai",
 ]);
@@ -10,7 +9,7 @@ export const supportsImagePricingPlatform = (platform: string): boolean =>
   imagePricingPlatforms.has(platform);
 
 // 与后端 DefaultAllowImageGenerationForPlatform 一致：这些平台新建分组默认允许生图。
-const imageGenerationDefaultPlatforms = new Set(["antigravity", "gemini", "grok"]);
+const imageGenerationDefaultPlatforms = new Set(["antigravity", "grok"]);
 
 export const defaultAllowImageGenerationForPlatform = (platform: string): boolean =>
   imageGenerationDefaultPlatforms.has(platform);

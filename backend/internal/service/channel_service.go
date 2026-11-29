@@ -995,7 +995,7 @@ func (s *ChannelService) applyUpdateInput(ctx context.Context, channel *Channel,
 // UpdateChannel replaces features_config as a whole block. A client that only
 // knows about a subset of platforms (the admin UI used to submit the anthropic
 // dimension only) therefore erased every other platform's setting on each save —
-// silently disabling web search emulation for openai/command_code/... channels.
+// silently disabling web search emulation for other platform dimensions.
 //
 // Rules:
 //   - key present in the request: request dimensions win, missing dimensions are

@@ -54,15 +54,9 @@ func TestForwardAsChatCompletions_StrictDeveloperRole(t *testing.T) {
 	for _, stream := range []bool{false, true} {
 		for _, target := range []struct{ platform, model, base string }{
 			{PlatformDeepseek, "deepseek-flash", "https://api.deepseek.com"},
-			{PlatformKimi, "k3", "https://api.kimi.com/coding"},
 			{PlatformZhipu, "glm-5.3", "https://open.bigmodel.cn/api/paas/v4"},
 			{PlatformOpenAI, "deepseek-flash", "https://api.deepseek.com"},
-			{PlatformOpenAI, "k3", "https://api.kimi.com/coding"},
-			{PlatformOpenAI, "kimi-k3", "https://api.moonshot.ai"},
 			{PlatformOpenAI, "glm-5.3", "https://open.bigmodel.cn/api/paas/v4"},
-			{PlatformOpenCodeGo, "deepseek-v4.1-flash", DefaultOpenCodeGoBaseURL},
-			{PlatformOpenAI, "deepseek-v4.1-flash", DefaultOpenCodeGoBaseURL},
-			{PlatformOpenAI, "deepseek-v4.1-flash", DefaultOpenCodeZenBaseURL},
 		} {
 			t.Run(fmt.Sprintf("%s/%s/%s/stream=%t", target.platform, target.model, target.base, stream), func(t *testing.T) {
 				body := []byte(fmt.Sprintf(`{"model":"example-alias","messages":[{"role":"developer","content":"Keep these instructions."},{"role":"user","content":"ping"}],"stream":%t,"max_tokens":10}`, stream))
@@ -114,7 +108,7 @@ func TestNormalizeStrictChatDeveloperRoles_PreservesConversation(t *testing.T) {
 	body := []byte(`{"model":"alias","messages":[{"role":"system","content":"first"},{"role":"developer","content":[{"type":"text","text":"developer is just text","cache_control":{"type":"ephemeral"}}],"name":"rules"},{"role":"user","content":"ping"},{"role":"assistant","content":null,"tool_calls":[{"id":"call_1","type":"function","function":{"name":"echo","arguments":"{\"role\":\"developer\"}"}}]},{"role":"tool","tool_call_id":"call_1","content":"ok"},{"role":"developer","content":"last"}],"metadata":{"large":9007199254740993,"role":"developer"},"stream":true,"reasoning_effort":"high"}`)
 	original := bytes.Clone(body)
 	want := strings.ReplaceAll(string(body), `"role":"developer","content"`, `"role":"system","content"`)
-	for _, platform := range []string{PlatformDeepseek, PlatformKimi, PlatformZhipu} {
+	for _, platform := range []string{PlatformDeepseek, PlatformZhipu} {
 		t.Run(platform, func(t *testing.T) {
 			account := &Account{Platform: platform, Type: AccountTypeAPIKey}
 			got, err := normalizeStrictChatDeveloperRoles(account, "https://relay.example.test/v1/chat/completions", body)
@@ -132,7 +126,7 @@ func TestNormalizeStrictChatDeveloperRoles_PreservesConversation(t *testing.T) {
 func TestNormalizeStrictChatDeveloperRoles_ExactOfficialHosts(t *testing.T) {
 	body := []byte(`{"messages":[{"role":"developer","content":"rules"}]}`)
 	account := &Account{Platform: PlatformOpenAI, Type: AccountTypeAPIKey}
-	for _, host := range []string{"api.deepseek.com", "api.kimi.com", "api.moonshot.cn", "api.moonshot.ai", "open.bigmodel.cn", "api.z.ai", "API.DEEPSEEK.COM:443"} {
+	for _, host := range []string{"api.deepseek.com", "open.bigmodel.cn", "api.z.ai", "API.DEEPSEEK.COM:443"} {
 		t.Run(host, func(t *testing.T) {
 			got, err := normalizeStrictChatDeveloperRoles(account, "https://"+host+"/v1/chat/completions", body)
 			require.NoError(t, err)
@@ -141,23 +135,19 @@ func TestNormalizeStrictChatDeveloperRoles_ExactOfficialHosts(t *testing.T) {
 	}
 }
 
-func TestNormalizeStrictChatDeveloperRoles_OpenCodeModelRouting(t *testing.T) {
+func TestNormalizeStrictChatDeveloperRoles_SelectedDestination(t *testing.T) {
 	for _, tc := range []struct {
 		name, platform, target, model, wantRole string
 	}{
-		{"go_deepseek", PlatformOpenCodeGo, DefaultOpenCodeGoBaseURL, "deepseek-v4.1-flash", "system"},
-		{"go_deepseek_proxy", PlatformOpenCodeGo, "https://relay.example.test/v1/chat/completions", "deepseek-v4.1-flash", "system"},
-		{"zen_deepseek", PlatformOpenAI, DefaultOpenCodeZenBaseURL, "deepseek-v4.1-flash", "system"},
-		{"prefixed_deepseek", PlatformOpenAI, DefaultOpenCodeGoBaseURL, "opencode-go/DeepSeek-V4-Pro", "system"},
-		{"go_other_model", PlatformOpenCodeGo, DefaultOpenCodeGoBaseURL, "gpt-5.6-luna", "developer"},
-		{"zen_other_model", PlatformOpenAI, DefaultOpenCodeZenBaseURL, "gpt-5.6-luna", "developer"},
+		{"deepseek_platform", PlatformDeepseek, "https://relay.example.test/v1/chat/completions", "deepseek-v4.1-flash", "system"},
+		{"deepseek_host", PlatformOpenAI, "https://api.deepseek.com/v1/chat/completions", "deepseek-v4.1-flash", "system"},
 		{"unrelated_deepseek", PlatformOpenAI, "https://relay.example.test/v1/chat/completions", "deepseek-v4.1-flash", "developer"},
-		{"host_suffix", PlatformOpenAI, "https://opencode.ai.example.test/v1/chat/completions", "deepseek-v4.1-flash", "developer"},
-		{"host_in_path", PlatformOpenAI, "https://example.test/opencode.ai/zen/v1/chat/completions", "deepseek-v4.1-flash", "developer"},
+		{"host_suffix", PlatformOpenAI, "https://api.deepseek.com.example.test/v1/chat/completions", "deepseek-v4.1-flash", "developer"},
+		{"host_in_path", PlatformOpenAI, "https://example.test/api.deepseek.com/v1/chat/completions", "deepseek-v4.1-flash", "developer"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			// A stale configured URL must not override the selected protocol destination.
-			account := &Account{Platform: tc.platform, Type: AccountTypeAPIKey, Credentials: map[string]any{"base_url": DefaultOpenCodeZenBaseURL}}
+			account := &Account{Platform: tc.platform, Type: AccountTypeAPIKey, Credentials: map[string]any{"base_url": "https://api.deepseek.com"}}
 			body := []byte(fmt.Sprintf(`{"model":%q,"messages":[{"role":"developer","content":"rules"}]}`, tc.model))
 			original := bytes.Clone(body)
 			got, err := normalizeStrictChatDeveloperRoles(account, tc.target, body)
@@ -180,7 +170,7 @@ func TestNormalizeStrictChatDeveloperRoles_OtherTargetsUntouched(t *testing.T) {
 		"https://api.openai.com/v1/chat/completions",
 		"https://relay.example.test/v1/chat/completions",
 		"https://api.deepseek.com.example.test/v1/chat/completions",
-		"https://example.test/api.kimi.com/chat/completions",
+		"https://example.test/api.deepseek.com/chat/completions",
 		"https://api.deepseek.com@example.test/v1/chat/completions",
 		"://invalid-url",
 	} {
@@ -188,8 +178,8 @@ func TestNormalizeStrictChatDeveloperRoles_OtherTargetsUntouched(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, body, got)
 	}
-	for _, account := range []*Account{nil, {Platform: PlatformKimi, Type: AccountTypeOAuth}, {Platform: PlatformOpenAI, Type: AccountTypeOAuth}} {
-		got, err := normalizeStrictChatDeveloperRoles(account, "https://api.kimi.com/coding/v1/chat/completions", body)
+	for _, account := range []*Account{nil, {Platform: PlatformDeepseek, Type: AccountTypeOAuth}, {Platform: PlatformOpenAI, Type: AccountTypeOAuth}} {
+		got, err := normalizeStrictChatDeveloperRoles(account, "https://api.deepseek.com/v1/chat/completions", body)
 		require.NoError(t, err)
 		require.Equal(t, body, got)
 	}

@@ -447,7 +447,7 @@ func TestOpenAIGatewayServiceForward_CodexBridgeSkipsNativeCNResponsesAccounts(t
 			global: true,
 		},
 	}
-	for _, platform := range []string{PlatformKimi, PlatformDeepseek, PlatformMiniMax} {
+	for _, platform := range []string{PlatformDeepseek} {
 		for _, trig := range triggers {
 			t.Run(platform+"/"+trig.name, func(t *testing.T) {
 				upstream := &httpUpstreamRecorder{
@@ -595,18 +595,18 @@ func TestOpenAIGatewayService_CodexImageGenerationBridgeOverridePrecedence(t *te
 			want: false,
 		},
 		{
-			name:   "kimi account ignores channel openai true",
+			name:   "zhipu account ignores channel openai true",
 			global: false,
 			channel: &Channel{ID: 1, Status: StatusActive, FeaturesConfig: map[string]any{
 				featureKeyCodexImageGenerationBridge: map[string]any{PlatformOpenAI: true},
 			}},
-			account: &Account{Platform: PlatformKimi, Type: AccountTypeAPIKey},
+			account: &Account{Platform: PlatformZhipu, Type: AccountTypeAPIKey},
 			want:    false,
 		},
 		{
-			name:    "kimi account ignores enabled global",
+			name:    "zhipu account ignores enabled global",
 			global:  true,
-			account: &Account{Platform: PlatformKimi, Type: AccountTypeAPIKey},
+			account: &Account{Platform: PlatformZhipu, Type: AccountTypeAPIKey},
 			want:    false,
 		},
 		{
@@ -616,12 +616,12 @@ func TestOpenAIGatewayService_CodexImageGenerationBridgeOverridePrecedence(t *te
 			want:    false,
 		},
 		{
-			name:   "minimax account ignores channel openai true",
+			name:   "deepseek account ignores channel openai true",
 			global: false,
 			channel: &Channel{ID: 1, Status: StatusActive, FeaturesConfig: map[string]any{
 				featureKeyCodexImageGenerationBridge: map[string]any{PlatformOpenAI: true},
 			}},
-			account: &Account{Platform: PlatformMiniMax, Type: AccountTypeAPIKey},
+			account: &Account{Platform: PlatformDeepseek, Type: AccountTypeAPIKey},
 			want:    false,
 		},
 		{

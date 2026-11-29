@@ -586,13 +586,13 @@ func TestSchedulerCacheSnapshotMemoConcurrentReadersAndWriters(t *testing.T) {
 
 func TestSchedulerCacheSnapshotMemoWriteAccountIDsAdvancesRevision(t *testing.T) {
 	ctx := context.Background()
-	geminiRevisionKey := schedulerAccountMetaRevisionKeyForPlatform(service.PlatformGemini)
+	zhipuRevisionKey := schedulerAccountMetaRevisionKeyForPlatform(service.PlatformZhipu)
 
 	t.Run("revisions share the last chunk", func(t *testing.T) {
 		cache, _, recorder := newSchedulerCacheMemoUnit(t, 2)
 		accounts := []service.Account{
 			memoTestAccount(131, "a"),
-			memoTestAccountOn(service.PlatformGemini, 132, "b"),
+			memoTestAccountOn(service.PlatformZhipu, 132, "b"),
 			memoTestAccount(133, "c"),
 		}
 		recorder.reset()
@@ -606,14 +606,14 @@ func TestSchedulerCacheSnapshotMemoWriteAccountIDsAdvancesRevision(t *testing.T)
 			"set " + schedulerAccountKey("133"),
 			"set " + schedulerAccountMetaKey("133"),
 			"set " + memoAnthropicRevisionKey,
-			"set " + geminiRevisionKey,
+			"set " + zhipuRevisionKey,
 		}, batches[1])
 		require.NotContains(t, strings.Join(batches[0], "\n"), schedulerAccountMetaRevisionKey)
 		require.Equal(t, 2, recorder.countPrefix("set "+schedulerAccountMetaRevisionKey), "no revision write outside the last chunk")
 		require.Empty(t, memoRevision(t, cache, schedulerAccountMetaRevisionKey))
 		first := memoRevision(t, cache, memoAnthropicRevisionKey)
 		require.Len(t, first, schedulerAccountMetaRevisionBytes*2)
-		require.Len(t, memoRevision(t, cache, geminiRevisionKey), schedulerAccountMetaRevisionBytes*2)
+		require.Len(t, memoRevision(t, cache, zhipuRevisionKey), schedulerAccountMetaRevisionBytes*2)
 
 		_, err = cache.writeAccountIDs(ctx, accounts[:1])
 		require.NoError(t, err)
@@ -714,46 +714,46 @@ func TestSchedulerCacheSnapshotMemoPlatformRevisionScopesInvalidation(t *testing
 	cache, _, recorder := newSchedulerCacheMemoUnit(t, defaultSchedulerSnapshotWriteChunkSize)
 	clock := &memoTestClock{now: time.Date(2026, 10, 20, 8, 0, 0, 0, time.UTC)}
 	cache.now = clock.Now
-	geminiSingle := service.SchedulerBucket{GroupID: 201, Platform: service.PlatformGemini, Mode: service.SchedulerModeSingle}
-	gemini := memoTestAccountOn(service.PlatformGemini, 211, "gemini")
-	memoPublish(t, cache, geminiSingle, gemini)
-	_, reloaded := memoReadExpectHit(t, cache, recorder, geminiSingle)
+	zhipuSingle := service.SchedulerBucket{GroupID: 201, Platform: service.PlatformZhipu, Mode: service.SchedulerModeSingle}
+	zhipu := memoTestAccountOn(service.PlatformZhipu, 211, "zhipu")
+	memoPublish(t, cache, zhipuSingle, zhipu)
+	_, reloaded := memoReadExpectHit(t, cache, recorder, zhipuSingle)
 	require.True(t, reloaded)
 
 	anthropic := memoTestAccount(212, "anthropic")
 	require.NoError(t, cache.SetAccount(ctx, &anthropic))
 	recorder.reset()
-	memoRead(t, cache, geminiSingle)
+	memoRead(t, cache, zhipuSingle)
 	require.Equal(t, []string{
-		"mget " + schedulerBucketKey(schedulerReadyPrefix, geminiSingle),
-	}, recorder.recorded(), "an Anthropic account write must not invalidate a Gemini bucket")
+		"mget " + schedulerBucketKey(schedulerReadyPrefix, zhipuSingle),
+	}, recorder.recorded(), "an Anthropic account write must not invalidate a Zhipu bucket")
 
-	gemini.Name = "gemini-renamed"
-	require.NoError(t, cache.SetAccount(ctx, &gemini))
-	got, reloaded := memoReadExpectHit(t, cache, recorder, geminiSingle)
+	zhipu.Name = "zhipu-renamed"
+	require.NoError(t, cache.SetAccount(ctx, &zhipu))
+	got, reloaded := memoReadExpectHit(t, cache, recorder, zhipuSingle)
 	require.True(t, reloaded)
-	require.Equal(t, "gemini-renamed", got[0].Name)
+	require.Equal(t, "zhipu-renamed", got[0].Name)
 }
 
 func TestSchedulerCacheSnapshotMemoPlatformChangeInvalidatesOldPlatformBuckets(t *testing.T) {
 	ctx := context.Background()
 	cache, _, recorder := newSchedulerCacheMemoUnit(t, defaultSchedulerSnapshotWriteChunkSize)
-	geminiSingle := service.SchedulerBucket{GroupID: 202, Platform: service.PlatformGemini, Mode: service.SchedulerModeSingle}
-	moved := memoTestAccountOn(service.PlatformGemini, 221, "moved")
-	memoPublish(t, cache, geminiSingle, moved)
+	zhipuSingle := service.SchedulerBucket{GroupID: 202, Platform: service.PlatformZhipu, Mode: service.SchedulerModeSingle}
+	moved := memoTestAccountOn(service.PlatformZhipu, 221, "moved")
+	memoPublish(t, cache, zhipuSingle, moved)
 	globalBefore := memoRevision(t, cache, schedulerAccountMetaRevisionKey)
 
 	moved.Name = "same-platform"
 	require.NoError(t, cache.SetAccount(ctx, &moved))
 	require.Equal(t, globalBefore, memoRevision(t, cache, schedulerAccountMetaRevisionKey), "a same-platform rewrite only advances its platform revision")
-	memoRead(t, cache, geminiSingle)
+	memoRead(t, cache, zhipuSingle)
 
 	moved.Platform = service.PlatformAnthropic
 	moved.Name = "now-anthropic"
 	require.NoError(t, cache.SetAccount(ctx, &moved))
 	require.NotEqual(t, globalBefore, memoRevision(t, cache, schedulerAccountMetaRevisionKey), "a platform change advances the global revision")
 
-	got, reloaded := memoReadExpectHit(t, cache, recorder, geminiSingle)
+	got, reloaded := memoReadExpectHit(t, cache, recorder, zhipuSingle)
 	require.True(t, reloaded, "the old platform bucket must drop the cached account")
 	require.Equal(t, service.PlatformAnthropic, got[0].Platform)
 	require.Equal(t, "now-anthropic", got[0].Name)
@@ -761,10 +761,10 @@ func TestSchedulerCacheSnapshotMemoPlatformChangeInvalidatesOldPlatformBuckets(t
 
 func TestSchedulerCacheSnapshotMemoNewAccountOnlyAdvancesPlatformRevision(t *testing.T) {
 	cache, _, _ := newSchedulerCacheMemoUnit(t, defaultSchedulerSnapshotWriteChunkSize)
-	fresh := memoTestAccountOn(service.PlatformGemini, 231, "fresh")
+	fresh := memoTestAccountOn(service.PlatformZhipu, 231, "fresh")
 	require.NoError(t, cache.SetAccount(context.Background(), &fresh))
 	require.Empty(t, memoRevision(t, cache, schedulerAccountMetaRevisionKey))
-	require.NotEmpty(t, memoRevision(t, cache, schedulerAccountMetaRevisionKeyForPlatform(service.PlatformGemini)))
+	require.NotEmpty(t, memoRevision(t, cache, schedulerAccountMetaRevisionKeyForPlatform(service.PlatformZhipu)))
 }
 
 func TestSchedulerCacheSnapshotMemoAntigravityRevisionInvalidatesMixedBuckets(t *testing.T) {
@@ -772,40 +772,34 @@ func TestSchedulerCacheSnapshotMemoAntigravityRevisionInvalidatesMixedBuckets(t 
 	cache, _, recorder := newSchedulerCacheMemoUnit(t, defaultSchedulerSnapshotWriteChunkSize)
 	antigravity := memoTestAccountOn(service.PlatformAntigravity, 221, "ag")
 	antigravity.Extra = map[string]any{"mixed_scheduling": true}
-	gemini := memoTestAccountOn(service.PlatformGemini, 222, "gemini")
 	anthropic := memoTestAccount(223, "anthropic")
 
-	geminiMixed := service.SchedulerBucket{GroupID: 202, Platform: service.PlatformGemini, Mode: service.SchedulerModeMixed}
 	anthropicMixed := service.SchedulerBucket{GroupID: 202, Platform: service.PlatformAnthropic, Mode: service.SchedulerModeMixed}
-	geminiSingle := service.SchedulerBucket{GroupID: 202, Platform: service.PlatformGemini, Mode: service.SchedulerModeSingle}
-	geminiForced := service.SchedulerBucket{GroupID: 202, Platform: service.PlatformGemini, Mode: service.SchedulerModeForced}
-	memoPublish(t, cache, geminiMixed, gemini, antigravity)
+	anthropicSingle := service.SchedulerBucket{GroupID: 202, Platform: service.PlatformAnthropic, Mode: service.SchedulerModeSingle}
+	anthropicForced := service.SchedulerBucket{GroupID: 202, Platform: service.PlatformAnthropic, Mode: service.SchedulerModeForced}
 	memoPublish(t, cache, anthropicMixed, anthropic, antigravity)
-	memoPublish(t, cache, geminiSingle, gemini)
-	memoPublish(t, cache, geminiForced, gemini)
-	for _, bucket := range []service.SchedulerBucket{geminiMixed, anthropicMixed, geminiSingle, geminiForced} {
+	memoPublish(t, cache, anthropicSingle, anthropic)
+	memoPublish(t, cache, anthropicForced, anthropic)
+	for _, bucket := range []service.SchedulerBucket{anthropicMixed, anthropicSingle, anthropicForced} {
 		memoRead(t, cache, bucket)
 	}
 
 	antigravity.Name = "ag-renamed"
 	require.NoError(t, cache.SetAccount(ctx, &antigravity))
 
-	got, reloaded := memoReadExpectHit(t, cache, recorder, geminiMixed)
+	got, reloaded := memoReadExpectHit(t, cache, recorder, anthropicMixed)
 	require.True(t, reloaded)
 	require.Equal(t, "ag-renamed", got[1].Name)
-	got, reloaded = memoReadExpectHit(t, cache, recorder, anthropicMixed)
-	require.True(t, reloaded)
-	require.Equal(t, "ag-renamed", got[1].Name)
-	_, reloaded = memoReadExpectHit(t, cache, recorder, geminiSingle)
+	_, reloaded = memoReadExpectHit(t, cache, recorder, anthropicSingle)
 	require.False(t, reloaded, "single buckets never contain Antigravity accounts")
-	_, reloaded = memoReadExpectHit(t, cache, recorder, geminiForced)
+	_, reloaded = memoReadExpectHit(t, cache, recorder, anthropicForced)
 	require.False(t, reloaded, "forced buckets never contain Antigravity accounts")
 }
 
 func TestSchedulerCacheSnapshotMemoGlobalRevisionInvalidatesEveryPlatform(t *testing.T) {
 	ctx := context.Background()
 	buckets := []service.SchedulerBucket{
-		{GroupID: 203, Platform: service.PlatformGemini, Mode: service.SchedulerModeSingle},
+		{GroupID: 203, Platform: service.PlatformZhipu, Mode: service.SchedulerModeSingle},
 		{GroupID: 203, Platform: service.PlatformAnthropic, Mode: service.SchedulerModeSingle},
 		{GroupID: 203, Platform: service.PlatformOpenAI, Mode: service.SchedulerModeSingle},
 	}
@@ -1213,7 +1207,7 @@ func TestSchedulerCacheSnapshotMemoRevisionValuesAreUnique(t *testing.T) {
 func TestSchedulerCacheSnapshotMemoPlatformChangeInEarlierChunk(t *testing.T) {
 	ctx := context.Background()
 	cache, _, _ := newSchedulerCacheMemoUnit(t, 1)
-	require.NoError(t, cache.SetAccount(ctx, ptrAccount(memoTestAccountOn(service.PlatformGemini, 241, "moved"))))
+	require.NoError(t, cache.SetAccount(ctx, ptrAccount(memoTestAccountOn(service.PlatformZhipu, 241, "moved"))))
 	require.NoError(t, cache.SetAccount(ctx, ptrAccount(memoTestAccount(242, "stays"))))
 	globalBefore := memoRevision(t, cache, schedulerAccountMetaRevisionKey)
 

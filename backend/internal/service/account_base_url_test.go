@@ -92,7 +92,7 @@ func TestGetGeminiBaseURL(t *testing.T) {
 			name: "apikey without base_url returns default",
 			account: Account{
 				Type:        AccountTypeAPIKey,
-				Platform:    PlatformGemini,
+				Platform:    PlatformOpenAI,
 				Credentials: map[string]any{},
 			},
 			expected: defaultGeminiURL,
@@ -101,7 +101,7 @@ func TestGetGeminiBaseURL(t *testing.T) {
 			name: "apikey with custom base_url",
 			account: Account{
 				Type:        AccountTypeAPIKey,
-				Platform:    PlatformGemini,
+				Platform:    PlatformOpenAI,
 				Credentials: map[string]any{"base_url": "https://custom-gemini.example.com"},
 			},
 			expected: "https://custom-gemini.example.com",
@@ -146,7 +146,7 @@ func TestGetGeminiBaseURL(t *testing.T) {
 			name: "nil credentials returns default",
 			account: Account{
 				Type:     AccountTypeAPIKey,
-				Platform: PlatformGemini,
+				Platform: PlatformOpenAI,
 			},
 			expected: defaultGeminiURL,
 		},

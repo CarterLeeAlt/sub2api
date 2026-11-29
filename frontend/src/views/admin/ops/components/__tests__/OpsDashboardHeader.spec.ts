@@ -119,7 +119,7 @@ describe('OpsDashboardHeader historical coverage', () => {
     expect(wrapper.get('[data-testid="ops-request-errors-card"]').text()).toContain('3.65%')
     const requestCard = wrapper.get('[data-testid="ops-requests-card"]')
     expect(requestCard.text()).toContain('4,034')
-    expect(requestCard.text()).toContain('64.8K admin.ops.chars')
+    expect(requestCard.text()).toContain('6.5万 admin.ops.chars')
     expect(requestCard.text()).toContain('2.0 admin.ops.charsPerSec')
     expect(requestCard.text()).toContain('0.05')
     expect(wrapper.get('[data-testid="output-tps-p50"]').text()).toBe('55.0')

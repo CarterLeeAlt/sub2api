@@ -208,7 +208,7 @@ describe('admin AccountsView lite account list', () => {
   })
 
   it.each([
-    ['anthropic', 'oauth'], ['anthropic', 'setup-token'], ['gemini', 'oauth']
+    ['anthropic', 'oauth'], ['anthropic', 'setup-token']
   ])('updates %s %s usage on auto-refresh without force or unrelated probes', async (platform, type) => {
     vi.useFakeTimers()
     vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
@@ -224,7 +224,7 @@ describe('admin AccountsView lite account list', () => {
     expect(getBatchUsage).toHaveBeenCalledTimes(1)
     expect(getBatchUsage).toHaveBeenCalledWith([42], false, expect.any(AbortSignal))
 
-    const next = { ...account, extra: { session_window_utilization: 0.44, passive_usage_7d_utilization: 0.54 }, last_used_at: platform === 'gemini' ? '2026-11-16T10:00:00Z' : null }
+    const next = { ...account, extra: { session_window_utilization: 0.44, passive_usage_7d_utilization: 0.54 } }
     getBatchUsage.mockResolvedValue({ usage: { '42': { five_hour: { utilization: 44 }, seven_day: { utilization: 54 } } }, errors: {} })
     listWithEtag.mockResolvedValue({ notModified: false, etag: 'new', data: { items: [next], total: 1, pages: 1 } })
     await vi.advanceTimersByTimeAsync(10_000)

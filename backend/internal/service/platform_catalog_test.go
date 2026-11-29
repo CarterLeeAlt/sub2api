@@ -85,15 +85,18 @@ func TestBuildPlatformCatalogJSONShape(t *testing.T) {
 	require.Equal(t, "by_inbound", deepseek.Routing)
 	require.Equal(t, "/responses", deepseek.ResponsesPath)
 
-	openCode := byID[PlatformOpenCodeGo].MultiProtocol
-	require.NotNil(t, openCode)
-	require.Equal(t, "by_model", openCode.Routing)
-	require.Equal(t, AccountModeGo, openCode.DefaultMode)
-	require.Len(t, openCode.Modes, 2)
-	require.Equal(t, AccountModeGo, openCode.Modes[0].Mode)
-	require.Equal(t, DefaultOpenCodeGoBaseURL, openCode.Modes[0].BaseURLs[APIProtocolChatCompletions])
-	require.Equal(t, DefaultOpenCodeGoProtocolRules(), openCode.Modes[0].ProtocolRules)
-	require.Equal(t, AccountModeZen, openCode.Modes[1].Mode)
+	zhipu := byID[PlatformZhipu].MultiProtocol
+	require.NotNil(t, zhipu)
+	require.Equal(t, "by_inbound", zhipu.Routing)
+	require.Equal(t, AccountModePayG, zhipu.DefaultMode)
+	require.Len(t, zhipu.Modes, 2)
+	require.Equal(t, AccountModePayG, zhipu.Modes[0].Mode)
+	require.Equal(t, DefaultZhipuPayGBaseURL, zhipu.Modes[0].BaseURLs[APIProtocolChatCompletions])
+	require.Empty(t, zhipu.Modes[0].ProtocolRules)
+	require.Equal(t, AccountModeCoding, zhipu.Modes[1].Mode)
+	for _, removed := range []string{"gemini", "typesafe", "kimi", "minimax", "opencode_go", "command_code", "cline"} {
+		require.NotContains(t, byID, removed)
+	}
 }
 
 // 下发的是副本：调用方修改结果不影响内置 profile。
@@ -112,8 +115,7 @@ func TestBuildPlatformCatalogReturnsCopies(t *testing.T) {
 			}
 		}
 	}
-	require.Equal(t, DefaultOpenCodeGoBaseURL, LookupProviderProfile(PlatformOpenCodeGo).DefaultBaseURL(AccountModeGo, APIProtocolChatCompletions))
-	require.NotEqual(t, "mutated", LookupProviderProfile(PlatformOpenCodeGo).Modes[AccountModeGo].ProtocolRules[0].Protocol)
+	require.Equal(t, DefaultZhipuCodingBaseURL, LookupProviderProfile(PlatformZhipu).DefaultBaseURL(AccountModeCoding, APIProtocolChatCompletions))
 }
 
 // 前端内置的平台清单（接口加载前与加载失败时使用）必须与后端一致。

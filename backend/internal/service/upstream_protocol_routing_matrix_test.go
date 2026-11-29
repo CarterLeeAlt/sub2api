@@ -111,12 +111,6 @@ func (tc routingMatrixCase) account() *Account {
 			map[string]any{"pattern": "gpt-*", "protocol": APIProtocolResponses},
 		}
 	}
-	if tc.platform == PlatformOpenCodeGo {
-		credentials["model_mapping"] = map[string]any{
-			"mapped-gpt":         "gpt-5.6-luna",
-			"mapped-unsupported": "gemini-3.8-flash",
-		}
-	}
 	extra := map[string]any{}
 	switch tc.probe {
 	case "yes":
@@ -172,16 +166,11 @@ func routingMatrixCases() []routingMatrixCase {
 	all := routingMatrixIngresses()
 	modes := []string{"", AccountModePayG, AccountModeCoding, "invalid"}
 	for _, provider := range []struct{ platform, model string }{
-		{PlatformKimi, "kimi-k2"}, {PlatformZhipu, "glm-4.7"},
-		{PlatformDeepseek, "deepseek-chat"}, {PlatformMiniMax, "minimax-m3"},
+		{PlatformZhipu, "glm-4.7"}, {PlatformDeepseek, "deepseek-chat"},
 	} {
 		add(provider.platform, modes, []string{provider.model, " " + provider.model + " "}, []bool{false}, probes, types, all)
 	}
 	add(PlatformOpenAI, []string{""}, []string{"gpt-5", " gpt-5 "}, []bool{false}, probes, types, all)
-	add(PlatformOpenCodeGo, []string{"", AccountModeGo, AccountModeZen, "invalid"},
-		[]string{"gpt-5.6-luna", "minimax-m3", "glm-5.3", "claude-sonnet-4", "qwen3.8-max", "qwen3.8-flash",
-			"gemini-3.8-flash", "jev-1.13", " opencode/gpt-5.6-luna ", "mapped-gpt", "mapped-unsupported"},
-		[]bool{false, true}, []string{"", "no"}, []string{AccountTypeAPIKey, AccountTypeUpstream}, all)
 	// Grok has its own Responses and Chat Completions implementations; only the
 	// Messages entry uses the routing logic covered by this compatibility matrix.
 	add(PlatformGrok, []string{""}, []string{"grok-4", " grok-4 "}, []bool{false}, probes, types, all[3:])

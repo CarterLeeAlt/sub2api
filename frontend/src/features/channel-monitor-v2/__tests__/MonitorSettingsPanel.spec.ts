@@ -116,12 +116,12 @@ describe('MonitorSettingsPanel platform configuration', () => {
   it('can start with no configured platforms and rejects duplicate additions', async () => {
     const wrapper = await panel({ ...config(), platforms: [] })
     expect(button(wrapper, 'addPlatform').attributes('disabled')).toBeDefined()
-    await add(wrapper, 'kimi')
-    await add(wrapper, 'kimi')
+    await add(wrapper, 'zhipu')
+    await add(wrapper, 'zhipu')
     await button(wrapper, 'save').trigger('click')
     await flushPromises()
     expect(mocks.updateConfig.mock.calls[0][0].platforms).toEqual([
-      { platform: 'kimi', enabled: true, models: [] },
+      { platform: 'zhipu', enabled: true, models: [] },
     ])
     wrapper.unmount()
   })
@@ -129,12 +129,12 @@ describe('MonitorSettingsPanel platform configuration', () => {
   it('restores the server config and available options when saving fails', async () => {
     const wrapper = await panel()
     mocks.updateConfig.mockRejectedValueOnce(new Error('save failed'))
-    await add(wrapper, 'minimax')
+    await add(wrapper, 'zhipu')
     await button(wrapper, 'save').trigger('click')
     await flushPromises()
     expect(mocks.showError).toHaveBeenCalledOnce()
     expect(wrapper.findComponent(Select).props('options')).toContainEqual(
-      expect.objectContaining({ value: 'minimax' })
+      expect.objectContaining({ value: 'zhipu' })
     )
     expect(wrapper.findAll('input[type="text"]')).toHaveLength(2)
     expect(button(wrapper, 'save').attributes('disabled')).toBeDefined()

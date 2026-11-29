@@ -106,7 +106,7 @@ func TestGetWebSearchEmulationMode_OpenAIOAuth(t *testing.T) {
 
 func TestGetWebSearchEmulationMode_OtherPlatform(t *testing.T) {
 	a := &Account{
-		Platform: PlatformGemini,
+		Platform: PlatformAntigravity,
 		Type:     AccountTypeAPIKey,
 		Extra:    map[string]any{featureKeyWebSearchEmulation: "enabled"},
 	}

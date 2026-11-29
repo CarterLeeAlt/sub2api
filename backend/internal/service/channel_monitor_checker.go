@@ -170,12 +170,10 @@ type providerAdapter struct {
 var providerAdapters = map[string]providerAdapter{
 	MonitorProviderOpenAI: providerOpenAIChatAdapter,
 	MonitorProviderGrok:   providerGrokChatAdapter,
-	// 国产 3 家（配额模式引入）：均为 OpenAI 兼容 Chat Completions，
+	// 国产供应商均为 OpenAI 兼容 Chat Completions，
 	// 仅智谱路径前缀不同（/api/paas/v4/chat/completions）。
-	MonitorProviderKimi:     providerKimiChatAdapter,
 	MonitorProviderZhipu:    providerZhipuChatAdapter,
 	MonitorProviderDeepseek: providerDeepseekChatAdapter,
-	MonitorProviderMiniMax:  providerMiniMaxChatAdapter,
 	MonitorProviderAnthropic: {
 		buildPath: func(string) string { return providerAnthropicPath },
 		buildBody: func(model, prompt string) ([]byte, error) {
@@ -193,23 +191,6 @@ var providerAdapters = map[string]providerAdapter{
 		},
 		extractText: extractAnthropicMonitorText,
 	},
-	MonitorProviderGemini: {
-		// Gemini 把 model 名写在 URL path 上：/v1beta/models/{model}:generateContent
-		buildPath: func(model string) string { return fmt.Sprintf(providerGeminiPathTemplate, model) },
-		buildBody: func(_, prompt string) ([]byte, error) {
-			return json.Marshal(map[string]any{
-				"contents": []map[string]any{
-					{"role": "user", "parts": []map[string]any{{"text": prompt}}},
-				},
-				"generationConfig": map[string]any{"maxOutputTokens": monitorChallengeMaxTokens},
-			})
-		},
-		// 使用 x-goog-api-key header 而不是 ?key= query，避免 *url.Error 把 key 回填到错误日志。
-		buildHeaders: func(apiKey string) map[string]string {
-			return map[string]string{"x-goog-api-key": apiKey}
-		},
-		textPath: "candidates.0.content.parts.0.text",
-	},
 }
 
 //nolint:gochecknoglobals // 适配器表是只读静态数据，初始化后不变更。
@@ -219,16 +200,10 @@ var providerOpenAIChatAdapter = newOpenAICompatibleChatAdapter(providerOpenAIPat
 var providerGrokChatAdapter = newOpenAICompatibleChatAdapter(providerGrokPath)
 
 //nolint:gochecknoglobals // 适配器表是只读静态数据，初始化后不变更。
-var providerKimiChatAdapter = newOpenAICompatibleChatAdapter(providerOpenAIPath)
-
-//nolint:gochecknoglobals // 适配器表是只读静态数据，初始化后不变更。
 var providerZhipuChatAdapter = newOpenAICompatibleChatAdapter(providerZhipuPath)
 
 //nolint:gochecknoglobals // 适配器表是只读静态数据，初始化后不变更。
 var providerDeepseekChatAdapter = newOpenAICompatibleChatAdapter(providerOpenAIPath)
-
-//nolint:gochecknoglobals // 适配器表是只读静态数据，初始化后不变更。
-var providerMiniMaxChatAdapter = newOpenAICompatibleChatAdapter(providerOpenAIPath)
 
 func newOpenAICompatibleChatAdapter(path string) providerAdapter {
 	return providerAdapter{
@@ -457,12 +432,9 @@ var bodyMergeKeyDenyList = map[string]map[string]bool{
 	MonitorProviderOpenAI + ":" + MonitorAPIModeResponses:       {"model": true, "instructions": true, "input": true, "stream": true},
 	MonitorProviderGrok:      {"model": true, "messages": true, "stream": true},
 	MonitorProviderAnthropic: {"model": true, "messages": true},
-	MonitorProviderGemini:    {"contents": true},
-	// 国产 3 家与 OpenAI Chat Completions 同构。
-	MonitorProviderKimi:     {"model": true, "messages": true, "stream": true},
+	// 国产供应商与 OpenAI Chat Completions 同构。
 	MonitorProviderZhipu:    {"model": true, "messages": true, "stream": true},
 	MonitorProviderDeepseek: {"model": true, "messages": true, "stream": true},
-	MonitorProviderMiniMax:  {"model": true, "messages": true, "stream": true},
 }
 
 func checkAPIMode(opts *CheckOptions) string {
@@ -484,7 +456,7 @@ func bodyMergeDenyKey(provider, apiMode string) string {
 func isOpenAICompatibleChatProvider(provider string) bool {
 	switch provider {
 	case MonitorProviderOpenAI, MonitorProviderGrok,
-		MonitorProviderKimi, MonitorProviderZhipu, MonitorProviderDeepseek, MonitorProviderMiniMax:
+		MonitorProviderZhipu, MonitorProviderDeepseek:
 		return true
 	default:
 		return false
@@ -559,7 +531,7 @@ func postRawJSON(ctx context.Context, fullURL string, payload []byte, headers ma
 // monitorRequestPath 返回探测请求路径。智谱按 endpoint 区分：
 //   - 已带 /paas/v4（含 Coding Plan 的 /api/coding/paas/v4）：只追加 /chat/completions
 //   - 官方域名根地址：/api/paas/v4/chat/completions
-//   - 中转站 / 本站网关：只暴露 OpenAI 兼容的 /v1/chat/completions，与 Kimi / DeepSeek 一致
+//   - 中转站 / 本站网关：只暴露 OpenAI 兼容的 /v1/chat/completions，与 DeepSeek 一致
 func monitorRequestPath(provider, endpoint string, adapter providerAdapter, model string) string {
 	if provider != MonitorProviderZhipu {
 		return adapter.buildPath(model)
