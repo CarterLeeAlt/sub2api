@@ -963,18 +963,24 @@ func (s *OpenAIGatewayService) handleOpenAIImagesNonStreamingResponse(
 	account *Account,
 	parsed *OpenAIImagesRequest,
 ) (OpenAIUsage, int, []string, error) {
+	capture := claimImageDelivery(resp.Body)
+	defer capture.Finish()
 	body, err := ReadUpstreamResponseBody(resp.Body, s.cfg, c, openAITooLargeError)
 	if err != nil {
+		observeImageReadError(capture, err)
 		return OpenAIUsage{}, 0, nil, err
 	}
+	observeDeliveryPayload(capture, capture.ReceivedAt(), body, "", "application/json")
 	body = s.backfillOpenAIImagesB64JSON(ctx, account, parsed, body)
 	usage, _ := extractOpenAIUsageFromJSONBytes(body)
 	counter := newOpenAIImageOutputCounter()
 	counter.AddJSONResponse(body)
 	if counter.Count() == 0 {
+		capture.Reject(capture.ReceivedAt(), "no_image_output")
 		writeOpenAIImagesUpstreamErrorResponse(c, &OpenAIImagesUpstreamError{StatusCode: http.StatusBadGateway, ErrorType: "upstream_error", Message: errNoDeliveredImage.Error()})
 		return usage, 0, nil, errNoDeliveredImage
 	}
+	capture.CompleteImageOutput(capture.ReceivedAt())
 	responseheaders.WriteFilteredHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
 	contentType := "application/json"
 	if s.cfg != nil && !s.cfg.Security.ResponseHeaders.Enabled {
@@ -994,6 +1000,9 @@ func (s *OpenAIGatewayService) handleOpenAIImagesStreamingResponse(
 	startTime time.Time,
 	direct *OpenAIImagesRequest,
 ) (OpenAIUsage, int, []string, *int, error) {
+	capture := claimImageDelivery(resp.Body)
+	defer capture.Finish()
+	var receivedAt time.Time
 	responseheaders.WriteFilteredHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
 	contentType := strings.TrimSpace(resp.Header.Get("Content-Type"))
 	if direct != nil || contentType == "" {
@@ -1009,6 +1018,9 @@ func (s *OpenAIGatewayService) handleOpenAIImagesStreamingResponse(
 
 	usage := OpenAIUsage{}
 	imageCounter := newOpenAIImageOutputCounter()
+	var deliveredCount int
+	var deliveredSizes []string
+	noteDelivered := func() { deliveredCount = imageCounter.Count(); deliveredSizes = imageCounter.Sizes() }
 	var firstTokenMs *int
 	clientDisconnected := false
 	lastDownstreamWriteAt := time.Now()
@@ -1033,7 +1045,7 @@ func (s *OpenAIGatewayService) handleOpenAIImagesStreamingResponse(
 		}
 		for _, line := range pendingRawLines {
 			// A zero-output stream ends with an error. Do not signal success first.
-			if data, ok := extractOpenAISSEDataLine(line); ok && strings.TrimSpace(data) == "[DONE]" && imageCounter.Count() == 0 {
+			if data, ok := extractOpenAISSEDataLine(line); ok && strings.TrimSpace(data) == "[DONE]" && deliveredCount == 0 {
 				continue
 			}
 			if _, writeErr := io.WriteString(c.Writer, line); writeErr != nil {
@@ -1048,6 +1060,9 @@ func (s *OpenAIGatewayService) handleOpenAIImagesStreamingResponse(
 	defer discardRawEvent()
 	var streamErr error
 	finish := func() error {
+		if streamErr == nil && imageCounter.Count() > 0 {
+			capture.CompleteImageOutput(receivedAt)
+		}
 		if clientDisconnected {
 			return errImageDeliveryInterrupted
 		}
@@ -1055,7 +1070,7 @@ func (s *OpenAIGatewayService) handleOpenAIImagesStreamingResponse(
 			if streamErr != nil {
 				return streamErr
 			}
-			if imageCounter.Count() == 0 {
+			if deliveredCount == 0 {
 				s.tryWriteOpenAIImagesStreamEvent(c, flusher, &clientDisconnected, &lastDownstreamWriteAt, "error", buildOpenAIImagesStreamErrorBody(errNoDeliveredImage.Error()))
 				return errNoDeliveredImage
 			}
@@ -1064,15 +1079,19 @@ func (s *OpenAIGatewayService) handleOpenAIImagesStreamingResponse(
 		if streamErr != nil {
 			return streamErr
 		}
-		if !seenSSEData || imageCounter.Count() == 0 {
+		if !seenSSEData || deliveredCount == 0 {
 			return newOpenAIUpstreamStreamReadError(ErrOpenAIUpstreamStreamTruncated)
 		}
 		return nil
 	}
 
+	synthesizedEvent := false
 	processSSEData := func(dataBytes []byte) {
 		if streamErr != nil {
 			return
+		}
+		if !synthesizedEvent {
+			observeDeliveryPayload(capture, receivedAt, dataBytes, "", "text/event-stream")
 		}
 		seenSSEData = true
 		fallbackBody.Reset()
@@ -1084,8 +1103,9 @@ func (s *OpenAIGatewayService) handleOpenAIImagesStreamingResponse(
 		}
 		mergeOpenAIUsage(&usage, dataBytes)
 		if direct == nil {
+			imageCounter.AddSSEData(dataBytes)
 			if !clientDisconnected {
-				imageCounter.AddSSEData(dataBytes)
+				noteDelivered()
 			}
 			if upstreamErr := openAIImagesUpstreamErrorFromSSEPayload(dataBytes); upstreamErr != nil {
 				if !clientDisconnected {
@@ -1106,7 +1126,7 @@ func (s *OpenAIGatewayService) handleOpenAIImagesStreamingResponse(
 		}
 		if upstreamErr := openAIImagesUpstreamErrorFromSSEPayload(dataBytes); upstreamErr != nil {
 			streamErr = upstreamErr
-			if IsOpenAIImagesRetryableUpstreamError(upstreamErr) && imageCounter.Count() == 0 {
+			if IsOpenAIImagesRetryableUpstreamError(upstreamErr) && deliveredCount == 0 {
 				return
 			}
 		}
@@ -1135,11 +1155,12 @@ func (s *OpenAIGatewayService) handleOpenAIImagesStreamingResponse(
 				dataBytes, _ = sjson.SetBytes(dataBytes, "b64_json", b64)
 			}
 		}
+		imageCounter.AddSSEData(dataBytes)
 		if !clientDisconnected {
 			if err := s.writeOpenAIImagesStreamEvent(c, flusher, eventType, dataBytes); err != nil {
 				clientDisconnected = true
 			} else {
-				imageCounter.AddSSEData(dataBytes)
+				noteDelivered()
 				lastDownstreamWriteAt = time.Now()
 			}
 		}
@@ -1150,7 +1171,8 @@ func (s *OpenAIGatewayService) handleOpenAIImagesStreamingResponse(
 		sseData.Flush(processSSEData)
 	}
 
-	processLine := func(line []byte) {
+	processLine := func(line []byte, at time.Time) {
+		receivedAt = at
 		if len(line) == 0 {
 			return
 		}
@@ -1176,6 +1198,7 @@ func (s *OpenAIGatewayService) handleOpenAIImagesStreamingResponse(
 				_, _ = fallbackBody.Write(line)
 			} else {
 				fallbackTooLarge = true
+				capture.Invalid("response_size_limit")
 				fallbackBody.Reset()
 			}
 		}
@@ -1189,6 +1212,7 @@ func (s *OpenAIGatewayService) handleOpenAIImagesStreamingResponse(
 		if len(body) == 0 {
 			return
 		}
+		observeDeliveryPayload(capture, receivedAt, body, "", "application/json")
 		if direct != nil {
 			// Codex edits can return a complete JSON image despite stream=true.
 			// Deliver it as completion events before marking it successful, so a
@@ -1206,6 +1230,8 @@ func (s *OpenAIGatewayService) handleOpenAIImagesStreamingResponse(
 			}
 			createdAt := gjson.GetBytes(body, "created").Int()
 			usageRaw := []byte(gjson.GetBytes(body, "usage").Raw)
+			synthesizedEvent = true
+			defer func() { synthesizedEvent = false }()
 			for i, result := range results {
 				var eventUsage []byte
 				if i == len(results)-1 {
@@ -1216,8 +1242,9 @@ func (s *OpenAIGatewayService) handleOpenAIImagesStreamingResponse(
 			return
 		}
 		mergeOpenAIUsage(&usage, body)
+		imageCounter.AddJSONResponse(body)
 		if !clientDisconnected {
-			imageCounter.AddJSONResponse(body)
+			noteDelivered()
 		}
 	}
 
@@ -1228,28 +1255,30 @@ func (s *OpenAIGatewayService) handleOpenAIImagesStreamingResponse(
 		for {
 			line, err := reader.ReadLine()
 			if errors.Is(err, errSSETransportLimit) {
+				observeImageReadError(capture, err)
 				discardRawEvent()
 				s.tryWriteOpenAIImagesStreamLimitError(c, flusher, &clientDisconnected, &lastDownstreamWriteAt)
 				_ = resp.Body.Close()
-				return usage, imageCounter.Count(), imageCounter.Sizes(), firstTokenMs, err
+				return usage, deliveredCount, deliveredSizes, firstTokenMs, err
 			}
-			processLine(line)
+			processLine(line, capture.ReceivedAt())
 			if err == io.EOF {
 				break
 			}
 			if err != nil {
 				flushSSEEvent()
-				return usage, imageCounter.Count(), imageCounter.Sizes(), firstTokenMs, err
+				return usage, deliveredCount, deliveredSizes, firstTokenMs, err
 			}
 		}
 		flushSSEEvent()
 		finalizeFallbackBody()
-		return usage, imageCounter.Count(), imageCounter.Sizes(), firstTokenMs, finish()
+		return usage, deliveredCount, deliveredSizes, firstTokenMs, finish()
 	}
 
 	type readEvent struct {
-		line []byte
-		err  error
+		line       []byte
+		err        error
+		receivedAt time.Time
 	}
 	events := make(chan readEvent, 16)
 	done := make(chan struct{})
@@ -1276,7 +1305,7 @@ func (s *OpenAIGatewayService) handleOpenAIImagesStreamingResponse(
 			if len(line) > 0 {
 				atomic.StoreInt64(&lastReadAt, time.Now().UnixNano())
 			}
-			if len(line) > 0 && !sendEvent(readEvent{line: line}) {
+			if len(line) > 0 && !sendEvent(readEvent{line: line, receivedAt: capture.ReceivedAt()}) {
 				return
 			}
 			if err == io.EOF {
@@ -1319,30 +1348,32 @@ func (s *OpenAIGatewayService) handleOpenAIImagesStreamingResponse(
 			if !ok {
 				flushSSEEvent()
 				finalizeFallbackBody()
-				return usage, imageCounter.Count(), imageCounter.Sizes(), firstTokenMs, finish()
+				return usage, deliveredCount, deliveredSizes, firstTokenMs, finish()
 			}
 			if ev.err != nil {
 				if errors.Is(ev.err, errSSETransportLimit) {
+					observeImageReadError(capture, ev.err)
 					discardRawEvent()
 					s.tryWriteOpenAIImagesStreamLimitError(c, flusher, &clientDisconnected, &lastDownstreamWriteAt)
 					_ = resp.Body.Close()
-					return usage, imageCounter.Count(), imageCounter.Sizes(), firstTokenMs, ev.err
+					return usage, deliveredCount, deliveredSizes, firstTokenMs, ev.err
 				}
 				flushSSEEvent()
-				return usage, imageCounter.Count(), imageCounter.Sizes(), firstTokenMs, ev.err
+				return usage, deliveredCount, deliveredSizes, firstTokenMs, ev.err
 			}
-			processLine(ev.line)
+			processLine(ev.line, ev.receivedAt)
 		case <-intervalCh:
 			lastRead := time.Unix(0, atomic.LoadInt64(&lastReadAt))
 			if time.Since(lastRead) < streamInterval {
 				continue
 			}
+			capture.Reject(time.Now(), "timeout")
 			if clientDisconnected {
-				return usage, imageCounter.Count(), imageCounter.Sizes(), firstTokenMs, fmt.Errorf("image stream incomplete after timeout")
+				return usage, deliveredCount, deliveredSizes, firstTokenMs, fmt.Errorf("image stream incomplete after timeout")
 			}
 			logger.LegacyPrintf("service.openai_gateway", "[OpenAI] Images stream data interval timeout: interval=%s", streamInterval)
 			_ = s.writeOpenAIImagesStreamEvent(c, flusher, "error", buildOpenAIImagesStreamErrorBody(fmt.Sprintf("upstream image stream idle for %s", streamInterval)))
-			return usage, imageCounter.Count(), imageCounter.Sizes(), firstTokenMs, fmt.Errorf("image stream data interval timeout")
+			return usage, deliveredCount, deliveredSizes, firstTokenMs, fmt.Errorf("image stream data interval timeout")
 		case <-keepaliveCh:
 			if clientDisconnected || time.Since(lastDownstreamWriteAt) < keepaliveInterval {
 				continue

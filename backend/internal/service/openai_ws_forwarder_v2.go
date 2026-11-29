@@ -564,12 +564,14 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 	// Keep per-read timeouts unchanged for connected clients. Once a client
 	// disconnects, use the same timeout as a bounded total drain budget.
 	var pendingJSONDocuments [][]byte
+	var pendingReceivedAt time.Time
 
 readLoop:
 	for {
 		markClientRequestCanceled()
 		var message []byte
 		var readErr error
+		receivedAt := pendingReceivedAt
 		readUsedDetachedContext := upstreamReadDetached
 		if len(pendingJSONDocuments) > 0 {
 			message = pendingJSONDocuments[0]
@@ -587,8 +589,8 @@ readLoop:
 				}
 			}
 			message, readErr = lease.ReadMessageWithContextTimeout(upstreamReadCtx, currentReadTimeout)
+			receivedAt = time.Now()
 			if readErr == nil {
-				deliverySession.UpstreamFrame(time.Now(), message)
 				if documents, repaired := openai.SplitResponseDocuments(message); repaired {
 					logOpenAIWSModeInfo(
 						"concatenated_json_repaired account_id=%d conn_id=%s documents=%d bytes=%d",
@@ -599,8 +601,12 @@ readLoop:
 					)
 					message = documents[0]
 					pendingJSONDocuments = append(pendingJSONDocuments, documents[1:]...)
+					pendingReceivedAt = receivedAt
 				}
 			}
+		}
+		if readErr == nil {
+			deliverySession.UpstreamFrame(receivedAt, message)
 		}
 		markClientRequestCanceled()
 		if readErr == nil && !json.Valid(message) {

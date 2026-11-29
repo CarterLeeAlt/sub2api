@@ -12,6 +12,7 @@ import (
 	pkghttputil "github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/opsdelivery"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 )
 
 type upstreamTimingStore struct{ rows map[string]opsdelivery.Row }
@@ -24,6 +25,43 @@ func (s *upstreamTimingStore) SaveDelivery(_ context.Context, rows []opsdelivery
 		s.rows[row.ID] = row
 	}
 	return nil
+}
+
+func TestHTTPUpstreamProtocolCaptureThroughWrappers(t *testing.T) {
+	store := &upstreamTimingStore{}
+	collector := opsdelivery.NewCollector(store, func() bool { return true })
+	defer collector.Stop()
+	ctx, session := opsdelivery.WithSession(t.Context(), collector, "large-image")
+	session.Start(time.Now(), "image-model")
+	payload := `{"data":[{"b64_json":"` + strings.Repeat("A", 3<<20) + `"}]}`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, payload)
+	}))
+	defer server.Close()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL, strings.NewReader("{}"))
+	require.NoError(t, err)
+	response, err := NewHTTPUpstream(nil).Do(req, "", 1, 1)
+	require.NoError(t, err)
+	capture := opsdelivery.ClaimUpstream(response.Body)
+	require.NotNil(t, capture, "tracked and cancellation wrappers must preserve protocol observation")
+	capture.ImageTask()
+	got, err := io.ReadAll(response.Body)
+	require.NoError(t, err)
+	require.Equal(t, payload, string(got))
+	capture.Observe(capture.ReceivedAt(), gjson.Parse(payload), "", "application/json")
+	capture.CompleteImageOutput(capture.ReceivedAt())
+	capture.Finish()
+	require.NoError(t, response.Body.Close())
+	session.Finish(time.Now(), "completed")
+	collector.Stop()
+	require.Len(t, store.rows, 1)
+	for _, row := range store.rows {
+		require.True(t, row.Timing.ImageGeneration)
+		require.False(t, row.Timing.Attempts[0].ContentMissing)
+		require.Equal(t, "completed", row.Timing.Attempts[0].Outcome)
+		require.NotNil(t, row.Timing.Attempts[0].FirstResponseMs)
+	}
 }
 
 func TestHTTPUpstreamTimingRetriesAndSendBoundary(t *testing.T) {

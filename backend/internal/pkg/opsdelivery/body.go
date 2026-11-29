@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+	"unsafe"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/tidwall/gjson"
@@ -23,6 +24,7 @@ type Body struct {
 	dropping, lineHasData  bool
 	skipLF                 bool
 	streamed, done, failed bool
+	awaitImageOutput       bool
 }
 
 const maxEventBytes = 2 << 20
@@ -34,7 +36,9 @@ func (b *Body) frame(at time.Time, raw []byte, event string) {
 		if b.failed {
 			outcome = "failed"
 		}
-		b.Upstream.End(at, outcome, "terminal_event")
+		if !b.awaitImageOutput || b.failed {
+			b.Upstream.End(at, outcome, "terminal_event")
+		}
 		return
 	}
 	if !gjson.ValidBytes(raw) {
@@ -47,12 +51,25 @@ func (b *Body) frame(at time.Time, raw []byte, event string) {
 		b.missing("invalid_json")
 		return
 	}
-	root := gjson.ParseBytes(raw)
+	// All retained strings are cloned by classification / responsesText. The
+	// view avoids allocating a second copy of a large image-bearing WS frame.
+	root := gjson.Parse(unsafe.String(unsafe.SliceData(raw), len(raw)))
+	b.frameRoot(at, root, event)
+}
+
+func (b *Body) frameRoot(at time.Time, root gjson.Result, event string) {
 	typ := root.Get("type").String()
 	if typ == "" {
 		typ = event
 	}
-	content := classifyContent(root, typ)
+	var content contentEvent
+	if b.Upstream != nil && (b.Upstream.IsImageGeneration() || imageGenerationEvent(root, typ)) {
+		// Media is outside text TTFT. Even asking gjson for an escaped base64
+		// string would allocate its decoded contents; only inspect the envelope.
+		b.Upstream.ImageGeneration()
+	} else {
+		content = classifyContent(root, typ)
+	}
 	if content.imageGeneration {
 		if b.Upstream != nil {
 			b.Upstream.ImageGeneration()
@@ -61,7 +78,9 @@ func (b *Body) frame(at time.Time, raw []byte, event string) {
 		}
 	}
 	if b.Upstream != nil {
-		b.Upstream.Content(at, content)
+		if !b.Upstream.IsImageGeneration() {
+			b.Upstream.Content(at, content)
+		}
 		cancelled := typ == "response.cancelled" || typ == "response.canceled"
 		switch typ {
 		case "response.completed", "response.done", "message_stop":
@@ -90,7 +109,7 @@ func (b *Body) frame(at time.Time, raw []byte, event string) {
 			b.Upstream.End(at, "cancelled", "terminal_event")
 		} else if b.done && b.failed {
 			b.Upstream.End(at, "failed", "terminal_event")
-		} else if b.done {
+		} else if b.done && !b.awaitImageOutput {
 			b.Upstream.End(at, "completed", "terminal_event")
 		}
 		return

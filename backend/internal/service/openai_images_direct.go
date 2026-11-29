@@ -255,18 +255,24 @@ func codexDirectImagesUsage(body []byte) (OpenAIUsage, bool) {
 }
 
 func (s *OpenAIGatewayService) handleCodexDirectImagesNonStreamingResponse(resp *http.Response, c *gin.Context, parsed *OpenAIImagesRequest) (OpenAIUsage, int, []string, error) {
+	capture := claimImageDelivery(resp.Body)
+	defer capture.Finish()
 	body, err := ReadUpstreamResponseBody(resp.Body, s.cfg, c, openAITooLargeError)
 	if err != nil {
+		observeImageReadError(capture, err)
 		if shouldClassifyOpenAIUpstreamStreamReadError(err) {
 			err = newOpenAIUpstreamStreamReadError(err)
 		}
 		return OpenAIUsage{}, 0, nil, err
 	}
+	observeDeliveryPayload(capture, capture.ReceivedAt(), body, "", "application/json")
 	usage, _ := codexDirectImagesUsage(body)
 	results, err := parseCodexDirectImagesResponse(body)
 	if err != nil {
+		capture.Reject(capture.ReceivedAt(), "invalid_image_response")
 		return usage, 0, nil, err
 	}
+	capture.CompleteImageOutput(capture.ReceivedAt())
 	rootModel := strings.TrimSpace(gjson.GetBytes(body, "model").String())
 	if observer := upstreamResponseModelObserverFromContext(c); observer != nil {
 		observer.Observe(rootModel, true)

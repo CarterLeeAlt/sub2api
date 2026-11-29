@@ -23,17 +23,21 @@ func isImageGenerationItem(value gjson.Result) bool {
 	return false
 }
 
+func imageGenerationEvent(root gjson.Result, typ string) bool {
+	image := strings.HasPrefix(typ, "response.image_generation_call.") || strings.HasPrefix(typ, "image_generation.") || strings.HasPrefix(typ, "image_edit.") || isImageGenerationItem(root.Get("item"))
+	for _, path := range []string{"response.output", "output"} {
+		root.Get(path).ForEach(func(_, value gjson.Result) bool {
+			image = image || isImageGenerationItem(value)
+			return !image
+		})
+	}
+	return image
+}
+
 // Classify usable payload, never structural progress, heartbeats, signatures,
 // encrypted reasoning, billing usage or errors. Shared by both stream directions.
 func classifyContent(root gjson.Result, typ string) contentEvent {
-	e := contentEvent{event: typ, imageGeneration: strings.HasPrefix(typ, "response.image_generation_call.") || strings.HasPrefix(typ, "image_generation.") || strings.HasPrefix(typ, "image_edit.")}
-	e.imageGeneration = e.imageGeneration || isImageGenerationItem(root.Get("item"))
-	for _, path := range []string{"response.output", "output"} {
-		root.Get(path).ForEach(func(_, value gjson.Result) bool {
-			e.imageGeneration = e.imageGeneration || isImageGenerationItem(value)
-			return !e.imageGeneration
-		})
-	}
+	e := contentEvent{event: typ, imageGeneration: imageGenerationEvent(root, typ)}
 	mark := func(kind string) {
 		switch kind {
 		case "text":

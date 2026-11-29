@@ -22,6 +22,7 @@ type upstreamBody struct {
 	ctx         context.Context
 	format      string
 	probe       []byte
+	capture     *Capture
 }
 
 // ObserveUpstream records parsed content at the read boundary, before conversion
@@ -35,6 +36,7 @@ func ObserveUpstream(ctx context.Context, body io.ReadCloser, contentType string
 		contentType = contentType[:120]
 	}
 	r := &upstreamBody{ReadCloser: body, body: Body{Upstream: attempt, streamed: strings.HasPrefix(contentType, "text/event-stream")}, contentType: contentType, ctx: ctx}
+	r.capture = &Capture{attempt: attempt, body: Body{Upstream: attempt}}
 	if strings.HasPrefix(contentType, "image/") || strings.HasPrefix(contentType, "audio/") || strings.HasPrefix(contentType, "video/") {
 		r.format = contentType
 	}
@@ -47,16 +49,19 @@ func (r *upstreamBody) Read(p []byte) (int, error) {
 	now := time.Now()
 	if n > 0 {
 		r.body.Upstream.Response(now)
-		r.observe(now, p[:n])
+		if !r.capture.read(now) {
+			r.observe(now, p[:n])
+		}
 	}
 	if err != nil {
-		if len(r.probe) > 0 {
+		owned := r.capture.isOwned()
+		if !owned && len(r.probe) > 0 {
 			r.body.Upstream.Missing("unrecognized_framing")
 			r.probe = nil
 		}
-		if err == io.EOF {
+		if !owned && err == io.EOF {
 			r.body.finishUpstream(now)
-		} else {
+		} else if !owned {
 			r.body.Finish()
 		}
 		outcome, reason := "completed", "eof"
@@ -70,20 +75,28 @@ func (r *upstreamBody) Read(p []byte) (int, error) {
 			outcome, reason = "failed", "timeout"
 		case err != io.EOF:
 			outcome, reason = "failed", "read_error"
-		case r.body.StreamFailed():
+		case !owned && r.body.StreamFailed():
 			outcome, reason = "failed", "missing_terminal"
 		}
-		r.body.Upstream.TransportEnd(now, outcome, reason)
+		if !r.capture.transport(now, outcome, reason) {
+			r.body.Upstream.TransportEnd(now, outcome, reason)
+		}
 	}
 	return n, err
 }
 
 func (r *upstreamBody) Close() error {
 	err := r.ReadCloser.Close()
-	r.body.Finish()
-	r.body.Upstream.TransportEnd(time.Now(), "closed", "gateway_close")
+	if !r.capture.isOwned() {
+		r.body.Finish()
+	}
+	if !r.capture.transport(time.Now(), "closed", "gateway_close") {
+		r.body.Upstream.TransportEnd(time.Now(), "closed", "gateway_close")
+	}
 	return err
 }
+
+func (r *upstreamBody) DeliveryCapture() *Capture { return r.capture }
 
 func (r *upstreamBody) observe(at time.Time, p []byte) {
 	if r.format == "" {

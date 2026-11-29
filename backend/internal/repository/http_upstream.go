@@ -355,6 +355,8 @@ type cancelOnCloseBody struct {
 	closed bool
 }
 
+func (b *cancelOnCloseBody) UnwrapBody() io.Reader { return b.ReadCloser }
+
 func (b *cancelOnCloseBody) Read(p []byte) (int, error) {
 	b.readMu.Lock()
 	defer b.readMu.Unlock()
@@ -1540,6 +1542,8 @@ type trackedBody struct {
 	once          sync.Once
 	onClose       func() // 关闭时的回调函数
 }
+
+func (b *trackedBody) UnwrapBody() io.Reader { return b.ReadCloser }
 
 // Close 关闭响应体并执行回调
 // 使用 sync.Once 确保回调只执行一次

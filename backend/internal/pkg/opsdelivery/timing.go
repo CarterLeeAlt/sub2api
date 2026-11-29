@@ -311,11 +311,29 @@ func (a *Attempt) End(at time.Time, outcome, reason string) {
 
 func (a *Attempt) TransportEnd(at time.Time, outcome, reason string) {
 	a.End(at, outcome, reason)
+	a.RecordTransportEnd(reason)
+}
+
+func (a *Attempt) RecordTransportEnd(reason string) {
 	a.update(func(_ *Session, trace *AttemptTrace) {
 		if trace.TransportEndReason == "" {
 			trace.TransportEndReason = reason
 		}
 	})
+}
+
+func (a *Attempt) DetectedFormat(format string) {
+	a.update(func(_ *Session, trace *AttemptTrace) { trace.ResponseFormat = format })
+}
+
+func (a *Attempt) IsImageGeneration() bool {
+	if a == nil {
+		return false
+	}
+	s := a.session
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.row.ID == a.requestID && s.row.Timing != nil && s.row.Timing.ImageGeneration
 }
 
 func (a *Attempt) Format(contentType, format string) {

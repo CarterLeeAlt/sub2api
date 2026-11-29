@@ -337,6 +337,8 @@ type openAIRequestContextReadCloser struct {
 	err     error
 }
 
+func (r *openAIRequestContextReadCloser) UnwrapBody() io.Reader { return r.ReadCloser }
+
 func (r *openAIRequestContextReadCloser) Close() error {
 	r.once.Do(func() {
 		r.cleanup()
