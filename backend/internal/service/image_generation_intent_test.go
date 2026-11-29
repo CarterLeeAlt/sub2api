@@ -7,6 +7,28 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestIsImageGenerationTaskForTTFT(t *testing.T) {
+	for _, tc := range []struct {
+		name, endpoint, model, payload string
+		want                           bool
+	}{
+		{"generation endpoint", "/v1/images/generations", "", "{}", true},
+		{"editing endpoint", "/v1/images/edits", "", "{}", true},
+		{"image model", "/v1/responses", "gpt-image-2", "{}", true},
+		{"forced image tool", "/v1/responses", "gpt-6-astra", `{"tool_choice":{"type":"image_generation"}}`, true},
+		{"forced image function", "/v1/responses", "gpt-6-astra", `{"tool_choice":{"type":"function","name":"image_gen.imagegen"}}`, true},
+		{"only required image tool", "/v1/responses", "gpt-6-astra", `{"tool_choice":"required","tools":[{"type":"image_generation"}]}`, true},
+		{"optional image tool", "/v1/responses", "gpt-6-astra", `{"tool_choice":"auto","tools":[{"type":"image_generation"}]}`, false},
+		{"optional namespace", "/v1/responses", "gpt-6-astra", `{"tools":[{"type":"namespace","name":"image_gen"}]}`, false},
+		{"image input text output", "/v1/responses", "gpt-6-astra", `{"input":[{"role":"user","content":[{"type":"input_image","image_url":"https://example.test/image.png"}]}]}`, false},
+		{"ordinary tool", "/v1/responses", "gpt-6-astra", `{"tool_choice":{"type":"function","name":"lookup"}}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, IsImageGenerationTask(tc.endpoint, tc.model, []byte(tc.payload)))
+		})
+	}
+}
+
 func TestIsImageGenerationIntent(t *testing.T) {
 	tests := []struct {
 		name     string

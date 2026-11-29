@@ -2,54 +2,11 @@ package service
 
 import (
 	"bufio"
-	"bytes"
 	"encoding/json"
-	"io"
 	"strings"
+
+	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 )
-
-const (
-	maxOpenAIConcatenatedJSONDocuments = 16
-	maxOpenAIConcatenatedJSONBytes     = 16 * 1024 * 1024
-)
-
-// splitOpenAIConcatenatedJSONDocuments recognizes the narrow corruption shape
-// produced when multiple complete Responses events arrive in one transport
-// message. Other malformed payloads are left untouched for normal error paths.
-func splitOpenAIConcatenatedJSONDocuments(payload []byte) ([][]byte, bool) {
-	payload = bytes.TrimSpace(payload)
-	if len(payload) == 0 || len(payload) > maxOpenAIConcatenatedJSONBytes || json.Valid(payload) {
-		return nil, false
-	}
-
-	decoder := json.NewDecoder(bytes.NewReader(payload))
-	documents := make([][]byte, 0, 2)
-	for {
-		var raw json.RawMessage
-		err := decoder.Decode(&raw)
-		if err != nil {
-			if err == io.EOF && len(documents) > 1 {
-				return documents, true
-			}
-			return nil, false
-		}
-		raw = bytes.TrimSpace(raw)
-		var envelope struct {
-			Type string `json:"type"`
-		}
-		if err := json.Unmarshal(raw, &envelope); err != nil {
-			return nil, false
-		}
-		eventType := strings.TrimSpace(envelope.Type)
-		if eventType == "" || strings.ContainsAny(eventType, "\r\n") {
-			return nil, false
-		}
-		if len(documents) == maxOpenAIConcatenatedJSONDocuments {
-			return nil, false
-		}
-		documents = append(documents, raw)
-	}
-}
 
 type openAISSEJSONDocumentScanner struct {
 	scanner *bufio.Scanner
@@ -77,11 +34,11 @@ func (s *openAISSEJSONDocumentScanner) Scan() bool {
 		s.current = line
 		return true
 	}
-	if len(data) > maxOpenAIConcatenatedJSONBytes {
+	if len(data) > openai.MaxConcatenatedJSONBytes {
 		s.current = line
 		return true
 	}
-	documents, repaired := splitOpenAIConcatenatedJSONDocuments([]byte(data))
+	documents, repaired := openai.SplitResponseDocuments([]byte(data))
 	if !repaired {
 		s.current = line
 		return true

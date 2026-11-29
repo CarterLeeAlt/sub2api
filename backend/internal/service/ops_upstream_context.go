@@ -102,6 +102,9 @@ func SetOpsUpstreamModel(c *gin.Context, model string) {
 		c.Set(OpsUpstreamModelKey, model)
 		if c.Request != nil {
 			opsdelivery.From(c.Request.Context()).SetUpstreamModel(model)
+			if isOpenAIImageGenerationModel(model) {
+				opsdelivery.From(c.Request.Context()).MarkImageGeneration()
+			}
 		}
 	}
 }

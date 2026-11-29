@@ -20,24 +20,30 @@ type Timing struct {
 	EndedMs           *float64       `json:"ended_ms"`
 	Attempts          []AttemptTrace `json:"attempts"`
 	AttemptsMissing   bool           `json:"attempts_missing"`
+	ImageGeneration   bool           `json:"image_generation"`
 }
 
 type AttemptTrace struct {
-	Number            int      `json:"number"`
-	AccountID         *int64   `json:"account_id"`
-	Model             string   `json:"model"`
-	StartedMs         float64  `json:"started_ms"`
-	HeadersMs         *float64 `json:"headers_ms"`
-	SentMs            *float64 `json:"sent_ms"`
-	FirstResponseMs   *float64 `json:"first_response_ms"`
-	FirstContentMs    *float64 `json:"first_content_ms"`
-	FirstContentKind  string   `json:"first_content_kind"`
-	FirstContentEvent string   `json:"first_content_event"`
-	EndedMs           *float64 `json:"ended_ms"`
-	Status            int      `json:"status"`
-	Outcome           string   `json:"outcome"`
-	ContentMissing    bool     `json:"content_missing"`
-	errorCounted      bool
+	Number               int      `json:"number"`
+	AccountID            *int64   `json:"account_id"`
+	Model                string   `json:"model"`
+	StartedMs            float64  `json:"started_ms"`
+	HeadersMs            *float64 `json:"headers_ms"`
+	SentMs               *float64 `json:"sent_ms"`
+	FirstResponseMs      *float64 `json:"first_response_ms"`
+	FirstContentMs       *float64 `json:"first_content_ms"`
+	FirstContentKind     string   `json:"first_content_kind"`
+	FirstContentEvent    string   `json:"first_content_event"`
+	EndedMs              *float64 `json:"ended_ms"`
+	Status               int      `json:"status"`
+	Outcome              string   `json:"outcome"`
+	ContentMissing       bool     `json:"content_missing"`
+	ContentMissingReason string   `json:"content_missing_reason"`
+	ResponseContentType  string   `json:"response_content_type"`
+	ResponseFormat       string   `json:"response_format"`
+	EndReason            string   `json:"end_reason"`
+	TransportEndReason   string   `json:"transport_end_reason"`
+	errorCounted         bool
 }
 
 type ContentKinds struct {
@@ -145,6 +151,8 @@ func (s *Session) BeginAttempt(at time.Time) *Attempt {
 	if s == nil {
 		return nil
 	}
+	s.upstreamMu.Lock()
+	defer s.upstreamMu.Unlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.row.Timing == nil || s.row.Ended != nil {
@@ -172,7 +180,9 @@ func (s *Session) BeginAttempt(at time.Time) *Attempt {
 		s.overflowAttempt = overflow
 	}
 	s.save()
-	return &Attempt{session: s, requestID: s.row.ID, number: s.row.Attempts, overflow: overflow}
+	a := &Attempt{session: s, requestID: s.row.ID, number: s.row.Attempts, overflow: overflow}
+	s.upstreamFrames = &Body{Upstream: a, streamed: true}
+	return a
 }
 
 func (a *Attempt) update(fn func(*Session, *AttemptTrace)) {
@@ -209,12 +219,19 @@ func (a *Attempt) Headers(at time.Time, status int) {
 		}
 		trace.Status = status
 		if status == 0 || status >= 400 {
+			trace.EndReason = "http_status"
+			if status == 0 {
+				trace.EndReason = "transport_error"
+			}
 			s.failAttemptLocked(trace, status, at)
 		}
 	})
 }
 
 func (s *Session) failAttemptLocked(trace *AttemptTrace, status int, at time.Time) {
+	if trace.EndReason == "" {
+		trace.EndReason = "stream_failure"
+	}
 	if !trace.errorCounted {
 		trace.errorCounted = true
 		if status == 429 || status == 529 {
@@ -261,19 +278,23 @@ func (a *Attempt) Response(at time.Time) {
 	})
 }
 
-func (a *Attempt) Missing() {
+func (a *Attempt) Missing(reason string) {
 	a.update(func(_ *Session, trace *AttemptTrace) {
 		if trace.FirstContentMs == nil {
 			trace.ContentMissing = true
+			if trace.ContentMissingReason == "" {
+				trace.ContentMissingReason = reason
+			}
 		}
 	})
 }
 
-func (a *Attempt) End(at time.Time, outcome string) {
+func (a *Attempt) End(at time.Time, outcome, reason string) {
 	a.update(func(s *Session, trace *AttemptTrace) {
 		if trace.EndedMs != nil {
 			return
 		}
+		trace.EndReason = reason
 		if outcome == "failed" {
 			s.failAttemptLocked(trace, trace.Status, at)
 			return
@@ -288,18 +309,53 @@ func (a *Attempt) End(at time.Time, outcome string) {
 	})
 }
 
-func (s *Session) UpstreamFrame(at time.Time, payload []byte) {
+func (a *Attempt) TransportEnd(at time.Time, outcome, reason string) {
+	a.End(at, outcome, reason)
+	a.update(func(_ *Session, trace *AttemptTrace) {
+		if trace.TransportEndReason == "" {
+			trace.TransportEndReason = reason
+		}
+	})
+}
+
+func (a *Attempt) Format(contentType, format string) {
+	a.update(func(_ *Session, trace *AttemptTrace) {
+		trace.ResponseContentType = contentType
+		trace.ResponseFormat = format
+	})
+}
+
+func (s *Session) MarkImageGeneration() {
 	if s == nil {
 		return
 	}
 	s.mu.Lock()
-	a := &Attempt{session: s, requestID: s.row.ID, number: s.row.Attempts, overflow: s.overflowAttempt}
-	valid := s.row.Timing != nil && a.number > 0
-	s.mu.Unlock()
-	if !valid {
+	defer s.mu.Unlock()
+	if s.row.Timing != nil && s.row.Ended == nil && !s.row.Timing.ImageGeneration {
+		s.row.Timing.ImageGeneration = true
+		s.save()
+	}
+}
+
+func (a *Attempt) ImageGeneration() {
+	a.update(func(s *Session, trace *AttemptTrace) {
+		if !s.row.Timing.ImageGeneration {
+			s.row.Timing.ImageGeneration = true
+			s.save()
+		}
+	})
+}
+
+func (s *Session) UpstreamFrame(at time.Time, payload []byte) {
+	if s == nil {
 		return
 	}
-	a.Response(at)
-	body := Body{Upstream: a}
+	s.upstreamMu.Lock()
+	defer s.upstreamMu.Unlock()
+	body := s.upstreamFrames
+	if body == nil {
+		return
+	}
+	body.Upstream.Response(at)
 	body.frame(at, payload, "")
 }

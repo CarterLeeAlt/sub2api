@@ -150,6 +150,8 @@ type Session struct {
 	first                      time.Time
 	started                    time.Time
 	upstreamModel              string
+	upstreamMu                 sync.Mutex
+	upstreamFrames             *Body
 	bucket                     Bucket
 	lastAttemptOpen            bool
 	overflowAttempt            *AttemptTrace
@@ -174,6 +176,8 @@ func (s *Session) Start(at time.Time, model string) {
 	}
 	s.wsMu.Lock()
 	defer s.wsMu.Unlock()
+	s.upstreamMu.Lock()
+	defer s.upstreamMu.Unlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.row.ID != "" && s.row.Ended == nil {
@@ -183,6 +187,7 @@ func (s *Session) Start(at time.Time, model string) {
 	s.started = at
 	s.upstreamModel = ""
 	s.wsBody = nil
+	s.upstreamFrames = nil
 	s.bucket = Bucket{}
 	s.lastAttemptOpen = false
 	s.overflowAttempt = nil
@@ -301,6 +306,7 @@ func (s *Session) Finish(at time.Time, outcome string) {
 			if trace.EndedMs == nil {
 				trace.EndedMs = new(s.offset(at))
 				trace.Outcome = outcome
+				trace.EndReason = "request_finished"
 			}
 		}
 	}

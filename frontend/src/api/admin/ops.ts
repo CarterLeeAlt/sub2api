@@ -42,7 +42,7 @@ export interface OpsDeliveryWindow {
   rate: OpsDashboardOverview['qps']
   speed: NonNullable<OpsDashboardOverview['output_tps']>
   ttft: OpsPercentiles
-  ttft_samples?: { included: number; not_collected: number; non_stream: number; incomplete: number; media_only: number; no_content: number }
+  ttft_samples?: { included: number; not_collected: number; non_stream: number; incomplete: number; media_only: number; no_content: number; image_generation: number }
   attempts: number
   attempt_errors: number
   limited_attempts: number
@@ -157,6 +157,7 @@ export interface OpsDeliveryTiming {
   kinds: { text: boolean; refusal: boolean; reasoning: boolean; tool: boolean; media: boolean }
   ended_ms: number | null
   attempts_missing: boolean
+  image_generation: boolean
   attempts: Array<{
     number: number
     account_id: number | null
@@ -172,6 +173,11 @@ export interface OpsDeliveryTiming {
     status: number
     outcome: string
     content_missing: boolean
+    content_missing_reason: string
+    response_content_type: string
+    response_format: string
+    end_reason: string
+    transport_end_reason: string
   }> | null
 }
 

@@ -178,6 +178,41 @@ func TestOpsDeliveryHTTPFirstContentMatchesClientReceive(t *testing.T) {
 	require.Equal(t, "completed", row.Outcome)
 }
 
+func TestOpsDeliveryHTTPImageTaskClassification(t *testing.T) {
+	for _, tc := range []struct {
+		name, path, request, extra string
+		image                      bool
+	}{
+		{"dedicated generation", "/v1/images/generations", `{"model":"gpt-image-2","stream":true}`, "", true},
+		{"dedicated edit", "/v1/images/edits", `{"model":"gpt-image-2","stream":true}`, "", true},
+		{"explicit image choice", "/v1/responses", `{"tool_choice":{"type":"image_generation"}}`, "", true},
+		{"mixed generated image", "/v1/responses", `{"tools":[{"type":"image_generation"}],"tool_choice":"auto"}`, "data: {\"type\":\"response.image_generation_call.in_progress\"}\n\n", true},
+		{"optional image unused", "/v1/responses", `{"tools":[{"type":"image_generation"}],"tool_choice":"auto"}`, "", false},
+		{"image input text answer", "/v1/responses", `{"input":[{"content":[{"type":"input_image","image_url":"https://example.test/image.png"}]}]}`, "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := &deliveryCaptureStore{}
+			collector := opsdelivery.NewCollector(store, func() bool { return true })
+			defer collector.Stop()
+			router := gin.New()
+			router.Use(OpsErrorLoggerMiddleware(&service.OpsService{Delivery: collector}))
+			router.POST(tc.path, func(c *gin.Context) {
+				setOpsRequestContext(c, "text-model", true, []byte(tc.request))
+				c.Set(opsImageDeliveredKey, true)
+				c.Header("Content-Type", "text/event-stream")
+				_, _ = c.Writer.WriteString("data: {\"type\":\"response.reasoning_text.delta\",\"delta\":\"plan\"}\n\n")
+				c.Writer.Flush()
+				_, _ = c.Writer.WriteString(tc.extra + "data: {\"type\":\"response.output_text.delta\",\"delta\":\"answer\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{}}\n\n")
+			})
+			router.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, tc.path, strings.NewReader(tc.request)))
+			collector.Stop()
+			require.Len(t, store.rows, 1)
+			require.Equal(t, tc.image, store.rows[0].Timing.ImageGeneration)
+			require.Equal(t, "completed", store.rows[0].Outcome)
+		})
+	}
+}
+
 type ingressRejectSettingRepo struct {
 	service.SettingRepository
 	getValueCalls int

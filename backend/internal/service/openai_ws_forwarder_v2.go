@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/opsdelivery"
 	"github.com/Wei-Shaw/sub2api/internal/util/responseheaders"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
@@ -34,7 +36,7 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 	attempt int,
 	lastFailureReason string,
 	agentTaskRecoveryTried *bool,
-) (*OpenAIForwardResult, error) {
+) (forwardResult *OpenAIForwardResult, forwardErr error) {
 	if s == nil || account == nil {
 		return nil, wrapOpenAIWSFallback("invalid_state", errors.New("service or account is nil"))
 	}
@@ -220,6 +222,22 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 		account.ProxyID != nil && account.Proxy != nil,
 	)
 
+	deliverySession := opsdelivery.From(ctx)
+	deliveryAttempt := deliverySession.BeginAttempt(time.Now())
+	deliveryAttempt.Format("", "websocket")
+	defer func() {
+		outcome, reason := "closed", "gateway_close"
+		if forwardErr != nil {
+			outcome, reason = "failed", "forward_error"
+			if errors.Is(forwardErr, context.Canceled) {
+				outcome, reason = "cancelled", "client_cancelled"
+			}
+			if errors.Is(forwardErr, context.DeadlineExceeded) {
+				reason = "timeout"
+			}
+		}
+		deliveryAttempt.TransportEnd(time.Now(), outcome, reason)
+	}()
 	acquireCtx, acquireCancel := context.WithTimeout(ctx, s.openAIWSAcquireTimeout())
 	defer acquireCancel()
 
@@ -379,6 +397,7 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 		)
 		return nil, wrapOpenAIWSFallback("write_request", err)
 	}
+	deliveryAttempt.Sent(time.Now())
 	if debugEnabled {
 		logOpenAIWSModeDebug(
 			"write_request_sent account_id=%d conn_id=%s stream=%v payload_bytes=%d previous_response_id=%s",
@@ -569,7 +588,8 @@ readLoop:
 			}
 			message, readErr = lease.ReadMessageWithContextTimeout(upstreamReadCtx, currentReadTimeout)
 			if readErr == nil {
-				if documents, repaired := splitOpenAIConcatenatedJSONDocuments(message); repaired {
+				deliverySession.UpstreamFrame(time.Now(), message)
+				if documents, repaired := openai.SplitResponseDocuments(message); repaired {
 					logOpenAIWSModeInfo(
 						"concatenated_json_repaired account_id=%d conn_id=%s documents=%d bytes=%d",
 						account.ID,

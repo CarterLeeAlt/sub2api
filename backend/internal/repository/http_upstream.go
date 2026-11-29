@@ -314,6 +314,10 @@ func doUpstreamRequest(client *http.Client, req *http.Request, drainTimeouts ...
 	ctx, cancel := pkghttputil.NewUpstreamAttemptContext(req.Context(), drainTimeout)
 	attempt := opsdelivery.From(req.Context()).BeginAttempt(time.Now())
 	if attempt != nil {
+		var cancelRead context.CancelCauseFunc
+		ctx, cancelRead = context.WithCancelCause(ctx)
+		cancelParent := cancel
+		cancel = func() { cancelRead(opsdelivery.ErrUpstreamClosed); cancelParent() }
 		ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{WroteRequest: func(info httptrace.WroteRequestInfo) {
 			if info.Err == nil {
 				attempt.Sent(time.Now())
@@ -326,7 +330,9 @@ func doUpstreamRequest(client *http.Client, req *http.Request, drainTimeouts ...
 		status = resp.StatusCode
 	}
 	if errors.Is(err, context.Canceled) {
-		attempt.End(time.Now(), "cancelled")
+		attempt.End(time.Now(), "cancelled", "client_cancelled")
+	} else if isUpstreamTimeoutError(err) {
+		attempt.End(time.Now(), "failed", "timeout")
 	} else {
 		attempt.Headers(time.Now(), status)
 	}
@@ -335,7 +341,7 @@ func doUpstreamRequest(client *http.Client, req *http.Request, drainTimeouts ...
 		return resp, err
 	}
 	decompressResponseBody(resp)
-	resp.Body = opsdelivery.ObserveUpstream(resp.Body, resp.Header.Get("Content-Type"), attempt)
+	resp.Body = opsdelivery.ObserveUpstream(ctx, resp.Body, resp.Header.Get("Content-Type"), attempt)
 	resp.Body = &cancelOnCloseBody{ReadCloser: resp.Body, cancel: cancel}
 	return resp, nil
 }

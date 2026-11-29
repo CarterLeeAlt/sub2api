@@ -441,7 +441,7 @@ func opsErrorLogConfig() (workerCount int, queueSize int) {
 	return workerCount, queueSize
 }
 
-func setOpsRequestContext(c *gin.Context, model string, stream bool) {
+func setOpsRequestContext(c *gin.Context, model string, stream bool, bodies ...[]byte) {
 	if c == nil {
 		return
 	}
@@ -449,6 +449,15 @@ func setOpsRequestContext(c *gin.Context, model string, stream bool) {
 	c.Set(opsModelKey, model)
 	c.Set(opsStreamKey, stream)
 	setDeliveryDimensions(c, model)
+	if c.Request != nil {
+		var body []byte
+		if len(bodies) > 0 {
+			body = bodies[0]
+		}
+		if service.IsImageGenerationTask(c.Request.URL.Path, model, body) {
+			opsdelivery.From(c.Request.Context()).MarkImageGeneration()
+		}
+	}
 	if c.Request != nil && model != "" {
 		ctx := context.WithValue(c.Request.Context(), ctxkey.Model, model)
 		c.Request = c.Request.WithContext(ctx)
@@ -1166,6 +1175,9 @@ func OpsErrorLoggerMiddleware(ops *service.OpsService) gin.HandlerFunc {
 			w.delivery = &opsdelivery.Body{Session: session, ImageOnly: strings.HasSuffix(path, "/images/generations") || strings.HasSuffix(path, "/images/edits")}
 			if !ws {
 				session.Start(time.Now(), "")
+				if w.delivery.ImageOnly {
+					session.MarkImageGeneration()
+				}
 			}
 			defer func() {
 				setDeliveryDimensions(c, c.GetString(opsModelKey))

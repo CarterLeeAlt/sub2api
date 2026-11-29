@@ -6,6 +6,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/tidwall/gjson"
 )
 
@@ -29,11 +30,21 @@ const maxEventBytes = 2 << 20
 func (b *Body) frame(at time.Time, raw []byte, event string) {
 	if bytes.Equal(bytes.TrimSpace(raw), []byte("[DONE]")) {
 		b.done = true
-		b.Upstream.End(at, "completed")
+		outcome := "completed"
+		if b.failed {
+			outcome = "failed"
+		}
+		b.Upstream.End(at, outcome, "terminal_event")
 		return
 	}
 	if !gjson.ValidBytes(raw) {
-		b.missing()
+		if documents, ok := openai.SplitResponseDocuments(raw); ok {
+			for _, document := range documents {
+				b.frame(at, document, "")
+			}
+			return
+		}
+		b.missing("invalid_json")
 		return
 	}
 	root := gjson.ParseBytes(raw)
@@ -42,27 +53,45 @@ func (b *Body) frame(at time.Time, raw []byte, event string) {
 		typ = event
 	}
 	content := classifyContent(root, typ)
+	if content.imageGeneration {
+		if b.Upstream != nil {
+			b.Upstream.ImageGeneration()
+		} else {
+			b.Session.MarkImageGeneration()
+		}
+	}
 	if b.Upstream != nil {
 		b.Upstream.Content(at, content)
+		cancelled := typ == "response.cancelled" || typ == "response.canceled"
 		switch typ {
 		case "response.completed", "response.done", "message_stop":
 			b.done = true
-		case "error", "response.failed", "response.incomplete", "response.cancelled", "response.canceled":
+			b.failed = false
+		case "response.failed", "response.incomplete", "response.cancelled", "response.canceled":
+			b.done = true
+			b.failed = true
+		case "error":
+			// Responses may follow a bare error with an authoritative terminal.
 			b.failed = true
 		}
 		switch root.Get("response.status").String() {
-		case "failed", "incomplete", "cancelled", "canceled":
+		case "failed", "incomplete":
 			b.failed = true
+		case "cancelled", "canceled":
+			b.failed = true
+			cancelled = true
 		}
-		b.failed = b.failed || root.Get("error").Exists()
+		b.failed = b.failed || root.Get("error").Type != gjson.Null
 		root.Get("candidates").ForEach(func(_, v gjson.Result) bool {
 			b.done = b.done || v.Get("finishReason").String() != ""
 			return true
 		})
-		if b.failed {
-			b.Upstream.End(at, "failed")
+		if b.done && cancelled {
+			b.Upstream.End(at, "cancelled", "terminal_event")
+		} else if b.done && b.failed {
+			b.Upstream.End(at, "failed", "terminal_event")
 		} else if b.done {
-			b.Upstream.End(at, "completed")
+			b.Upstream.End(at, "completed", "terminal_event")
 		}
 		return
 	}
@@ -109,7 +138,7 @@ func (b *Body) frame(at time.Time, raw []byte, event string) {
 	case "message_stop", "image_generation.completed", "image_edit.completed":
 		b.done = true
 	default:
-		if root.Get("error").Exists() {
+		if root.Get("error").Type != gjson.Null {
 			b.failed = true
 		}
 		root.Get("choices").ForEach(func(_, v gjson.Result) bool {
@@ -185,13 +214,14 @@ func (c *Counts) addText(text, tokens gjson.Result) {
 
 func (b *Body) Write(at time.Time, contentType string, p []byte) {
 	if b.ImageOnly {
+		b.Session.MarkImageGeneration()
 		b.pendingContent = contentEvent{kind: "media", event: "image_response", kinds: ContentKinds{Media: true}}
 		return
 	}
 	if strings.HasPrefix(contentType, "application/json") {
 		if !b.dropping {
 			if len(p)+len(b.data) > maxEventBytes {
-				b.missing()
+				b.missing("event_too_large")
 				b.dropping = true
 				b.data = nil
 			} else {
@@ -208,7 +238,7 @@ func (b *Body) Write(at time.Time, contentType string, p []byte) {
 		if len(p) > 0 && (strings.HasPrefix(contentType, "image/") || strings.HasPrefix(contentType, "audio/") || strings.HasPrefix(contentType, "video/")) {
 			b.pendingContent = contentEvent{kind: "media", event: "media_response", kinds: ContentKinds{Media: true}}
 		} else if len(p) > 0 {
-			b.missing()
+			b.missing("unsupported_content_type")
 		}
 		return
 	}
@@ -229,7 +259,7 @@ func (b *Body) Write(at time.Time, contentType string, p []byte) {
 		b.lineHasData = b.lineHasData || len(part) > 0
 		if len(b.line)+len(part)+len(b.data) > maxEventBytes {
 			b.dropping = true
-			b.missing()
+			b.missing("event_too_large")
 			b.line = nil
 			b.data = nil
 		}
@@ -253,6 +283,16 @@ func (b *Body) Write(at time.Time, contentType string, p []byte) {
 				b.data = append(b.data, '\n')
 			}
 			b.data = append(b.data, bytes.TrimPrefix(line[5:], []byte{' '})...)
+			if b.Upstream != nil {
+				complete := gjson.ValidBytes(b.data) || bytes.Equal(bytes.TrimSpace(b.data), []byte("[DONE]"))
+				if !complete {
+					_, complete = openai.SplitResponseDocuments(b.data)
+				}
+				if complete {
+					b.frame(at, b.data, b.event)
+					b.data = b.data[:0]
+				}
+			}
 		} else if !b.dropping && bytes.HasPrefix(line, []byte("event:")) {
 			b.event = string(bytes.TrimSpace(line[6:]))
 		} else if b.dropping && !b.lineHasData {
@@ -275,9 +315,9 @@ func (b *Body) Flush(at time.Time) {
 
 func (b *Body) HasPendingContent() bool { return b.pending.Chars > 0 || b.pendingContent.kind != "" }
 
-func (b *Body) missing() {
+func (b *Body) missing(reason string) {
 	if b.Upstream != nil {
-		b.Upstream.Missing()
+		b.Upstream.Missing(reason)
 	} else {
 		b.Session.Missing()
 	}
@@ -285,7 +325,27 @@ func (b *Body) missing() {
 
 func (b *Body) Finish() {
 	if b.dropping || len(b.line) > 0 || len(b.data) > 0 || b.HasPendingContent() {
-		b.missing()
+		b.missing("incomplete_event")
+	}
+}
+
+func (b *Body) finishUpstream(at time.Time) {
+	if !b.dropping && b.streamed {
+		if bytes.HasPrefix(b.line, []byte("data:")) {
+			if len(b.data) > 0 {
+				b.data = append(b.data, '\n')
+			}
+			b.data = append(b.data, bytes.TrimPrefix(b.line[5:], []byte{' '})...)
+			b.line = nil
+		}
+		if len(b.data) > 0 {
+			b.frame(at, b.data, b.event)
+			b.data = nil
+		}
+	}
+	b.Finish()
+	if b.failed {
+		b.Upstream.End(at, "failed", "terminal_error")
 	}
 }
 

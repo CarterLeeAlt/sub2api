@@ -3,18 +3,37 @@ package opsdelivery
 import (
 	"strings"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/tidwall/gjson"
 )
 
 type contentEvent struct {
-	kind, event string
-	kinds       ContentKinds
+	kind, event     string
+	kinds           ContentKinds
+	imageGeneration bool
+}
+
+func isImageGenerationItem(value gjson.Result) bool {
+	switch value.Get("type").String() {
+	case "image_generation_call":
+		return true
+	case "function_call", "custom_tool_call":
+		return openai.IsImageGenFunctionReference(value.Get("namespace").String(), value.Get("name").String())
+	}
+	return false
 }
 
 // Classify usable payload, never structural progress, heartbeats, signatures,
 // encrypted reasoning, billing usage or errors. Shared by both stream directions.
 func classifyContent(root gjson.Result, typ string) contentEvent {
-	e := contentEvent{event: typ}
+	e := contentEvent{event: typ, imageGeneration: strings.HasPrefix(typ, "response.image_generation_call.") || strings.HasPrefix(typ, "image_generation.") || strings.HasPrefix(typ, "image_edit.")}
+	e.imageGeneration = e.imageGeneration || isImageGenerationItem(root.Get("item"))
+	for _, path := range []string{"response.output", "output"} {
+		root.Get(path).ForEach(func(_, value gjson.Result) bool {
+			e.imageGeneration = e.imageGeneration || isImageGenerationItem(value)
+			return !e.imageGeneration
+		})
+	}
 	mark := func(kind string) {
 		switch kind {
 		case "text":
@@ -68,7 +87,7 @@ func classifyContent(root gjson.Result, typ string) contentEvent {
 			text(value.Get("result"), "media")
 		}
 	}
-	if root.Get("error").Exists() {
+	if root.Get("error").Type != gjson.Null {
 		return e
 	}
 	switch root.Get("response.status").String() {
@@ -132,6 +151,10 @@ func classifyContent(root gjson.Result, typ string) contentEvent {
 				text(value.Get("function_call.arguments"), "tool")
 				value.Get("tool_calls").ForEach(func(_, call gjson.Result) bool { text(call.Get("function.arguments"), "tool"); return true })
 				text(value.Get("audio.data"), "media")
+				if len(value.Get("images").Array()) > 0 {
+					e.imageGeneration = true
+					mark("media")
+				}
 			}
 			text(v.Get("text"), "text")
 			return true
@@ -147,11 +170,17 @@ func classifyContent(root gjson.Result, typ string) contentEvent {
 					mark("tool")
 				}
 				text(p.Get("inlineData.data"), "media")
+				if strings.HasPrefix(p.Get("inlineData.mimeType").String(), "image/") || strings.HasPrefix(p.Get("inline_data.mime_type").String(), "image/") {
+					e.imageGeneration = true
+				}
 				return true
 			})
 			return true
 		})
 		root.Get("data").ForEach(func(_, v gjson.Result) bool {
+			if v.Get("b64_json").String() != "" || v.Get("url").String() != "" {
+				e.imageGeneration = true
+			}
 			text(v.Get("b64_json"), "media")
 			text(v.Get("url"), "media")
 			return true

@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/opsdelivery"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
@@ -76,8 +78,14 @@ func TestOpenAIWSv2StreamingRepairsConcatenatedJSONDocumentsInSingleMessage(t *t
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
 	groupID := int64(1)
 	c.Set("api_key", &APIKey{GroupID: &groupID})
+	store := &opsTransportStore{}
+	collector := opsdelivery.NewCollector(store, func() bool { return true })
+	defer collector.Stop()
+	ctx, session := opsdelivery.WithSession(c.Request.Context(), collector, "http-via-websocket")
+	c.Request = c.Request.WithContext(ctx)
+	session.Start(time.Now(), "gpt-5.6-sol")
 
-	result, err := svc.Forward(context.Background(), c, account, []byte(`{"model":"gpt-5.6-sol","stream":true,"input":"hello"}`))
+	result, err := svc.Forward(ctx, c, account, []byte(`{"model":"gpt-5.6-sol","stream":true,"input":"hello"}`))
 	require.NoError(t, err)
 	require.NotNil(t, result)
 	require.Equal(t, 7, result.Usage.InputTokens)
@@ -88,6 +96,17 @@ func TestOpenAIWSv2StreamingRepairsConcatenatedJSONDocumentsInSingleMessage(t *t
 		"response.output_item.added",
 		"response.completed",
 	})
+	session.Finish(time.Now(), "completed")
+	collector.Stop()
+	require.Len(t, store.rows, 1)
+	for _, row := range store.rows {
+		require.Len(t, row.Timing.Attempts, 1)
+		trace := row.Timing.Attempts[0]
+		require.Equal(t, "completed", trace.Outcome)
+		require.False(t, trace.ContentMissing)
+		require.NotNil(t, trace.FirstResponseMs)
+		require.Equal(t, "terminal_event", trace.EndReason)
+	}
 }
 
 func TestOpenAIWSv2RejectsMalformedTypedEventBeforeWritingDownstream(t *testing.T) {
@@ -227,7 +246,7 @@ func TestSplitOpenAIConcatenatedJSONDocumentsRejectsPayloadOverRepairLimit(t *te
 	second := `{"type":"response.completed"}`
 	payload := first + second
 
-	documents, repaired := splitOpenAIConcatenatedJSONDocuments([]byte(payload))
+	documents, repaired := openai.SplitResponseDocuments([]byte(payload))
 	require.False(t, repaired)
 	require.Nil(t, documents)
 

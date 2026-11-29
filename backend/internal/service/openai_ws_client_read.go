@@ -103,6 +103,9 @@ func readOpenAIWSClientMessageWithTimeoutStart(
 			if s := opsdelivery.From(controlCtx); s != nil && result.err == nil && gjson.GetBytes(result.payload, "type").String() == "response.create" {
 				s.Start(result.receivedAt, gjson.GetBytes(result.payload, "model").String())
 				s.BodyReady(result.receivedAt)
+				if IsImageGenerationTask("/v1/responses", "", result.payload) {
+					s.MarkImageGeneration()
+				}
 			}
 			return result.messageType, result.payload, result.err
 		case <-timeoutStart:

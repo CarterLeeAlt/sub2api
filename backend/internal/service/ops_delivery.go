@@ -33,12 +33,13 @@ type DeliveryWindow struct {
 }
 
 type OpsTTFTSamples struct {
-	Included     int64 `json:"included"`
-	NotCollected int64 `json:"not_collected"`
-	NonStream    int64 `json:"non_stream"`
-	Incomplete   int64 `json:"incomplete"`
-	MediaOnly    int64 `json:"media_only"`
-	NoContent    int64 `json:"no_content"`
+	Included        int64 `json:"included"`
+	NotCollected    int64 `json:"not_collected"`
+	NonStream       int64 `json:"non_stream"`
+	Incomplete      int64 `json:"incomplete"`
+	MediaOnly       int64 `json:"media_only"`
+	NoContent       int64 `json:"no_content"`
+	ImageGeneration int64 `json:"image_generation"`
 }
 type OpsDeliveryReader interface {
 	DeliveryWindow(context.Context, *OpsDashboardFilter, bool) (*DeliveryWindow, error)

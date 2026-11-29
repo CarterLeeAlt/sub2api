@@ -115,8 +115,8 @@ func TestDeliveryTimingAttemptsAndTurnsAreIsolated(t *testing.T) {
 	require.EqualValues(t, 4, *s.row.Timing.Attempts[1].AccountID)
 	require.Equal(t, 5000., *s.row.Timing.Attempts[1].FirstContentMs)
 	s.Start(time.Now(), "next-model")
-	first.End(time.Now(), "late_failure")
-	second.Missing()
+	first.End(time.Now(), "late_failure", "read_error")
+	second.Missing("invalid_json")
 	require.Empty(t, s.row.Timing.Attempts)
 	require.Equal(t, 0, s.row.Attempts)
 	require.Nil(t, s.row.Timing.FirstContentMs)
@@ -135,12 +135,44 @@ func TestDeliveryUnsupportedContentTypeIsMissing(t *testing.T) {
 	require.Nil(t, s.row.Timing.FirstContentMs)
 }
 
+func TestDeliveryImageTaskIncludesMixedOutputAndResetsOnNextTurn(t *testing.T) {
+	for _, image := range []string{
+		`{"type":"response.image_generation_call.in_progress"}`,
+		`{"type":"response.output_item.added","item":{"type":"image_generation_call","status":"in_progress"}}`,
+		`{"type":"response.failed","response":{"status":"failed","output":[{"type":"image_generation_call","status":"failed"}]}}`,
+		`{"type":"response.output_item.added","item":{"type":"function_call","namespace":"image_gen","name":"imagegen","arguments":""}}`,
+		`{"candidates":[{"content":{"parts":[{"inlineData":{"mimeType":"image/png","data":"bytes"}}]}}]}`,
+	} {
+		t.Run(image, func(t *testing.T) {
+			s, _, start := timingSession(t)
+			s.BeginAttempt(start)
+			s.WSFrame([]byte(`{"type":"response.reasoning_text.delta","delta":"plan"}`), nil)
+			require.False(t, s.row.Timing.ImageGeneration)
+			s.UpstreamFrame(start, []byte(image))
+			require.True(t, s.row.Timing.ImageGeneration)
+			s.WSFrame([]byte(`{"type":"response.completed","response":{}}`), nil)
+			require.NotNil(t, s.row.Timing.FirstContentMs, "keep diagnostic timestamp while excluding the task from TTFT")
+			s.Start(time.Now(), "text-model")
+			require.False(t, s.row.Timing.ImageGeneration)
+		})
+	}
+}
+
+func TestDeliveryWebSocketUpstreamTerminalStateAcrossFrames(t *testing.T) {
+	s, _, start := timingSession(t)
+	s.BeginAttempt(start)
+	s.UpstreamFrame(start, []byte(`{"type":"error"}`))
+	s.UpstreamFrame(start, []byte(`{"type":"response.completed","response":{}}`))
+	require.Equal(t, "completed", s.row.Timing.Attempts[0].Outcome)
+	require.Zero(t, s.row.UpstreamErrors)
+}
+
 func TestUpstreamParserRetainsTimingWithoutCountingDownstream(t *testing.T) {
 	s, _, start := timingSession(t)
 	a := s.BeginAttempt(start)
 	a.Headers(start, 200)
 	input := "event: response.reasoning_text.delta\r\ndata: {\"delta\":\"plan\"}\r\n\r\ndata: {\"type\":\"response.completed\",\"response\":{}}\n\n"
-	body := ObserveUpstream(io.NopCloser(strings.NewReader(input)), "text/event-stream", a)
+	body := ObserveUpstream(t.Context(), io.NopCloser(strings.NewReader(input)), "text/event-stream", a)
 	got, err := io.ReadAll(body)
 	require.NoError(t, err)
 	require.Equal(t, input, string(got))
@@ -199,7 +231,7 @@ func TestUpstreamTimingTerminalStates(t *testing.T) {
 			s, _, start := timingSession(t)
 			a := s.BeginAttempt(start)
 			a.Headers(start, 200)
-			body := ObserveUpstream(io.NopCloser(strings.NewReader(tc.payload)), "text/event-stream", a)
+			body := ObserveUpstream(t.Context(), io.NopCloser(strings.NewReader(tc.payload)), "text/event-stream", a)
 			_, err := io.ReadAll(body)
 			require.NoError(t, err)
 			require.NoError(t, body.Close())

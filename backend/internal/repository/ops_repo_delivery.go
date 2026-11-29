@@ -55,8 +55,9 @@ const deliveryScope = ` AND ($3='' OR r.platform=$3) AND ($4::bigint IS NULL OR 
 const deliveryTextSample = `r.body_batches > 0 AND NOT r.incomplete_measurement`
 const deliveryDurationValue = `coalesce((r.timing->>'ended_ms')::float8, extract(epoch FROM r.ended_at-r.started_at)*1000)`
 const deliveryTTFTValue = `(r.timing->>'first_content_ms')::float8`
-const deliveryTTFTSample = `r.stream AND ` + deliveryTTFTValue + ` >= 0 AND coalesce(r.timing->>'content_missing','')=''`
-const deliveryTTFTReason = `CASE WHEN r.timing IS NULL THEN 'not_collected' WHEN NOT r.stream THEN 'non_stream' WHEN coalesce(r.timing->>'content_missing','')<>'' THEN 'incomplete' WHEN ` + deliveryTTFTValue + ` IS NOT NULL THEN 'included' WHEN (r.timing->'kinds'->>'media')::boolean THEN 'media_only' ELSE 'no_content' END`
+const deliveryImageTask = `coalesce((r.timing->>'image_generation')::boolean,false)`
+const deliveryTTFTSample = `r.stream AND NOT ` + deliveryImageTask + ` AND ` + deliveryTTFTValue + ` >= 0 AND coalesce(r.timing->>'content_missing','')=''`
+const deliveryTTFTReason = `CASE WHEN r.timing IS NULL THEN 'not_collected' WHEN ` + deliveryImageTask + ` THEN 'image_generation' WHEN NOT r.stream THEN 'non_stream' WHEN coalesce(r.timing->>'content_missing','')<>'' OR ` + deliveryTTFTValue + ` < 0 THEN 'incomplete' WHEN ` + deliveryTTFTValue + ` IS NOT NULL THEN 'included' WHEN (r.timing->'kinds'->>'media')::boolean THEN 'media_only' ELSE 'no_content' END`
 const deliverySpeedSample = deliveryTextSample + ` AND r.body_batches >= 2 AND r.stream AND r.outcome = 'completed' AND r.span_ms >= 1000 AND r.chars > r.first_chars`
 
 func (r *opsRepository) addDeliveryTrend(ctx context.Context, f *service.OpsDashboardFilter, seconds int, points []*service.OpsThroughputTrendPoint) error {
@@ -143,12 +144,12 @@ func (r *opsRepository) deliverySamples(ctx context.Context, args []any, d *serv
  percentile_cont(.05) within group(order by speed),percentile_cont(.1) within group(order by speed),percentile_cont(.5) within group(order by speed),avg(speed),
   round(percentile_cont(.5) within group(order by measured_first_ms))::int,round(percentile_cont(.9) within group(order by measured_first_ms))::int,round(percentile_cont(.95) within group(order by measured_first_ms))::int,round(percentile_cont(.99) within group(order by measured_first_ms))::int,round(avg(measured_first_ms))::int,round(max(measured_first_ms))::int,
   round(percentile_cont(.5) within group(order by duration))::int,round(percentile_cont(.9) within group(order by duration))::int,round(percentile_cont(.95) within group(order by duration))::int,round(percentile_cont(.99) within group(order by duration))::int,round(avg(duration))::int,round(max(duration))::int,
-  count(measured_first_ms),count(*) FILTER(WHERE ttft_reason='not_collected'),count(*) FILTER(WHERE ttft_reason='non_stream'),count(*) FILTER(WHERE ttft_reason='incomplete'),count(*) FILTER(WHERE ttft_reason='media_only'),count(*) FILTER(WHERE ttft_reason='no_content') FROM metrics`
+  count(measured_first_ms),count(*) FILTER(WHERE ttft_reason='not_collected'),count(*) FILTER(WHERE ttft_reason='non_stream'),count(*) FILTER(WHERE ttft_reason='incomplete'),count(*) FILTER(WHERE ttft_reason='media_only'),count(*) FILTER(WHERE ttft_reason='no_content'),count(*) FILTER(WHERE ttft_reason='image_generation') FROM metrics`
 	var missing bool
 	p := &d.TTFT
 	l := &d.Duration
 	err = r.db.QueryRowContext(ctx, samples, args...).Scan(&d.Complete, &d.Failed, &d.Limited, &d.Cancelled, &d.Attempts, &d.AttemptErrors, &d.AttemptLimited, &missing, &exact, &d.Speed.SampleCount, &d.Speed.P5, &d.Speed.P10, &d.Speed.P50, &d.Speed.Avg, &p.P50, &p.P90, &p.P95, &p.P99, &p.Avg, &p.Max, &l.P50, &l.P90, &l.P95, &l.P99, &l.Avg, &l.Max,
-		&d.TTFTSamples.Included, &d.TTFTSamples.NotCollected, &d.TTFTSamples.NonStream, &d.TTFTSamples.Incomplete, &d.TTFTSamples.MediaOnly, &d.TTFTSamples.NoContent)
+		&d.TTFTSamples.Included, &d.TTFTSamples.NotCollected, &d.TTFTSamples.NonStream, &d.TTFTSamples.Incomplete, &d.TTFTSamples.MediaOnly, &d.TTFTSamples.NoContent, &d.TTFTSamples.ImageGeneration)
 	if err != nil {
 		return nil, err
 	}

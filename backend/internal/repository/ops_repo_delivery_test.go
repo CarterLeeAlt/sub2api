@@ -236,6 +236,9 @@ CREATE TEMP TABLE ops_error_logs (id bigint,created_at timestamptz,request_id te
 			{true, &opsdelivery.Timing{}, false, "completed"},
 			{false, &opsdelivery.Timing{FirstContentMs: new(99000.)}, false, "completed"},
 			{true, nil, false, "completed"},
+			{true, &opsdelivery.Timing{ImageGeneration: true, FirstContentMs: new(99000.), FirstContentKind: "reasoning"}, false, "completed"},
+			{true, &opsdelivery.Timing{ImageGeneration: true, FirstContentMs: new(99000.), FirstContentKind: "tool"}, false, "failed"},
+			{false, &opsdelivery.Timing{ImageGeneration: true, Kinds: opsdelivery.ContentKinds{Media: true}}, false, "completed"},
 		} {
 			sample := row
 			sample.ID = uuid.NewString()
@@ -255,7 +258,13 @@ CREATE TEMP TABLE ops_error_logs (id bigint,created_at timestamptz,request_id te
 		result, err := repo.DeliveryWindow(ctx, &filter, false)
 		require.NoError(t, err)
 		require.EqualValues(t, 2000, *result.TTFT.Avg)
-		require.Equal(t, service.OpsTTFTSamples{Included: 2, NotCollected: 1, NonStream: 1, Incomplete: 1, MediaOnly: 1, NoContent: 1}, result.TTFTSamples)
+		require.Equal(t, service.OpsTTFTSamples{Included: 2, NotCollected: 1, NonStream: 1, Incomplete: 1, MediaOnly: 1, NoContent: 1, ImageGeneration: 3}, result.TTFTSamples)
+		modelStats, err := repo.GetOpenAITokenStats(ctx, &service.OpsOpenAITokenStatsFilter{StartTime: filter.StartTime, EndTime: filter.EndTime, Platform: filter.Platform, GroupID: &newGroup, TopN: 10})
+		require.NoError(t, err)
+		require.Len(t, modelStats.Items, 1)
+		require.EqualValues(t, 2, modelStats.Items[0].RequestsWithFirstToken)
+		require.NotNil(t, modelStats.Items[0].AvgFirstTokenMs)
+		require.EqualValues(t, *result.TTFT.Avg, *modelStats.Items[0].AvgFirstTokenMs)
 		for _, sort := range []string{"created_at_desc", "created_at_asc", "ttft_desc", "ttft_asc"} {
 			items, total, err := repo.ListRequestDetails(ctx, &service.OpsRequestDetailFilter{StartTime: &filter.StartTime, EndTime: &filter.EndTime, GroupID: &newGroup, Metric: "ttft", Sort: sort})
 			require.NoError(t, err)

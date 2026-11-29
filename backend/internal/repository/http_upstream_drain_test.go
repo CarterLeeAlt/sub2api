@@ -73,6 +73,96 @@ func TestHTTPUpstreamTimingRetriesAndSendBoundary(t *testing.T) {
 	}
 }
 
+func TestHTTPUpstreamHeaderlessTerminalAndCancellation(t *testing.T) {
+	for _, tc := range []struct {
+		name, mode, payload, outcome, reason string
+		hasContent                           bool
+	}{
+		{"normal terminal then close", "close", "data: {\"type\":\"response.output_text.delta\",\"delta\":\"OK\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{}}\n\n", "completed", "terminal_event", true},
+		{"cancel before content", "cancel", "data: {\"type\":\"response.created\"}\n\n", "cancelled", "client_cancelled", false},
+		{"cancel after content", "cancel", "data: {\"type\":\"response.reasoning_text.delta\",\"delta\":\"plan\"}\n\n", "cancelled", "client_cancelled", true},
+		{"timeout", "timeout", "data: {\"type\":\"response.created\"}\n\n", "failed", "timeout", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := &upstreamTimingStore{}
+			collector := opsdelivery.NewCollector(store, func() bool { return true })
+			defer collector.Stop()
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			ctx, session := opsdelivery.WithSession(ctx, collector, "headerless")
+			session.Start(time.Now(), "model")
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header()["Content-Type"] = nil
+				_, _ = io.WriteString(w, tc.payload)
+				_ = http.NewResponseController(w).Flush()
+				<-r.Context().Done()
+			}))
+			defer server.Close()
+			req, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL, strings.NewReader("{}"))
+			require.NoError(t, err)
+			resp, err := doUpstreamRequest(server.Client(), req)
+			require.NoError(t, err)
+			require.Empty(t, resp.Header.Get("Content-Type"))
+			prefix := make([]byte, len(tc.payload))
+			_, err = io.ReadFull(resp.Body, prefix)
+			require.NoError(t, err)
+			require.Equal(t, tc.payload, string(prefix))
+			reading := make(chan struct{})
+			readDone := make(chan error, 1)
+			go func() { close(reading); _, readErr := resp.Body.Read(make([]byte, 1)); readDone <- readErr }()
+			<-reading
+			switch tc.mode {
+			case "close":
+				require.NoError(t, resp.Body.Close())
+			case "cancel":
+				cancel()
+			}
+			require.Error(t, <-readDone)
+			require.NoError(t, resp.Body.Close())
+			session.Finish(time.Now(), tc.outcome)
+			collector.Stop()
+			require.Len(t, store.rows, 1)
+			for _, row := range store.rows {
+				trace := row.Timing.Attempts[0]
+				require.Equal(t, tc.outcome, trace.Outcome)
+				require.Equal(t, tc.reason, trace.EndReason)
+				require.Equal(t, "text/event-stream", trace.ResponseFormat)
+				require.False(t, trace.ContentMissing)
+				require.Equal(t, tc.hasContent, trace.FirstContentMs != nil)
+				if tc.mode == "close" {
+					require.Equal(t, "gateway_close", trace.TransportEndReason)
+				}
+			}
+		})
+	}
+}
+
+func TestHTTPUpstreamTimingTimeoutBeforeHeaders(t *testing.T) {
+	store := &upstreamTimingStore{}
+	collector := opsdelivery.NewCollector(store, func() bool { return true })
+	defer collector.Stop()
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	ctx, session := opsdelivery.WithSession(ctx, collector, "header-timeout")
+	session.Start(time.Now(), "model")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { <-r.Context().Done() }))
+	defer server.Close()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, server.URL, nil)
+	require.NoError(t, err)
+	_, err = doUpstreamRequest(server.Client(), req)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	session.Finish(time.Now(), "failed")
+	collector.Stop()
+	for _, row := range store.rows {
+		require.Len(t, row.Timing.Attempts, 1)
+		trace := row.Timing.Attempts[0]
+		require.Equal(t, "failed", trace.Outcome)
+		require.Equal(t, "timeout", trace.EndReason)
+		require.Nil(t, trace.HeadersMs)
+		require.Equal(t, 1, row.UpstreamErrors)
+	}
+}
+
 func TestHTTPUpstreamDrainContinuousPingsCannotExtendBudget(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")

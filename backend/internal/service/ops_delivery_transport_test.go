@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"sort"
@@ -10,8 +11,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/opsdelivery"
 	coderws "github.com/coder/websocket"
+	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
 
@@ -25,6 +28,56 @@ func (s *opsTransportStore) SaveDelivery(_ context.Context, rows []opsdelivery.R
 		s.rows[row.ID] = row
 	}
 	return nil
+}
+
+func TestOpsDeliveryHeaderlessSSEForwarding(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		passthrough bool
+		interval    int
+	}{
+		{"native synchronous", false, 0}, {"native asynchronous", false, 1}, {"passthrough", true, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := &opsTransportStore{}
+			collector := opsdelivery.NewCollector(store, func() bool { return true })
+			defer collector.Stop()
+			ctx, session := opsdelivery.WithSession(t.Context(), collector, "headerless-forwarding")
+			session.Start(time.Now(), "model")
+			a := session.BeginAttempt(time.Now())
+			payload := "data: {\"type\":\"response.reasoning_text.delta\",\"delta\":\"plan\"}\n\n" +
+				"data: {\"type\":\"response.output_text.delta\",\"delta\":\"answer\"}\n\n" +
+				"data: {\"type\":\"response.image_generation_call.in_progress\"}\n\n" +
+				"data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[]}}\n\n"
+			response := &http.Response{StatusCode: 200, Header: http.Header{}, Body: opsdelivery.ObserveUpstream(ctx, io.NopCloser(strings.NewReader(payload)), "", a)}
+			recorder := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(recorder)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil).WithContext(ctx)
+			svc := &OpenAIGatewayService{cfg: &config.Config{Gateway: config.GatewayConfig{MaxLineSize: defaultMaxLineSize, StreamDataIntervalTimeout: tc.interval}}, toolCorrector: NewCodexToolCorrector()}
+			account := &Account{ID: 1, Name: "test", Platform: PlatformOpenAI}
+			var err error
+			if tc.passthrough {
+				_, err = svc.handleStreamingResponsePassthrough(ctx, response, c, account, time.Now(), "model", "model")
+			} else {
+				_, err = svc.handleStreamingResponse(ctx, response, c, account, time.Now(), "model", "model")
+			}
+			require.NoError(t, err)
+			require.NoError(t, response.Body.Close())
+			require.Contains(t, recorder.Body.String(), "answer")
+			session.Finish(time.Now(), "completed")
+			collector.Stop()
+			require.Len(t, store.rows, 1)
+			for _, row := range store.rows {
+				require.True(t, row.Timing.ImageGeneration)
+				trace := row.Timing.Attempts[0]
+				require.Equal(t, "reasoning", trace.FirstContentKind)
+				require.NotNil(t, trace.FirstContentMs)
+				require.False(t, trace.ContentMissing)
+				require.Equal(t, "completed", trace.Outcome)
+				require.Equal(t, "terminal_event", trace.EndReason)
+			}
+		})
+	}
 }
 
 func TestOpsDeliveryWebSocketClientReceiveAndTurns(t *testing.T) {
@@ -44,7 +97,7 @@ func TestOpsDeliveryWebSocketClientReceiveAndTurns(t *testing.T) {
 		}
 		defer conn.CloseNow()
 		client := &openAIWSClientFrameConn{conn: conn, controlCtx: ctx}
-		for range 2 {
+		for turn := range 2 {
 			if _, _, err = client.ReadFrame(ctx); err != nil {
 				finished <- err
 				return
@@ -52,8 +105,12 @@ func TestOpsDeliveryWebSocketClientReceiveAndTurns(t *testing.T) {
 			session.Prepared(time.Now())
 			attempt := session.BeginAttempt(time.Now())
 			attempt.Sent(time.Now())
+			firstEvent := `{"type":"response.output_item.added","item":{"type":"reasoning","summary":[]}}`
+			if turn == 0 {
+				firstEvent = `{"type":"response.image_generation_call.in_progress"}`
+			}
 			for _, payload := range []string{
-				`{"type":"response.output_item.added","item":{"type":"reasoning","summary":[]}}`,
+				firstEvent,
 				`{"type":"response.reasoning_text.delta","delta":"thinking"}`,
 			} {
 				session.UpstreamFrame(time.Now(), []byte(payload))
@@ -105,9 +162,12 @@ func TestOpsDeliveryWebSocketClientReceiveAndTurns(t *testing.T) {
 	for _, row := range store.rows {
 		rows = append(rows, row)
 	}
-	sort.Slice(rows, func(i, j int) bool { return rows[i].Started.Before(rows[j].Started) })
+	// Consecutive turns can share the same Windows wall-clock timestamp.
+	// The request model identifies each turn independently of clock resolution.
+	sort.Slice(rows, func(i, j int) bool { return rows[i].Model < rows[j].Model })
 	require.Len(t, rows, 2)
 	for i, row := range rows {
+		require.Equal(t, i == 0, row.Timing.ImageGeneration)
 		require.Equal(t, fmt.Sprintf("model-%d", i), row.Model)
 		require.False(t, row.Started.Before(sentAt[i]))
 		require.Equal(t, "completed", row.Outcome)

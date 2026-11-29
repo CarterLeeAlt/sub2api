@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"strings"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/tidwall/gjson"
 )
 
@@ -73,6 +74,34 @@ func openAIBodyMayDeclareImageGeneration(body []byte) bool {
 // IsImageGenerationIntent classifies requests that can produce generated images.
 func IsImageGenerationIntent(endpoint string, requestedModel string, body []byte) bool {
 	return openAIImageGenerationIntent(endpoint, requestedModel, body, false, true)
+}
+
+// IsImageGenerationTask excludes generated-image work from text TTFT. Merely
+// advertising an optional image tool does not make a text response an image task.
+func IsImageGenerationTask(endpoint, requestedModel string, body []byte) bool {
+	if IsImageGenerationEndpoint(endpoint) || isOpenAIImageGenerationModel(requestedModel) {
+		return true
+	}
+	if !openAIBodyMayDeclareImageGeneration(body) || !gjson.ValidBytes(body) {
+		return false
+	}
+	root := parseRawJSONView(body)
+	if isOpenAIImageGenerationModel(root.Get("model").String()) || openAIJSONToolChoiceSelectsExplicitImageGeneration(root.Get("tool_choice")) {
+		return true
+	}
+	if root.Get("tool_choice").String() == "required" {
+		tools := root.Get("tools").Array()
+		if len(tools) == 0 {
+			return false
+		}
+		for _, tool := range tools {
+			if !isOpenAIImageGenerationType(tool.Get("type").String()) && !isImageGenNamespaceTool(tool) {
+				return false
+			}
+		}
+		return true
+	}
+	return false
 }
 
 // IsExplicitImageGenerationIntent 仅检测原生 image_generation 工具、图片模型和显式 tool_choice，
@@ -374,33 +403,19 @@ func openAIJSONToolChoiceSelectsExplicitImageGeneration(choice gjson.Result) boo
 	if tool := choice.Get("tool"); tool.IsObject() && openAIJSONToolChoiceSelectsExplicitImageGeneration(tool) {
 		return true
 	}
-	if isOpenAIImageGenFunctionReference(
+	if openai.IsImageGenFunctionReference(
 		openAIJSONString(choice.Get("namespace")),
 		openAIJSONString(choice.Get("name")),
 	) {
 		return true
 	}
 	if fn := choice.Get("function"); fn.IsObject() {
-		return isOpenAIImageGenFunctionReference(
+		return openai.IsImageGenFunctionReference(
 			openAIJSONString(fn.Get("namespace")),
 			openAIJSONString(fn.Get("name")),
 		)
 	}
 	return false
-}
-
-func isOpenAIImageGenFunctionReference(namespace string, name string) bool {
-	namespace = strings.TrimSpace(namespace)
-	name = strings.TrimSpace(name)
-	if namespace == "image_gen" && name == "imagegen" {
-		return true
-	}
-	switch name {
-	case "image_gen.imagegen", "image_gen__imagegen":
-		return true
-	default:
-		return false
-	}
 }
 
 func openAIAnyToolChoiceSelectsImageGeneration(choice any) bool {
