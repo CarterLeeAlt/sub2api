@@ -29,6 +29,7 @@ type Row struct {
 	Incomplete                                bool
 	UserID, APIKeyID, AccountID               *int64
 	Stream                                    bool
+	BodyBatches                               int
 }
 type Bucket struct {
 	ID     string
@@ -148,6 +149,8 @@ type Session struct {
 	first                      time.Time
 	bucket                     Bucket
 	lastAttemptOpen            bool
+	wsMu                       sync.Mutex
+	wsBody                     *Body
 }
 
 func WithSession(ctx context.Context, c *Collector, id string) (context.Context, *Session) {
@@ -165,12 +168,15 @@ func (s *Session) Start(at time.Time, model string) {
 	if s == nil {
 		return
 	}
+	s.wsMu.Lock()
+	defer s.wsMu.Unlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.row.ID != "" && s.row.Ended == nil {
 		return
 	}
 	s.first = time.Time{}
+	s.wsBody = nil
 	s.bucket = Bucket{}
 	s.lastAttemptOpen = false
 	s.row = Row{ID: uuid.NewString(), Started: at.UTC(), RequestID: s.requestID, Platform: s.platform, GroupID: s.groupID, Model: model, Outcome: "active"}
@@ -237,10 +243,8 @@ func (s *Session) Output(at time.Time, n Counts) {
 		s.row.FirstTokens = n.Tokens
 		ms := float64(at.Sub(s.row.Started)) / float64(time.Millisecond)
 		s.row.FirstMs = &ms
-	} else if at.Equal(s.first) {
-		s.row.FirstChars += n.Chars
-		s.row.FirstTokens += n.Tokens
 	}
+	s.row.BodyBatches++
 	span := float64(at.Sub(s.first)) / float64(time.Millisecond)
 	s.row.SpanMs = &span
 	t := at.UTC().Truncate(Window)

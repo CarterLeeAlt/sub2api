@@ -2,19 +2,90 @@ package handler
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/opsdelivery"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
+
+type deliveryCaptureStore struct {
+	rows []opsdelivery.Row
+}
+
+func (s *deliveryCaptureStore) SaveDelivery(_ context.Context, rows []opsdelivery.Row, _ []opsdelivery.Bucket, _ []time.Time) error {
+	s.rows = rows
+	return nil
+}
+
+type deliveryFlushRecorder struct {
+	*httptest.ResponseRecorder
+	flushes int
+	failAt  int
+}
+
+func (r *deliveryFlushRecorder) FlushError() error {
+	r.flushes++
+	if r.flushes == r.failAt {
+		return io.ErrClosedPipe
+	}
+	r.ResponseRecorder.Flush()
+	return nil
+}
+
+func TestOpsCaptureWriterMeasuresSuccessfulFlushes(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		failAt  int
+		chars   int64
+		batches int
+	}{
+		{name: "success", chars: 6, batches: 2},
+		{name: "second flush fails", failAt: 2, chars: 3, batches: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := &deliveryCaptureStore{}
+			collector := opsdelivery.NewCollector(store, func() bool { return true })
+			t.Cleanup(collector.Stop)
+			recorder := &deliveryFlushRecorder{ResponseRecorder: httptest.NewRecorder(), failAt: tc.failAt}
+			c, _ := gin.CreateTestContext(recorder)
+			w := acquireOpsCaptureWriter(c.Writer)
+			t.Cleanup(func() { releaseOpsCaptureWriter(w) })
+			_, session := opsdelivery.WithSession(t.Context(), collector, "request")
+			session.Start(time.Now().Add(-time.Second), "model")
+			w.delivery = &opsdelivery.Body{Session: session}
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, err := w.WriteString("data: {\"type\":\"response.output_text.delta\",\"delta\":\"ab\"}\n\n")
+			require.NoError(t, err)
+			_, err = w.Write([]byte("data: {\"type\":\"response.output_text.delta\",\"delta\":\"c\"}\n\n"))
+			require.NoError(t, err)
+			w.Flush()
+			_, err = w.WriteString("data: {\"type\":\"response.output_text.delta\",\"delta\":\"def\"}\n\ndata: [DONE]\n\n")
+			require.NoError(t, err)
+			w.Flush()
+			w.delivery.Finish()
+			session.Finish(time.Now(), w.delivery.Outcome(w.Status(), w.deliveryFailed, false, false))
+			collector.Stop()
+			require.Equal(t, 2, recorder.flushes)
+			require.Len(t, store.rows, 1)
+			require.NotNil(t, store.rows[0].FirstMs)
+			require.EqualValues(t, 3, store.rows[0].FirstChars)
+			require.Equal(t, tc.chars, store.rows[0].Chars)
+			require.Equal(t, tc.batches, store.rows[0].BodyBatches)
+			require.Equal(t, tc.failAt != 0, store.rows[0].Incomplete)
+		})
+	}
+}
 
 type ingressRejectSettingRepo struct {
 	service.SettingRepository

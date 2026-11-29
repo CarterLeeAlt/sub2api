@@ -26,9 +26,9 @@ vi.mock('vue-i18n', async (importOriginal) => ({
   useI18n: () => ({ t: (key: string) => key }),
 }))
 
-async function openDetails(sort: 'duration_desc' | 'ttft_desc') {
+async function openDetails(metric?: 'ttft') {
   const wrapper = mount(OpsRequestDetailsModal, {
-    props: { modelValue: false, timeRange: '1h', preset: { title: 'Details', sort } },
+    props: { modelValue: false, timeRange: '1h', preset: { title: 'Details', metric } },
     global: { stubs: { BaseDialog: { template: '<div><slot /></div>' }, Pagination: true } },
   })
   await wrapper.setProps({ modelValue: true })
@@ -58,7 +58,7 @@ describe('Ops request latency details', () => {
     })
   })
 
-  it('opens TTFT details sorted by first visible write across outcomes', async () => {
+  it('opens details for the dashboard’s TTFT samples', async () => {
     const overview = {
       start_time: '2026-09-10T00:00:00Z',
       end_time: '2026-09-10T01:00:00Z',
@@ -76,15 +76,15 @@ describe('Ops request latency details', () => {
     expect(button).toBeDefined()
     await button!.trigger('click')
     expect(wrapper.emitted('openRequestDetails')).toEqual([[
-      { title: 'admin.ops.ttftLabel', sort: 'ttft_desc' },
+      { title: 'admin.ops.ttftLabel', metric: 'ttft' },
     ]])
     wrapper.unmount()
   })
 
   it.each([true, false])('shows TTFT rather than total duration (desktop: %s)', async (desktop) => {
     viewport.desktop = desktop
-    const wrapper = await openDetails('ttft_desc')
-    expect(listRequestDetails).toHaveBeenCalledWith(expect.objectContaining({ sort: 'ttft_desc' }))
+    const wrapper = await openDetails('ttft')
+    expect(listRequestDetails).toHaveBeenCalledWith(expect.objectContaining({ metric: 'ttft', sort: 'created_at_desc' }))
     expect(wrapper.text()).toContain('admin.ops.ttftLabel')
     expect(wrapper.text()).toContain('800 ms')
     expect(wrapper.text()).toContain('0 ms')
@@ -97,7 +97,7 @@ describe('Ops request latency details', () => {
   })
 
   it('shows account names with id fallback in the account column', async () => {
-    const wrapper = await openDetails('ttft_desc')
+    const wrapper = await openDetails('ttft')
     expect(wrapper.text()).toContain('admin.ops.requestDetails.table.account')
     const accountCells = wrapper.findAll('tbody tr').map(tr => tr.findAll('td')[4].text())
     expect(accountCells).toEqual(['acc-alpha', 'acc-beta', '#999'])
@@ -107,11 +107,49 @@ describe('Ops request latency details', () => {
   })
 
   it('keeps total duration for duration details', async () => {
-    const wrapper = await openDetails('duration_desc')
-    expect(listRequestDetails).toHaveBeenCalledWith(expect.objectContaining({ sort: 'duration_desc' }))
+    const wrapper = await openDetails()
+    expect(listRequestDetails).toHaveBeenCalledWith(expect.objectContaining({ sort: 'created_at_desc' }))
     expect(wrapper.text()).toContain('admin.ops.requestDetails.table.duration')
     expect(wrapper.text()).toContain('12000 ms')
     expect(wrapper.text()).not.toContain('800 ms')
+    await wrapper.get('thead th:nth-child(6) button').trigger('click')
+    expect(listRequestDetails).toHaveBeenLastCalledWith(expect.objectContaining({ sort: 'duration_desc' }))
+    wrapper.unmount()
+  })
+
+  it('sorts the complete TTFT result on the server and keeps the sort across pagination and detail return', async () => {
+    const wrapper = await openDetails('ttft')
+    const pagination = () => wrapper.getComponent({ name: 'Pagination' })
+    const timeHeader = () => wrapper.get('thead th:first-child')
+    const latencyHeader = () => wrapper.get('thead th:nth-child(6)')
+
+    expect(timeHeader().attributes('aria-sort')).toBe('descending')
+    await timeHeader().get('button').trigger('click')
+    await flushPromises()
+    expect(timeHeader().attributes('aria-sort')).toBe('ascending')
+    expect(listRequestDetails).toHaveBeenLastCalledWith(expect.objectContaining({ metric: 'ttft', sort: 'created_at_asc', page: 1 }))
+
+    pagination().vm.$emit('update:page', 2)
+    await flushPromises()
+    expect(listRequestDetails).toHaveBeenLastCalledWith(expect.objectContaining({ metric: 'ttft', sort: 'created_at_asc', page: 2 }))
+
+    await latencyHeader().get('button').trigger('click')
+    await flushPromises()
+    expect(latencyHeader().attributes('aria-sort')).toBe('descending')
+    expect(listRequestDetails).toHaveBeenLastCalledWith(expect.objectContaining({ metric: 'ttft', sort: 'ttft_desc', page: 1 }))
+    await latencyHeader().get('button').trigger('click')
+    await flushPromises()
+    expect(latencyHeader().attributes('aria-sort')).toBe('ascending')
+    expect(listRequestDetails).toHaveBeenLastCalledWith(expect.objectContaining({ metric: 'ttft', sort: 'ttft_asc', page: 1 }))
+
+    await wrapper.setProps({ modelValue: false })
+    await wrapper.setProps({ modelValue: true, resumeState: true })
+    expect(latencyHeader().attributes('aria-sort')).toBe('ascending')
+    await wrapper.setProps({ modelValue: false, resumeState: false })
+    await wrapper.setProps({ modelValue: true })
+    await flushPromises()
+    expect(timeHeader().attributes('aria-sort')).toBe('descending')
+    expect(listRequestDetails).toHaveBeenLastCalledWith(expect.objectContaining({ metric: 'ttft', sort: 'created_at_desc', page: 1 }))
     wrapper.unmount()
   })
 })

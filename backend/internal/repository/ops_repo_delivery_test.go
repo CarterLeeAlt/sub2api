@@ -29,7 +29,7 @@ func TestOpsDeliveryPostgres(t *testing.T) {
 	firstMs, spanMs := 2000., 4000.
 	id := uuid.NewString()
 	group := time.Now().UnixNano()
-	row := opsdelivery.Row{ID: id, RequestID: id, Started: start.Add(time.Second), Ended: &end, Platform: "openai", GroupID: group, Model: "test-model", Outcome: "completed", FirstMs: &firstMs, SpanMs: &spanMs, FirstChars: 10, Attempts: 2, UpstreamErrors: 1, Counts: opsdelivery.Counts{Chars: 90, UnknownChars: 90}}
+	row := opsdelivery.Row{ID: id, RequestID: id, Started: start.Add(time.Second), Ended: &end, Platform: "openai", GroupID: group, Model: "test-model", Outcome: "completed", Stream: true, BodyBatches: 2, FirstMs: &firstMs, SpanMs: &spanMs, FirstChars: 10, Attempts: 2, UpstreamErrors: 1, Counts: opsdelivery.Counts{Chars: 90, UnknownChars: 90}}
 	buckets := []opsdelivery.Bucket{{ID: id, Bucket: start, Counts: opsdelivery.Counts{Chars: 10, UnknownChars: 10}}, {ID: id, Bucket: second, Counts: opsdelivery.Counts{Chars: 80, UnknownChars: 80}}}
 	covered := []time.Time{start, second, second.Add(5 * time.Second)}
 	for range 2 {
@@ -64,7 +64,7 @@ func TestOpsDeliveryPostgres(t *testing.T) {
 		_, err := db.ExecContext(ctx, `
 CREATE TEMP TABLE groups (id bigint,name text,platform text);
 CREATE TEMP TABLE accounts (id bigint,platform text);
-CREATE TEMP TABLE usage_logs (created_at timestamptz,request_id text,model text,duration_ms int,first_token_ms int,user_id bigint,api_key_id bigint,account_id bigint,group_id bigint,stream bool);
+CREATE TEMP TABLE usage_logs (id bigint GENERATED ALWAYS AS IDENTITY,created_at timestamptz,request_id text,model text,duration_ms int,first_token_ms int,user_id bigint,api_key_id bigint,account_id bigint,group_id bigint,stream bool);
 CREATE TEMP TABLE ops_error_logs (id bigint,created_at timestamptz,request_id text,client_request_id text,platform text,model text,duration_ms int,time_to_first_token_ms int,status_code int,error_phase text,severity text,error_message text,user_id bigint,api_key_id bigint,account_id bigint,group_id bigint,stream bool,is_count_tokens bool)`)
 		require.NoError(t, err)
 		items, total, err := repo.ListRequestDetails(ctx, &service.OpsRequestDetailFilter{StartTime: &f.StartTime, EndTime: &f.EndTime, GroupID: &group, Sort: "ttft_desc"})
@@ -106,7 +106,7 @@ CREATE TEMP TABLE ops_error_logs (id bigint,created_at timestamptz,request_id te
 				boundaryID := uuid.NewString()
 				boundaryRows = append(boundaryRows, opsdelivery.Row{
 					ID: boundaryID, RequestID: boundaryID, Started: ended.Add(-time.Second), Ended: &ended,
-					Platform: f.Platform, GroupID: group, Outcome: "completed", FirstMs: new(500.),
+					Platform: f.Platform, GroupID: group, Outcome: "completed", FirstMs: new(500.), BodyBatches: 1,
 				})
 			}
 			require.NoError(t, repo.SaveDelivery(ctx, append(boundaryRows, incomplete),
@@ -125,7 +125,7 @@ CREATE TEMP TABLE ops_error_logs (id bigint,created_at timestamptz,request_id te
 			require.EqualValues(t, 2000, *stats.TTFT.P99)
 
 			items, total, err := repo.ListRequestDetails(ctx, &service.OpsRequestDetailFilter{
-				StartTime: &boundaryStart, EndTime: &boundaryEnd, Platform: f.Platform, GroupID: &group, Sort: "ttft_desc",
+				StartTime: &boundaryStart, EndTime: &boundaryEnd, Platform: f.Platform, GroupID: &group, Metric: "ttft", Sort: "created_at_desc",
 			})
 			require.NoError(t, err)
 			require.EqualValues(t, 1, total)
@@ -133,6 +133,55 @@ CREATE TEMP TABLE ops_error_logs (id bigint,created_at timestamptz,request_id te
 			require.Equal(t, id, items[0].RequestID)
 			require.Equal(t, *stats.TTFT.P99, *items[0].FirstTokenMs)
 		})
+	})
+
+	t.Run("speed and latency use only eligible samples", func(t *testing.T) {
+		filteredGroup := group + 1
+		filter := *f
+		filter.GroupID = &filteredGroup
+		var samples []opsdelivery.Row
+		for _, tc := range []struct {
+			batches    int
+			span       float64
+			stream     bool
+			outcome    string
+			incomplete bool
+		}{
+			{2, 1000, true, "completed", false},
+			{2, 999, true, "completed", false},
+			{1, 0, true, "completed", false},
+			{2, 2000, false, "completed", false},
+			{2, 3000, true, "cancelled", false},
+			{2, 1000, true, "completed", true},
+		} {
+			sample := row
+			sample.ID = uuid.NewString()
+			sample.RequestID = sample.ID
+			sample.GroupID = filteredGroup
+			sample.BodyBatches, sample.SpanMs = tc.batches, &tc.span
+			sample.Stream, sample.Outcome, sample.Incomplete = tc.stream, tc.outcome, tc.incomplete
+			samples = append(samples, sample)
+		}
+		require.NoError(t, repo.SaveDelivery(ctx, samples, nil, nil))
+		// Insert with the columns present before the migration to verify its default.
+		_, err := db.ExecContext(ctx, `INSERT INTO ops_delivery_requests
+ (id,started_at,ended_at,request_id,platform,group_id,model,outcome,first_ms,span_ms,chars,tokens,unknown_chars,
+  first_chars,first_tokens,attempts,upstream_errors,limited_attempts,incomplete_measurement,stream)
+ VALUES ($1,$2,$3,'legacy','openai',$4,'test-model','completed',99000,2,12,0,12,2,0,1,0,0,false,true)`,
+			uuid.NewString(), row.Started, row.Ended, filteredGroup)
+		require.NoError(t, err)
+		result, err := repo.DeliveryWindow(ctx, &filter, false)
+		require.NoError(t, err)
+		require.EqualValues(t, 1, result.Speed.SampleCount)
+		require.EqualValues(t, 80, *result.Speed.Avg)
+		require.EqualValues(t, 2000, *result.TTFT.Max)
+		models, err := repo.GetOpenAITokenStats(ctx, &service.OpsOpenAITokenStatsFilter{
+			StartTime: filter.StartTime, EndTime: filter.EndTime, Platform: filter.Platform, GroupID: filter.GroupID, TopN: 10,
+		})
+		require.NoError(t, err)
+		require.Len(t, models.Items, 1)
+		require.EqualValues(t, 80, *models.Items[0].P50)
+		require.EqualValues(t, 5, models.Items[0].RequestsWithFirstToken)
 	})
 
 	t.Run("exact percentiles across hours", func(t *testing.T) {
@@ -148,7 +197,7 @@ CREATE TEMP TABLE ops_error_logs (id bigint,created_at timestamptz,request_id te
 				ms = 10000
 			}
 			finished := at.Add(time.Second)
-			samples = append(samples, opsdelivery.Row{ID: uuid.NewString(), Started: at, Ended: &finished, Platform: "anthropic", GroupID: group, Outcome: "completed", FirstMs: &ms})
+			samples = append(samples, opsdelivery.Row{ID: uuid.NewString(), Started: at, Ended: &finished, Platform: "anthropic", GroupID: group, Outcome: "completed", FirstMs: &ms, BodyBatches: 1})
 		}
 		require.NoError(t, repo.SaveDelivery(ctx, samples, nil, cover))
 		result, err := repo.DeliveryWindow(ctx, &service.OpsDashboardFilter{StartTime: longStart, EndTime: longEnd, Platform: "anthropic", GroupID: &group}, false)

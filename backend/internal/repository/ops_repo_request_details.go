@@ -21,7 +21,34 @@ func (r *opsRepository) ListRequestDetails(ctx context.Context, filter *service.
 	conditions := make([]string, 0, 16)
 	args := make([]any, 0, 24)
 
-	measuredTTFT := filter != nil && filter.Sort == "ttft_desc"
+	order := "created_at DESC"
+	var measuredTTFT bool
+	if filter != nil {
+		switch filter.Metric {
+		case "":
+		case "ttft":
+			measuredTTFT = true
+		default:
+			return nil, 0, fmt.Errorf("invalid metric")
+		}
+		switch strings.TrimSpace(strings.ToLower(filter.Sort)) {
+		case "", "created_at_desc":
+		case "created_at_asc":
+			order = "created_at ASC"
+		case "duration_desc":
+			order = "duration_ms DESC NULLS LAST, created_at DESC"
+		case "duration_asc":
+			order = "duration_ms ASC NULLS LAST, created_at DESC"
+		case "ttft_desc":
+			order = "first_token_ms DESC NULLS LAST, created_at DESC"
+			measuredTTFT = true
+		case "ttft_asc":
+			order = "first_token_ms ASC NULLS LAST, created_at DESC"
+			measuredTTFT = true
+		default:
+			return nil, 0, fmt.Errorf("invalid sort")
+		}
+	}
 	if measuredTTFT {
 		startTime, endTime = opsDeliveryTimeBounds(startTime, endTime, false)
 	}
@@ -106,7 +133,8 @@ WITH combined AS (
     ul.api_key_id AS api_key_id,
     ul.account_id AS account_id,
     ul.group_id AS group_id,
-    ul.stream AS stream
+    ul.stream AS stream,
+    ul.id::text AS row_id
   FROM usage_logs ul
   LEFT JOIN groups g ON g.id = ul.group_id
   LEFT JOIN accounts a ON a.id = ul.account_id
@@ -132,7 +160,8 @@ WITH combined AS (
     o.api_key_id AS api_key_id,
     o.account_id AS account_id,
     o.group_id AS group_id,
-    o.stream AS stream
+    o.stream AS stream,
+    o.id::text AS row_id
   FROM ops_error_logs o
   WHERE o.created_at >= $1 AND o.created_at < $2
     AND COALESCE(o.status_code, 0) >= 400
@@ -143,7 +172,7 @@ WITH combined AS (
   SELECT CASE outcome WHEN 'completed' THEN 'success' WHEN 'failed' THEN 'error' ELSE outcome END,
      r.ended_at,r.request_id,r.platform,r.model,round(extract(epoch FROM ended_at-started_at)*1000)::bigint,
      round(first_ms)::bigint,
-    logged.status_code,logged.id,logged.error_phase,logged.severity,logged.error_message,r.user_id,r.api_key_id,r.account_id,nullif(r.group_id,0),r.stream
+    logged.status_code,logged.id,logged.error_phase,logged.severity,logged.error_message,r.user_id,r.api_key_id,r.account_id,nullif(r.group_id,0),r.stream,r.id::text
    FROM ops_delivery_requests r
    JOIN ops_delivery_coverage c ON c.bucket=date_bin('5 seconds',r.ended_at,timestamptz 'epoch')
   LEFT JOIN LATERAL (
@@ -155,7 +184,7 @@ WITH combined AS (
     ORDER BY o.created_at DESC LIMIT 1
   ) logged ON true
    WHERE $3::boolean AND r.ended_at >= $1 AND r.ended_at < $2
-     AND r.first_ms IS NOT NULL AND NOT r.incomplete_measurement
+      AND r.first_ms IS NOT NULL AND ` + deliveryTextSample + `
 )
 `
 
@@ -166,20 +195,6 @@ WITH combined AS (
 			total = 0
 		} else {
 			return nil, 0, err
-		}
-	}
-
-	sort := "ORDER BY created_at DESC"
-	if filter != nil {
-		switch strings.TrimSpace(strings.ToLower(filter.Sort)) {
-		case "", "created_at_desc":
-			// default
-		case "duration_desc":
-			sort = "ORDER BY duration_ms DESC NULLS LAST, created_at DESC"
-		case "ttft_desc":
-			sort = "ORDER BY first_token_ms DESC NULLS LAST, created_at DESC"
-		default:
-			return nil, 0, fmt.Errorf("invalid sort")
 		}
 	}
 
@@ -205,9 +220,9 @@ SELECT
   stream
 FROM combined
 %s
-%s
+ORDER BY %s, kind, row_id
 LIMIT $%d OFFSET $%d
-`, cte, where, sort, len(args)+1, len(args)+2)
+`, cte, where, order, len(args)+1, len(args)+2)
 
 	listArgs := append(append([]any{}, args...), pageSize, offset)
 	rows, err := r.db.QueryContext(ctx, listQuery, listArgs...)

@@ -589,6 +589,7 @@ func (h *OpsHandler) ListRequestDetails(c *gin.Context) {
 	filter.Model = strings.TrimSpace(c.Query("model"))
 	filter.RequestID = strings.TrimSpace(c.Query("request_id"))
 	filter.Query = strings.TrimSpace(c.Query("q"))
+	filter.Metric = strings.TrimSpace(c.Query("metric"))
 	filter.Sort = strings.TrimSpace(c.Query("sort"))
 
 	if v := strings.TrimSpace(c.Query("user_id")); v != "" {

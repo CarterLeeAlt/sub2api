@@ -22,8 +22,11 @@ func (r *opsRepository) SaveDelivery(ctx context.Context, rows []opsdelivery.Row
 		if err != nil {
 			return err
 		}
-		_, err = tx.ExecContext(ctx, `INSERT INTO ops_delivery_requests SELECT * FROM jsonb_to_recordset($1) AS d("ID" uuid,"Started" timestamptz,"Ended" timestamptz,"RequestID" text,"Platform" text,"GroupID" bigint,"Model" text,"Outcome" text,"FirstMs" float8,"SpanMs" float8,"Chars" bigint,"Tokens" bigint,"UnknownChars" bigint,"FirstChars" bigint,"FirstTokens" bigint,"Attempts" int,"UpstreamErrors" int,"LimitedAttempts" int,"Incomplete" boolean,"UserID" bigint,"APIKeyID" bigint,"AccountID" bigint,"Stream" boolean)
- ON CONFLICT(id) DO UPDATE SET ended_at=excluded.ended_at,platform=excluded.platform,group_id=excluded.group_id,model=excluded.model,outcome=excluded.outcome,first_ms=excluded.first_ms,span_ms=excluded.span_ms,chars=excluded.chars,tokens=excluded.tokens,unknown_chars=excluded.unknown_chars,first_chars=excluded.first_chars,first_tokens=excluded.first_tokens,attempts=excluded.attempts,upstream_errors=excluded.upstream_errors,limited_attempts=excluded.limited_attempts,incomplete_measurement=excluded.incomplete_measurement,user_id=excluded.user_id,api_key_id=excluded.api_key_id,account_id=excluded.account_id,stream=excluded.stream`, string(data))
+		_, err = tx.ExecContext(ctx, `INSERT INTO ops_delivery_requests (
+    id,started_at,ended_at,request_id,platform,group_id,model,outcome,first_ms,span_ms,chars,tokens,unknown_chars,
+    first_chars,first_tokens,attempts,upstream_errors,limited_attempts,incomplete_measurement,user_id,api_key_id,account_id,stream,body_batches
+  ) SELECT * FROM jsonb_to_recordset($1) AS d("ID" uuid,"Started" timestamptz,"Ended" timestamptz,"RequestID" text,"Platform" text,"GroupID" bigint,"Model" text,"Outcome" text,"FirstMs" float8,"SpanMs" float8,"Chars" bigint,"Tokens" bigint,"UnknownChars" bigint,"FirstChars" bigint,"FirstTokens" bigint,"Attempts" int,"UpstreamErrors" int,"LimitedAttempts" int,"Incomplete" boolean,"UserID" bigint,"APIKeyID" bigint,"AccountID" bigint,"Stream" boolean,"BodyBatches" int)
+  ON CONFLICT(id) DO UPDATE SET ended_at=excluded.ended_at,platform=excluded.platform,group_id=excluded.group_id,model=excluded.model,outcome=excluded.outcome,first_ms=excluded.first_ms,span_ms=excluded.span_ms,chars=excluded.chars,tokens=excluded.tokens,unknown_chars=excluded.unknown_chars,first_chars=excluded.first_chars,first_tokens=excluded.first_tokens,attempts=excluded.attempts,upstream_errors=excluded.upstream_errors,limited_attempts=excluded.limited_attempts,incomplete_measurement=excluded.incomplete_measurement,user_id=excluded.user_id,api_key_id=excluded.api_key_id,account_id=excluded.account_id,stream=excluded.stream,body_batches=excluded.body_batches`, string(data))
 		if err != nil {
 			return err
 		}
@@ -48,6 +51,9 @@ func (r *opsRepository) SaveDelivery(ctx context.Context, rows []opsdelivery.Row
 }
 
 const deliveryScope = ` AND ($3='' OR r.platform=$3) AND ($4::bigint IS NULL OR r.group_id=$4) `
+
+const deliveryTextSample = `r.body_batches > 0 AND NOT r.incomplete_measurement`
+const deliverySpeedSample = deliveryTextSample + ` AND r.body_batches >= 2 AND r.stream AND r.outcome = 'completed' AND r.span_ms >= 1000 AND r.chars > r.first_chars`
 
 func (r *opsRepository) addDeliveryTrend(ctx context.Context, f *service.OpsDashboardFilter, seconds int, points []*service.OpsThroughputTrendPoint) error {
 	const query = deliverySeries + ` SELECT date_bin(make_interval(secs=>$5),bucket,timestamptz 'epoch'),avg(n)/5.0,CASE WHEN NOT bool_or(missing) THEN avg(CASE WHEN exact THEN tokens ELSE chars END)/5.0 END,bool_or(exact) FROM totals GROUP BY 1 ORDER BY 1`
@@ -119,10 +125,15 @@ const deliverySeries = `WITH covered AS (SELECT bucket FROM ops_delivery_coverag
 func (r *opsRepository) deliverySamples(ctx context.Context, args []any, d *service.DeliveryWindow) (*service.DeliveryWindow, error) {
 	var err error
 	var exact bool
-	const samples = `WITH finished AS (SELECT r.*,extract(epoch from ended_at-started_at)*1000 duration FROM ops_delivery_requests r WHERE ended_at >=$1 AND ended_at<$2 ` + deliveryScope + ` AND EXISTS(SELECT 1 FROM ops_delivery_coverage c WHERE c.bucket=date_bin('5 seconds',r.ended_at,timestamptz 'epoch'))), rates AS (
- SELECT *, coalesce(bool_and(unknown_chars=0) FILTER(WHERE span_ms>0 AND NOT incomplete_measurement) OVER(),false) exact FROM finished), metrics AS (
- SELECT *, CASE WHEN span_ms>0 AND NOT incomplete_measurement THEN (CASE WHEN exact THEN tokens-first_tokens ELSE chars-first_chars END)*1000.0/span_ms END speed,
- CASE WHEN NOT incomplete_measurement THEN first_ms END AS measured_first_ms FROM rates)
+	const samples = `WITH finished AS (
+ SELECT r.*, extract(epoch from ended_at-started_at)*1000 duration,
+        (` + deliverySpeedSample + `) AS measured_speed,
+        CASE WHEN ` + deliveryTextSample + ` THEN first_ms END AS measured_first_ms
+ FROM ops_delivery_requests r WHERE ended_at >=$1 AND ended_at<$2 ` + deliveryScope + ` AND EXISTS(SELECT 1 FROM ops_delivery_coverage c WHERE c.bucket=date_bin('5 seconds',r.ended_at,timestamptz 'epoch'))
+), rates AS (
+ SELECT *, coalesce(bool_and(unknown_chars=0) FILTER(WHERE measured_speed) OVER(),false) exact FROM finished
+), metrics AS (
+ SELECT *, CASE WHEN measured_speed THEN (CASE WHEN exact THEN tokens-first_tokens ELSE chars-first_chars END)*1000.0/span_ms END speed FROM rates)
  SELECT count(*) FILTER(WHERE outcome='completed'),count(*) FILTER(WHERE outcome='failed'),count(*) FILTER(WHERE outcome='limited'),count(*) FILTER(WHERE outcome='cancelled'),coalesce(sum(attempts),0),coalesce(sum(upstream_errors),0),coalesce(sum(limited_attempts),0),coalesce(bool_or(incomplete_measurement),false),coalesce(bool_or(exact),false),count(speed),
  percentile_cont(.05) within group(order by speed),percentile_cont(.1) within group(order by speed),percentile_cont(.5) within group(order by speed),avg(speed),
   round(percentile_cont(.5) within group(order by measured_first_ms))::int,round(percentile_cont(.9) within group(order by measured_first_ms))::int,round(percentile_cont(.95) within group(order by measured_first_ms))::int,round(percentile_cont(.99) within group(order by measured_first_ms))::int,round(avg(measured_first_ms))::int,round(max(measured_first_ms))::int,

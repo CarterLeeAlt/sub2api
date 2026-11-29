@@ -62,7 +62,9 @@ type OpsRequestDetailFilter struct {
 	MinDurationMs *int
 	MaxDurationMs *int
 
-	// Sort: created_at_desc (default), duration_desc or ttft_desc.
+	// Metric: ttft selects the dashboard's measured TTFT samples.
+	Metric string
+	// Sort: created_at_desc (default), created_at_asc, duration_asc/desc or ttft_asc/desc.
 	Sort string
 
 	Page     int

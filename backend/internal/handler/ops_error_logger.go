@@ -806,7 +806,29 @@ func (w *opsCaptureWriter) Flush() {
 	}
 	state.mu.Unlock()
 	defer finishDelegatedCall(state)
-	rw.Flush()
+	if w.delivery == nil {
+		rw.Flush()
+		return
+	}
+	w.deliveryMu.Lock()
+	defer w.deliveryMu.Unlock()
+	w.flushDelivery(rw)
+}
+
+func (w *opsCaptureWriter) flushDelivery(rw gin.ResponseWriter) {
+	if writer, ok := rw.(interface{ Unwrap() http.ResponseWriter }); ok {
+		// Gin flushes its underlying writer and discards the error. Keep its
+		// header bookkeeping and take the error from the underlying writer.
+		rw.WriteHeaderNow()
+		if err := http.NewResponseController(writer.Unwrap()).Flush(); err != nil {
+			w.deliveryFailed = true
+		}
+	} else {
+		rw.Flush()
+	}
+	if !w.deliveryFailed {
+		w.delivery.Flush(time.Now())
+	}
 }
 func (w *opsCaptureWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	state, rw := w.beginDelegatedCall()
@@ -846,6 +868,10 @@ func (w *opsCaptureWriter) Write(b []byte) (int, error) {
 	}
 	state.mu.Unlock()
 	defer finishDelegatedCall(state)
+	if w.delivery != nil {
+		w.deliveryMu.Lock()
+		defer w.deliveryMu.Unlock()
+	}
 	n, err := rw.Write(b)
 	w.observeDelivery(rw, b, n, err)
 	return n, err
@@ -861,6 +887,10 @@ func (w *opsCaptureWriter) WriteString(s string) (int, error) {
 	}
 	state.mu.Unlock()
 	defer finishDelegatedCall(state)
+	if w.delivery != nil {
+		w.deliveryMu.Lock()
+		defer w.deliveryMu.Unlock()
+	}
 	n, err := rw.WriteString(s)
 	if w.delivery != nil {
 		w.observeDelivery(rw, []byte(s), n, err)
@@ -872,10 +902,9 @@ func (w *opsCaptureWriter) observeDelivery(rw gin.ResponseWriter, b []byte, n in
 	if w.delivery == nil {
 		return
 	}
-	w.deliveryMu.Lock()
-	defer w.deliveryMu.Unlock()
-	if err != nil {
+	if err != nil || n != len(b) {
 		w.deliveryFailed = true
+		w.delivery.Session.Missing()
 	}
 	if n > 0 && rw.Status() < 400 {
 		w.delivery.Write(time.Now(), rw.Header().Get("Content-Type"), b[:n])
@@ -1143,18 +1172,26 @@ func OpsErrorLoggerMiddleware(ops *service.OpsService) gin.HandlerFunc {
 				w.deliveryMu.Lock()
 				defer w.deliveryMu.Unlock()
 				if p := recover(); p != nil {
+					w.delivery.Finish()
 					session.Finish(time.Now(), "failed")
 					panic(p)
 				}
 				streamFailure := len(service.GetOpsStreamErrors(c)) > 0
-				outcome := w.delivery.Outcome(originalWriter.Status(), w.deliveryFailed || errors.Is(ctx.Err(), context.Canceled), service.HasOpsClientBusinessLimited(c), streamFailure || ws)
+				canceled := w.deliveryFailed || errors.Is(ctx.Err(), context.Canceled)
+				if !canceled && w.delivery.HasPendingText() {
+					w.flushDelivery(originalWriter)
+					canceled = w.deliveryFailed
+				}
+				outcome := w.delivery.Outcome(originalWriter.Status(), canceled, service.HasOpsClientBusinessLimited(c), streamFailure || ws)
+				finishedAt := time.Now()
+				w.delivery.Finish()
 				if w.delivery.ImageOnly && outcome == "completed" && originalWriter.Status() == http.StatusOK && !c.GetBool(opsImageDeliveredKey) {
 					outcome = "failed"
 				}
 				if outcome == "failed" && (w.delivery.StreamFailed() || streamFailure) {
 					session.FailAttempt(0)
 				}
-				session.Finish(time.Now(), outcome)
+				session.Finish(finishedAt, outcome)
 			}()
 		}
 		w.setContext(c)

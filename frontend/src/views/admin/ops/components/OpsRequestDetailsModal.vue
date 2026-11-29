@@ -4,16 +4,17 @@ import { useMediaQuery } from '@vueuse/core'
 import { useI18n } from 'vue-i18n'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import Pagination from '@/components/common/Pagination.vue'
+import Icon from '@/components/icons/Icon.vue'
 import { useClipboard } from '@/composables/useClipboard'
 import { useAppStore } from '@/stores'
-import { opsAPI, type OpsRequestDetailsParams, type OpsRequestDetail } from '@/api/admin/ops'
+import { opsAPI, type OpsRequestDetailsParams, type OpsRequestDetailsSort, type OpsRequestDetail } from '@/api/admin/ops'
 import { parseTimeRangeMinutes, formatDateTime } from '../utils/opsFormatters'
 import { getAccountNameMap } from '../utils/accountNameMap'
 
 export interface OpsRequestDetailsPreset {
   title: string
   kind?: OpsRequestDetailsParams['kind']
-  sort?: OpsRequestDetailsParams['sort']
+  metric?: OpsRequestDetailsParams['metric']
   min_duration_ms?: number
   max_duration_ms?: number
 }
@@ -49,12 +50,36 @@ const items = ref<OpsRequestDetail[]>([])
 const total = ref(0)
 const page = ref(1)
 const pageSize = ref(10)
+const sort = ref<OpsRequestDetailsSort>('created_at_desc')
 const accountNameById = ref<Map<number, string>>(new Map())
+let requestSequence = 0
 
 const close = () => emit('update:modelValue', false)
 
-const showTTFT = computed(() => props.preset.sort === 'ttft_desc')
+const showTTFT = computed(() => props.preset.metric === 'ttft')
 const latencyLabel = computed(() => t(showTTFT.value ? 'admin.ops.ttftLabel' : 'admin.ops.requestDetails.table.duration'))
+const latencyColumn = computed(() => showTTFT.value ? 'ttft' : 'duration')
+
+type SortColumn = 'created_at' | 'ttft' | 'duration'
+
+function sortDirection(column: SortColumn) {
+  if (sort.value === `${column}_asc`) return 'ascending'
+  if (sort.value === `${column}_desc`) return 'descending'
+  return undefined
+}
+
+function sortIcon(column: SortColumn) {
+  const direction = sortDirection(column)
+  if (direction === 'ascending') return 'chevronUp'
+  if (direction === 'descending') return 'chevronDown'
+  return 'arrowsUpDown'
+}
+
+function handleSort(column: SortColumn) {
+  sort.value = sortDirection(column) === 'descending' ? `${column}_asc` : `${column}_desc`
+  page.value = 1
+  fetchData()
+}
 
 function formatLatency(row: OpsRequestDetail): string {
   const value = showTTFT.value ? row.first_token_ms : row.duration_ms
@@ -88,6 +113,7 @@ function buildTimeParams(): Pick<OpsRequestDetailsParams, 'start_time' | 'end_ti
 
 const fetchData = async () => {
   if (!props.modelValue) return
+  const request = ++requestSequence
   loading.value = true
   try {
     const params: OpsRequestDetailsParams = {
@@ -95,7 +121,8 @@ const fetchData = async () => {
       page: page.value,
       page_size: pageSize.value,
       kind: props.preset.kind ?? 'all',
-      sort: props.preset.sort ?? 'created_at_desc'
+      metric: props.preset.metric,
+      sort: sort.value,
     }
 
     const platform = (props.platform || '').trim()
@@ -106,33 +133,25 @@ const fetchData = async () => {
     if (typeof props.preset.max_duration_ms === 'number') params.max_duration_ms = props.preset.max_duration_ms
 
     const res = await opsAPI.listRequestDetails(params)
+    if (request !== requestSequence) return
     items.value = res.items || []
     total.value = res.total || 0
     refreshAccountNames()
   } catch (e: any) {
+    if (request !== requestSequence) return
     console.error('[OpsRequestDetailsModal] Failed to fetch request details', e)
     appStore.showError(e?.message || t('admin.ops.requestDetails.failedToLoad'))
     items.value = []
     total.value = 0
   } finally {
-    loading.value = false
+    if (request === requestSequence) loading.value = false
   }
 }
 
 watch(
-  () => props.modelValue,
-  (open) => {
-    if (open) {
-      if (props.resumeState) return
-      page.value = 1
-      pageSize.value = 10
-      fetchData()
-    }
-  }
-)
-
-watch(
   () => [
+    props.modelValue,
+    props.preset.metric,
     props.windowStart,
     props.windowEnd,
     props.timeRange,
@@ -141,12 +160,18 @@ watch(
     props.platform,
     props.groupId,
     props.preset.kind,
-    props.preset.sort,
     props.preset.min_duration_ms,
     props.preset.max_duration_ms
-  ],
-  () => {
-    if (!props.modelValue) return
+  ] as const,
+  ([open, metric], [wasOpen, previousMetric]) => {
+    if (!open) {
+      requestSequence++
+      loading.value = false
+      return
+    }
+    if (!wasOpen && props.resumeState) return
+    if (!wasOpen) pageSize.value = 10
+    if (!wasOpen || metric !== previousMetric) sort.value = 'created_at_desc'
     page.value = 1
     fetchData()
   }
@@ -242,6 +267,19 @@ function accountLabel(row: OpsRequestDetail): string {
           </div>
 
           <div v-else class="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-gray-200 dark:border-dark-700">
+            <div v-if="!isDesktopViewport" class="flex flex-wrap gap-x-4 gap-y-2 border-b border-gray-200 px-4 py-2 dark:border-dark-700">
+              <button
+                v-for="column in (['created_at', latencyColumn] as const)"
+                :key="column"
+                type="button"
+                class="inline-flex items-center gap-1 text-xs font-semibold text-gray-600 hover:text-primary-600 dark:text-gray-300"
+                :aria-pressed="!!sortDirection(column)"
+                @click="handleSort(column)"
+              >
+                {{ column === 'created_at' ? t('admin.ops.requestDetails.table.time') : latencyLabel }}
+                <Icon :name="sortIcon(column)" size="xs" aria-hidden="true" />
+              </button>
+            </div>
             <div class="min-h-0 flex-1 overflow-auto">
               <div v-if="!isDesktopViewport" class="divide-y divide-gray-100 dark:divide-dark-800">
                 <div v-for="(row, idx) in items" :key="idx" class="space-y-2 p-4">
@@ -283,8 +321,11 @@ function accountLabel(row: OpsRequestDetail): string {
               <table v-else class="min-w-full divide-y divide-gray-200 dark:divide-dark-700">
                 <thead class="sticky top-0 z-10 bg-gray-50 dark:bg-dark-900">
                 <tr>
-                  <th class="px-4 py-3 text-left text-[11px] font-bold uppercase tracking-wider text-gray-500 dark:text-gray-400">
-                    {{ t('admin.ops.requestDetails.table.time') }}
+                  <th scope="col" :aria-sort="sortDirection('created_at')" class="px-4 py-3 text-left text-[11px] font-bold uppercase tracking-wider text-gray-500 dark:text-gray-400">
+                    <button type="button" class="inline-flex items-center gap-1 whitespace-nowrap uppercase hover:text-primary-600" @click="handleSort('created_at')">
+                      {{ t('admin.ops.requestDetails.table.time') }}
+                      <Icon :name="sortIcon('created_at')" size="xs" aria-hidden="true" />
+                    </button>
                   </th>
                   <th class="px-4 py-3 text-left text-[11px] font-bold uppercase tracking-wider text-gray-500 dark:text-gray-400">
                     {{ t('admin.ops.requestDetails.table.kind') }}
@@ -298,8 +339,11 @@ function accountLabel(row: OpsRequestDetail): string {
                   <th class="px-4 py-3 text-left text-[11px] font-bold uppercase tracking-wider text-gray-500 dark:text-gray-400">
                     {{ t('admin.ops.requestDetails.table.account') }}
                   </th>
-                  <th class="px-4 py-3 text-left text-[11px] font-bold uppercase tracking-wider text-gray-500 dark:text-gray-400">
-                    {{ latencyLabel }}
+                  <th scope="col" :aria-sort="sortDirection(latencyColumn)" class="px-4 py-3 text-left text-[11px] font-bold uppercase tracking-wider text-gray-500 dark:text-gray-400">
+                    <button type="button" class="inline-flex items-center gap-1 whitespace-nowrap uppercase hover:text-primary-600" @click="handleSort(latencyColumn)">
+                      {{ latencyLabel }}
+                      <Icon :name="sortIcon(latencyColumn)" size="xs" aria-hidden="true" />
+                    </button>
                   </th>
                   <th class="px-4 py-3 text-left text-[11px] font-bold uppercase tracking-wider text-gray-500 dark:text-gray-400">
                     {{ t('admin.ops.requestDetails.table.status') }}

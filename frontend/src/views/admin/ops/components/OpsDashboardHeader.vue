@@ -1267,7 +1267,7 @@ function handleToolbarRefresh() {
               class="text-[10px] font-bold text-blue-500 hover:underline"
               type="button"
               :disabled="loading || ttftP99Ms == null"
-              @click="openDetails({ title: t('admin.ops.ttftLabel'), sort: 'ttft_desc' })"
+              @click="openDetails({ title: t('admin.ops.ttftLabel'), metric: 'ttft' })"
             >
               {{ t('admin.ops.requestDetails.details') }}
             </button>

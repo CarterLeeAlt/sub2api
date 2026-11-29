@@ -397,8 +397,7 @@ const errorDetailsType = ref<'request' | 'upstream'>('request')
 const showRequestDetails = ref(false)
 const requestDetailsPreset = ref<OpsRequestDetailsPreset>({
   title: '',
-  kind: 'all',
-  sort: 'created_at_desc'
+  kind: 'all'
 })
 
 // 记录单条错误详情来自哪个列表，便于"返回列表"时重新打开对应弹窗并保留状态。
@@ -475,8 +474,7 @@ function handleThroughputSelectGroup(nextGroupId: number) {
 function handleOpenRequestDetails(preset?: OpsRequestDetailsPreset) {
   const basePreset: OpsRequestDetailsPreset = {
     title: t('admin.ops.requestDetails.title'),
-    kind: 'all',
-    sort: 'created_at_desc'
+    kind: 'all'
   }
 
   requestDetailsPreset.value = { ...basePreset, ...(preset ?? {}) }

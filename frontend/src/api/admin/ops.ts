@@ -142,7 +142,7 @@ export interface OpsThroughputTrendResponse {
 
 export type OpsRequestKind = 'success' | 'error' | 'active' | 'cancelled' | 'limited'
 export type OpsRequestDetailsKind = 'success' | 'error' | 'all'
-export type OpsRequestDetailsSort = 'created_at_desc' | 'duration_desc' | 'ttft_desc'
+export type OpsRequestDetailsSort = `${'created_at' | 'duration' | 'ttft'}_${'asc' | 'desc'}`
 
 export interface OpsRequestDetail {
   kind: OpsRequestKind
@@ -189,6 +189,7 @@ export interface OpsRequestDetailsParams {
   min_duration_ms?: number
   max_duration_ms?: number
 
+  metric?: 'ttft'
   sort?: OpsRequestDetailsSort
 
   page?: number

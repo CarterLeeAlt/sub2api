@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/Wei-Shaw/sub2api/internal/pkg/opsdelivery"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
@@ -32,24 +31,29 @@ func (r *opsRepository) GetOpenAITokenStats(ctx context.Context, filter *service
 		GroupID:   filter.GroupID,
 	}
 
-	baseArgs := []any{dashboardFilter.StartTime.Truncate(opsdelivery.Window), dashboardFilter.EndTime.Truncate(opsdelivery.Window), dashboardFilter.Platform, dashboardFilter.GroupID}
+	start, end := opsDeliveryTimeBounds(dashboardFilter.StartTime, dashboardFilter.EndTime, false)
+	baseArgs := []any{start, end, dashboardFilter.Platform, dashboardFilter.GroupID}
 	next := 5
 
 	baseCTE := `
 WITH covered AS (SELECT bucket FROM ops_delivery_coverage WHERE bucket >= $1 AND bucket < $2), events AS (
- SELECT r.model,1 n,0 chars,0 tokens,0 unknown,NULL::float8 first_ms,NULL::float8 duration,NULL::float8 char_rate,NULL::float8 token_rate,false missing
+ SELECT r.model,1 n,0 chars,0 tokens,0 unknown,NULL::float8 first_ms,NULL::float8 duration,NULL::float8 char_rate,NULL::float8 token_rate
  FROM ops_delivery_requests r JOIN covered ON bucket=date_bin('5 seconds',started_at,timestamptz 'epoch') WHERE started_at >= $1 AND started_at < $2 ` + deliveryScope + `
  UNION ALL
- SELECT r.model,0,b.chars,b.tokens,b.unknown_chars,NULL,NULL,NULL,NULL,r.incomplete_measurement
+ SELECT r.model,0,b.chars,b.tokens,b.unknown_chars,NULL,NULL,NULL,NULL
  FROM ops_delivery_buckets b JOIN covered USING(bucket) JOIN ops_delivery_requests r ON r.id=b.id WHERE b.bucket >= $1 AND b.bucket < $2 ` + deliveryScope + `
  UNION ALL
- SELECT r.model,0,0,0,0,first_ms,extract(epoch FROM ended_at-started_at)*1000,(chars-first_chars)*1000.0/nullif(span_ms,0),CASE WHEN unknown_chars=0 THEN (tokens-first_tokens)*1000.0/nullif(span_ms,0) END,r.incomplete_measurement
+ SELECT r.model,0,0,0,0,
+  CASE WHEN ` + deliveryTextSample + ` THEN first_ms END,
+  extract(epoch FROM ended_at-started_at)*1000,
+  CASE WHEN ` + deliverySpeedSample + ` THEN (chars-first_chars)*1000.0/span_ms END,
+  CASE WHEN ` + deliverySpeedSample + ` AND unknown_chars=0 THEN (tokens-first_tokens)*1000.0/span_ms END
  FROM ops_delivery_requests r JOIN covered ON bucket=date_bin('5 seconds',ended_at,timestamptz 'epoch') WHERE ended_at >= $1 AND ended_at < $2 ` + deliveryScope + `
 ), stats AS (
- SELECT model,sum(n) request_count,CASE WHEN NOT bool_or(missing) THEN percentile_cont(.5) within group(order by token_rate) END token_p50,
- CASE WHEN NOT bool_or(missing) THEN percentile_cont(.5) within group(order by char_rate) END char_p50, count(token_rate)=count(char_rate) exact_speed,
- avg(first_ms) avg_first_token_ms,CASE WHEN NOT bool_or(missing) THEN sum(tokens) END output_tokens,
- CASE WHEN NOT bool_or(missing) THEN sum(chars) END output_chars,sum(unknown)=0 AND sum(chars)>0 exact_output,
+ SELECT model,sum(n) request_count,percentile_cont(.5) within group(order by token_rate) token_p50,
+  percentile_cont(.5) within group(order by char_rate) char_p50, count(token_rate)>0 AND count(token_rate)=count(char_rate) exact_speed,
+  avg(first_ms) avg_first_token_ms,sum(tokens) output_tokens,
+  sum(chars) output_chars,sum(unknown)=0 AND sum(chars)>0 exact_output,
  coalesce(round(avg(duration)),0)::bigint avg_duration_ms,count(first_ms) requests_with_first_token FROM events GROUP BY model)
 `
 

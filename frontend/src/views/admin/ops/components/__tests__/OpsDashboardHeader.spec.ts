@@ -82,7 +82,7 @@ describe('OpsDashboardHeader historical coverage', () => {
     expect(wrapper.get('[data-testid="output-tps-p50"]').text()).toBe('55.0')
     expect(wrapper.get('[data-testid="ops-ttft-card"]').text()).toContain('233')
     await wrapper.get('[data-testid="ops-ttft-card"] button').trigger('click')
-    expect(wrapper.emitted('openRequestDetails')).toEqual([[{ title: 'admin.ops.ttftLabel', sort: 'ttft_desc' }]])
+    expect(wrapper.emitted('openRequestDetails')).toEqual([[{ title: 'admin.ops.ttftLabel', metric: 'ttft' }]])
 
     await wrapper.setProps({ overview: { ...overview, delivery: { ...delivery, output: 0, speed: { sample_count: 0 }, ttft: {} } } })
     expect(wrapper.get('[data-testid="output-tps-p50"]').text()).toBe('—')
@@ -131,7 +131,7 @@ describe('OpsDashboardHeader historical coverage', () => {
     await sla.get('button').trigger('click')
     expect(wrapper.emitted('openErrorDetails')).toEqual([['request']])
     await wrapper.get('[data-testid="ops-ttft-card"] button').trigger('click')
-    expect(wrapper.emitted('openRequestDetails')).toEqual([[{ title: 'admin.ops.ttftLabel', sort: 'ttft_desc' }]])
+    expect(wrapper.emitted('openRequestDetails')).toEqual([[{ title: 'admin.ops.ttftLabel', metric: 'ttft' }]])
     wrapper.unmount()
   })
 
