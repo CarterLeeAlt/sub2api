@@ -33,7 +33,7 @@ func (s *OpenAIGatewayService) ForwardAsAnthropic(
 	promptCacheKey string,
 	defaultMappedModel string,
 ) (forwardResult *OpenAIForwardResult, forwardErr error) {
-	finishUsage, captureErr := s.captureOpenAIUsage(ctx, c, account)
+	ctx, finishUsage, captureErr := s.captureOpenAIUsage(ctx, c, account)
 	if captureErr != nil {
 		return nil, captureErr
 	}

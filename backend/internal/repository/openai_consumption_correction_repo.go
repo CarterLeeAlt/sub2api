@@ -32,14 +32,15 @@ type OpenAIConsumptionEvidence struct {
 }
 
 type OpenAIConsumptionCorrectionRow struct {
-	RequestID    string  `json:"request_id"`
-	InvocationID string  `json:"invocation_id,omitempty"`
-	APIKeyID     int64   `json:"api_key_id"`
-	AccountID    int64   `json:"account_id"`
-	Source       string  `json:"source"`
-	Status       string  `json:"status"`
-	CostUSD      float64 `json:"cost_usd"`
-	Reason       string  `json:"reason,omitempty"`
+	RequestID    string   `json:"request_id"`
+	InvocationID string   `json:"invocation_id,omitempty"`
+	APIKeyID     int64    `json:"api_key_id"`
+	AccountID    int64    `json:"account_id"`
+	Source       string   `json:"source"`
+	Status       string   `json:"status"`
+	CostUSD      float64  `json:"cost_usd"`
+	KnownCostUSD *float64 `json:"known_cost_usd,omitempty"`
+	Reason       string   `json:"reason,omitempty"`
 }
 
 type OpenAIConsumptionCorrectionReport struct {
@@ -283,6 +284,17 @@ func CorrectOpenAIConsumption(ctx context.Context, db *sql.DB, options OpenAICon
 		}
 		if seen["request:"+item.key] || (entry.InvocationID != "" && seen["invocation:"+entry.InvocationID]) {
 			row.Status, row.CostUSD = "duplicate_evidence", 0
+		} else if entry.Status != "complete" {
+			// A partial meter is useful evidence, but is never an importable full
+			// historical bill, even when --apply was explicitly requested.
+			row.Status, row.CostUSD = "partial_preview", 0
+			knownCost := entry.CostUSD
+			row.KnownCostUSD = &knownCost
+			row.Reason = "known components only; unknown usage remains a gap and no statistics are written"
+			seen["request:"+item.key] = true
+			if entry.InvocationID != "" {
+				seen["invocation:"+entry.InvocationID] = true
+			}
 		} else if exists {
 			row.Status, row.CostUSD = "already_recorded", 0
 		} else {
@@ -319,7 +331,7 @@ func CorrectOpenAIConsumption(ctx context.Context, db *sql.DB, options OpenAICon
 				logs[item.key] = "outside_interval"
 			}
 		case "duplicate_evidence":
-			if logs[item.key] == "unverifiable" {
+			if logs[item.key] == "unverifiable" && command.OpenAIConsumption.Status == "complete" {
 				logs[item.key] = "eligible"
 			}
 		case "already_recorded":

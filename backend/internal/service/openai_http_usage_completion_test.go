@@ -162,7 +162,7 @@ func TestOpenAIHTTPUsageCompletionBeforeClientWrite(t *testing.T) {
 						writer := &openAICompletionSlowWriter{ResponseWriter: c.Writer, fail: failWrite}
 						c.Writer = writer
 						account := newOpenAIImageGenerationControlTestAccount()
-						finish, err := s.captureOpenAIUsage(t.Context(), c, account)
+						_, finish, err := s.captureOpenAIUsage(t.Context(), c, account)
 						require.NoError(t, err)
 						at := time.Now()
 						contentType := "text/event-stream"
@@ -199,7 +199,7 @@ func TestOpenAIHTTPUsageCompletionMissingTerminalKeepsCost(t *testing.T) {
 			s.billingService = billing
 			c, _ := newOpenAIImageGenerationControlTestContext(true, "partial")
 			account := newOpenAIImageGenerationControlTestAccount()
-			finish, err := s.captureOpenAIUsage(t.Context(), c, account)
+			_, finish, err := s.captureOpenAIUsage(t.Context(), c, account)
 			require.NoError(t, err)
 			contentType := "text/event-stream"
 			if path.json {

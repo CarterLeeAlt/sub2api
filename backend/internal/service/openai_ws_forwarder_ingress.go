@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/requestmodel"
 	coderws "github.com/coder/websocket"
@@ -100,7 +101,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		copy.Credentials = owner.Credentials
 		consumptionAccount = &copy
 	}
-	hooks, finishConsumption, captureErr := s.openAIConsumptionHooks(ctx, consumptionAccount, hooks)
+	ctx, hooks, finishConsumption, captureErr := s.openAIConsumptionHooks(ctx, consumptionAccount, hooks)
 	if captureErr != nil {
 		return captureErr
 	}
@@ -1104,7 +1105,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			clientDisconnected = true
 			clientDisconnectDrainStartedAt = time.Now()
 			if !upstreamReadDetached {
-				upstreamReadCtx = context.WithoutCancel(ctx)
+				upstreamReadCtx = httputil.DetachUpstreamContext(ctx)
 				upstreamReadDetached = true
 			}
 			logOpenAIWSModeInfo(

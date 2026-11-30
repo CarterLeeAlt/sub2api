@@ -46,11 +46,13 @@ describe('UsageProgressBar', () => {
     expect(estimatedCost.attributes('title')).toBe('admin.accounts.usageWindow.estimatedTotalCostTooltip')
   })
 
-  it.each(['ready', 'collecting', 'pending', 'historical'])('官方额度展示 %s 的范围、覆盖与缺口', (status) => {
+  it.each(['ready', 'collecting', 'pending', 'historical'])('保持原统计行，将 %s 的估算范围与缺口放入悬停提示', (status) => {
     const priced = status === 'ready' || status === 'historical'
     const wrapper = mount(UsageProgressBar, {
       props: {
         label: '7d', utilization: 60, color: 'emerald',
+        windowStats: { requests: 12, tokens: 100, cost: 12.34, user_cost: 5.6 },
+        estimatedTotalCost: priced ? 50 : undefined,
         officialQuota: {
           status, reason: status === 'pending' ? 'pending_usage' : status === 'ready' ? '' : 'insufficient_samples',
           total_usd: priced ? 50 : undefined, lower_usd: priced ? 47.62 : undefined, upper_usd: priced ? 52.63 : undefined,
@@ -60,14 +62,51 @@ describe('UsageProgressBar', () => {
         }
       }
     })
-    const text = wrapper.get('[data-test="official-quota"]').text()
-    expect(text).toContain('officialWindowCost')
-    expect(text.includes('officialCapacityRange')).toBe(priced)
-    expect(text.includes('officialCapacityHistorical')).toBe(status === 'historical')
-    expect(text.includes('pending_usage')).toBe(status === 'pending')
-    expect(text.includes('officialConsumptionIncomplete')).toBe(status === 'pending')
-    expect(text.includes('quotaObservedAt')).toBe(priced)
-    expect(wrapper.find('[data-test="estimated-total-cost"]').exists()).toBe(false)
+    const title = wrapper.attributes('title')
+    expect(title).toContain('officialWindowCost')
+    expect(title.includes('officialCapacityRange')).toBe(priced)
+    expect(title.includes('officialCapacityHistorical')).toBe(status === 'historical')
+    expect(title.includes('pending_usage')).toBe(status === 'pending')
+    expect(title.includes('officialConsumptionIncomplete')).toBe(status === 'pending')
+    expect(title).toContain('quotaObservedAt')
+    expect(wrapper.text()).toContain('12 req')
+    expect(wrapper.text()).toContain('A $12.34')
+    expect(wrapper.text()).toContain('U $5.60')
+    expect(wrapper.text()).not.toContain('officialWindowCost')
+    expect(wrapper.text()).not.toContain('pending_usage')
+    expect(wrapper.find('details').exists()).toBe(false)
+    expect(wrapper.find('[data-test="estimated-total-cost"]').exists()).toBe(priced)
+    if (priced) {
+      expect(wrapper.get('[data-test="estimated-total-cost"]').text()).toBe('T $50.00')
+      expect(wrapper.get('[data-test="estimated-total-cost"]').attributes('title')).toBe(title)
+    }
+    wrapper.unmount()
+  })
+
+  it('三次低增量观测的 T 照常显示，尚不可确定的区间上限在提示中说明', () => {
+    const wrapper = mount(UsageProgressBar, {
+      props: {
+        label: '7d', utilization: 41, color: 'emerald',
+        windowStats: { requests: 3, tokens: 100, cost: 0.5 }, estimatedTotalCost: 50,
+        officialQuota: { status: 'ready', reason: 'low_percent_delta', total_usd: 50, lower_usd: 25,
+          samples: 3, percent_delta: 1, cost_delta_usd: 0.5, window_cost_usd: 0.5, window_requests: 3, incomplete_requests: 0 }
+      }
+    })
+    expect(wrapper.get('[data-test="estimated-total-cost"]').text()).toBe('T $50.00')
+    expect(wrapper.attributes('title')).toContain('officialCapacityLowerBound')
+    expect(wrapper.attributes('title')).toContain('low_percent_delta')
+    expect(wrapper.text()).not.toContain('Infinity')
+    wrapper.unmount()
+  })
+
+  it.each([undefined, null, { requests: 0, tokens: 0, cost: 0 }])('日志统计缺失或清空时保留后端 T，不虚构 req/A/U', (windowStats) => {
+    const wrapper = mount(UsageProgressBar, {
+      props: { label: '7d', utilization: 40, color: 'emerald', windowStats, estimatedTotalCost: 50 }
+    })
+    expect(wrapper.get('[data-test="estimated-total-cost"]').text()).toBe('T $50.00')
+    expect(wrapper.text()).not.toContain('req')
+    expect(wrapper.text()).not.toContain('A $')
+    expect(wrapper.text()).not.toContain('U $')
     wrapper.unmount()
   })
 

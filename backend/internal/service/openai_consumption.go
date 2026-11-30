@@ -4,10 +4,13 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"maps"
 	"net/http"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 )
 
 // OpenAIConsumption is frozen alongside the settlement command. It contains no
@@ -24,9 +27,13 @@ type OpenAIConsumption struct {
 	Parts          []OpenAIConsumptionPart `json:"parts"`
 }
 
-func (s *OpenAIGatewayService) openAIConsumptionHooks(ctx context.Context, account *Account, hooks *OpenAIWSIngressHooks) (*OpenAIWSIngressHooks, func(), error) {
+func (s *OpenAIGatewayService) openAIConsumptionHooks(ctx context.Context, account *Account, hooks *OpenAIWSIngressHooks) (context.Context, *OpenAIWSIngressHooks, func(), error) {
 	if account == nil || !account.IsOpenAI() {
-		return hooks, func() {}, nil
+		return ctx, hooks, func() {}, nil
+	}
+	ctx, release, err := s.openAIConsumptionContext(ctx, account)
+	if err != nil {
+		return ctx, nil, nil, err
 	}
 	next := OpenAIWSIngressHooks{}
 	if hooks != nil {
@@ -42,7 +49,8 @@ func (s *OpenAIGatewayService) openAIConsumptionHooks(ctx context.Context, accou
 	started := time.Now()
 	firstID, err := s.beginOpenAIConsumption(ctx, account, identity, started)
 	if err != nil {
-		return nil, nil, err
+		release()
+		return ctx, nil, nil, err
 	}
 	firstSnapshot, firstCapturedAt := s.billingService.OpenAIPriceSnapshot(), time.Now()
 	prices := map[int]turnPrice{1: {at: firstCapturedAt, snapshot: firstSnapshot, id: firstID}}
@@ -101,7 +109,8 @@ func (s *OpenAIGatewayService) openAIConsumptionHooks(ctx context.Context, accou
 			after(turn, result, turnErr)
 		}
 	}
-	return &next, func() {
+	return ctx, &next, func() {
+		defer release()
 		mu.Lock()
 		pending := prices
 		prices = map[int]turnPrice{}
@@ -113,14 +122,16 @@ func (s *OpenAIGatewayService) openAIConsumptionHooks(ctx context.Context, accou
 }
 
 type OpenAIConsumptionPart struct {
-	Source       string              `json:"source"`
-	Model        string              `json:"model"`
-	ServiceTier  string              `json:"service_tier"`
-	Usage        OpenAIUsage         `json:"usage"`
-	Price        *PlatformModelPrice `json:"price,omitempty"`
-	PriceVersion string              `json:"price_version"`
-	Status       string              `json:"status"`
-	CostUSD      float64             `json:"cost_usd"`
+	Source       string                       `json:"source"`
+	Model        string                       `json:"model"`
+	ServiceTier  string                       `json:"service_tier"`
+	Usage        OpenAIUsage                  `json:"usage"`
+	Price        *PlatformModelPrice          `json:"price,omitempty"`
+	PriceVersion string                       `json:"price_version"`
+	Status       string                       `json:"status"`
+	CostUSD      float64                      `json:"cost_usd"`
+	ToolUsage    *openai.ImageToolUsage       `json:"tool_usage,omitempty"`
+	Components   []OpenAIConsumptionComponent `json:"components,omitempty"`
 }
 
 // OfficialConsumptionStats describes the retained, priced portion only. Missing
@@ -149,15 +160,6 @@ func meteredOpenAIHTTPFailure(account *Account, response *http.Response, body []
 	observer := &upstreamResponseModelObserver{}
 	observer.ObserveOpenAI(body, "response.failed")
 	return &OpenAIForwardResult{RequestID: response.Header.Get("x-request-id"), Usage: usage, Model: model, UpstreamModel: model, UpstreamHeaders: response.Header, ResponseHeaders: response.Header.Clone(), UpstreamTerminalEvent: "response.failed", UpstreamResponseModel: observer.Model(), UpstreamResponseServiceTier: observer.ServiceTier(), UsageCompletedAt: time.Now()}
-}
-
-func openAIImageToolTokens(usage *OpenAIUsage) (UsageTokens, bool) {
-	tool := usage.ImageTool
-	if tool == nil {
-		return UsageTokens{}, false
-	}
-	tokens := UsageTokens{InputTokens: max(tool.InputTokens-tool.CachedTokens, 0), OutputTokens: tool.OutputTokens, ImageInputTokens: max(tool.ImageInputTokens-tool.CachedImageTokens, 0), ImageOutputTokens: tool.ImageOutputTokens, CacheReadTokens: tool.CachedTokens, ImageCacheReadTokens: tool.CachedImageTokens}
-	return tokens, tool.TotalsKnown && tool.CacheKnown && tool.CacheSplitKnown && tool.OutputSplitKnown
 }
 
 // A workspace alone is not a member identity. Incomplete identities remain
@@ -253,20 +255,34 @@ func (s *OpenAIGatewayService) prepareOpenAIConsumption(ctx context.Context, res
 	}
 	appendPart("model", model, tier, result.Usage, "complete")
 	if tool := result.Usage.ImageTool; tool != nil && (tool.InputTokens > 0 || tool.OutputTokens > 0 || result.ImageOutputObserved || result.ImageCount > 0) {
-		usage := OpenAIUsage{InputTokens: tool.InputTokens, OutputTokens: tool.OutputTokens, ImageInputTokens: tool.ImageInputTokens, ImageOutputTokens: tool.ImageOutputTokens, CacheReadInputTokens: tool.CachedTokens, ImageCacheReadTokens: tool.CachedImageTokens}
-		status := "complete"
-		if !tool.TotalsKnown || !tool.CacheKnown || !tool.CacheSplitKnown || !tool.OutputSplitKnown {
-			status = "tool_usage_incomplete"
-		}
-		toolModel := strings.TrimSpace(result.ImageToolModel)
-		if toolModel == "" {
-			toolModel = strings.TrimSpace(result.BillingModel)
-		}
-		if !strings.HasPrefix(toolModel, "gpt-image-") {
+		frozenTool := *tool
+		frozenTool.Fields = maps.Clone(tool.Fields)
+		tool = &frozenTool
+		usage := openAIImageToolUsageSummary(tool)
+		toolModel := openAIImageToolModel(result)
+		knownModel := strings.HasPrefix(toolModel, "gpt-image-")
+		if !knownModel {
 			toolModel = ""
-			status = "tool_model_unknown"
 		}
-		appendPart("image_gen", toolModel, "standard", usage, status)
+		price := selection.snapshot.Model(toolModel)
+		part := OpenAIConsumptionPart{Source: "image_gen", Model: toolModel, ServiceTier: "standard", Usage: usage, ToolUsage: tool, Price: &price, PriceVersion: price.Version, Status: "complete"}
+		if !knownModel {
+			part.Status = "tool_model_unknown"
+		} else {
+			cost, components, err := s.billingService.calculateOpenAIImageToolCost(CostInput{Ctx: ctx, Model: toolModel, ServiceTier: "standard", RateMultiplier: 1, PricingAt: selection.at}, tool)
+			part.Components = components
+			if err != nil {
+				part.Status = "pricing_error"
+			} else {
+				part.CostUSD = QuantizeUsageBillingAmount(cost.TotalCost)
+				part.Status = openAIImageToolPartStatus(tool, components)
+			}
+		}
+		if part.Status != "complete" {
+			entry.Status = "incomplete"
+		}
+		entry.CostUSD += part.CostUSD
+		entry.Parts = append(entry.Parts, part)
 	}
 	return entry
 }

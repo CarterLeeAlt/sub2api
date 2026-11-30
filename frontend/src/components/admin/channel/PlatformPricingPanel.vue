@@ -27,13 +27,28 @@
       <div v-if="error" role="alert" class="mt-4 flex flex-wrap items-center gap-3 text-sm text-red-600 dark:text-red-400">
         <p>{{ error }}</p><button type="button" class="btn btn-secondary btn-sm" :disabled="busy" @click="load()">{{ t('admin.channels.platformPricing.retry') }}</button>
       </div>
+      <details v-if="catalog?.usage_coverage.length" class="mt-4 text-xs text-gray-500 dark:text-gray-400">
+        <summary class="cursor-pointer">{{ t('admin.channels.platformPricing.coverageSummary', { count: catalog.usage_coverage.length }) }}</summary>
+        <ul class="mt-2 space-y-1">
+          <li v-for="gap in catalog.usage_coverage" :key="gap.account_id">{{ gap.account_name || `#${gap.account_id}` }}：{{ t(`admin.channels.platformPricing.coverage_${gap.reason}`) }}</li>
+        </ul>
+      </details>
     </div>
 
     <div class="flex flex-wrap items-center justify-between gap-3">
+      <div class="flex w-full flex-wrap items-end gap-3 sm:w-auto">
+      <label class="w-full sm:w-52">
+        <span class="mb-1 block text-xs text-gray-500">{{ t('admin.channels.platformPricing.source') }}</span>
+        <select v-model="selectedSource" class="input w-full" :aria-label="t('admin.channels.platformPricing.source')" :disabled="!sources.length">
+          <option v-if="!sources.length" value="">—</option>
+          <option v-for="source in sources" :key="source" :value="source">{{ sourceName(source) }}</option>
+        </select>
+      </label>
       <label class="w-full sm:w-80">
         <span class="sr-only">{{ t('admin.channels.platformPricing.search') }}</span>
         <input v-model="search" type="search" class="input w-full" :placeholder="t('admin.channels.platformPricing.search')" />
       </label>
+      </div>
       <p class="text-xs text-gray-500 dark:text-gray-400">{{ t('admin.channels.platformPricing.unit') }} · {{ t('admin.channels.platformPricing.count', { count: filtered.length }) }}</p>
     </div>
 
@@ -52,7 +67,8 @@
                   <button type="button" class="flex items-center gap-2 text-left font-medium text-gray-900 hover:text-primary-600 dark:text-gray-100 dark:hover:text-primary-400" :aria-expanded="expanded.has(model.model)" @click="toggle(model.model)">
                     <Icon :name="expanded.has(model.model) ? 'chevronDown' : 'chevronRight'" size="sm" class="shrink-0" /><span class="whitespace-nowrap">{{ model.model }}</span>
                   </button>
-                  <span class="mt-1 block pl-6 text-xs text-gray-500">{{ t(`admin.channels.platformPricing.${model.kind === 'image' ? 'imageModel' : 'chatModel'}`) }}</span>
+                  <span v-if="model.kind" class="mt-1 block pl-6 text-xs text-gray-500">{{ t(`admin.channels.platformPricing.${model.kind === 'image' ? 'imageModel' : 'chatModel'}`) }}</span>
+                  <span v-if="model.aliases?.length" class="mt-1 block max-w-xs break-words pl-6 text-xs text-gray-500">{{ t('admin.channels.platformPricing.aliases') }}：{{ model.aliases.join(', ') }}</span>
                 </td>
                 <td v-for="field in priceFields" :key="field" class="px-5 py-4 text-right font-mono tabular-nums text-gray-800 dark:text-gray-200">
                   <div v-for="rate in baseRates(model)" :key="rate.modality" class="whitespace-nowrap leading-6"><span v-if="model.kind === 'image'" class="mr-2 font-sans text-xs text-gray-400">{{ modality(rate.modality) }}</span>{{ price(rate[field]) }}</div>
@@ -86,7 +102,7 @@
                 </td>
               </tr>
             </template>
-            <tr v-if="!filtered.length"><td colspan="5" class="px-5 py-12 text-center text-gray-500">{{ t('admin.channels.platformPricing.empty') }}</td></tr>
+            <tr v-if="!filtered.length"><td colspan="5" class="px-5 py-12 text-center text-gray-500">{{ t(`admin.channels.platformPricing.${catalog.models.length ? 'empty' : 'noUsedModels'}`) }}</td></tr>
           </tbody>
         </table>
       </div>
@@ -100,7 +116,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Icon from '@/components/icons/Icon.vue'
 import { getPlatformPricing, refreshPlatformPricing, type PlatformModelPrice, type PlatformPriceRate, type PlatformPricingCatalog } from '@/api/admin/platformPricing'
@@ -112,11 +128,16 @@ const catalog = ref<PlatformPricingCatalog | null>(null)
 const busy = ref(false)
 const error = ref('')
 const search = ref('')
+const selectedSource = ref<PlatformModelPrice['source'] | ''>('')
 const expanded = ref(new Set<string>())
 const priceFields = ['input', 'output', 'cache_read'] as const
 const detailPriceFields = [...priceFields, 'cache_write_30m', 'cache_write_12h'] as const
 const detailHeaders = ['tier', 'context', 'modality', ...detailPriceFields, 'validity', 'cacheEndpoints']
-const filtered = computed(() => catalog.value?.models.filter(model => model.model.toLowerCase().includes(search.value.trim().toLowerCase())) ?? [])
+const sources = computed(() => (['openai_official', 'upstream_builtin', 'unpriced'] as const).filter(source => catalog.value?.models.some(model => model.source === source)))
+watch(sources, values => {
+  if (!values.some(source => source === selectedSource.value)) selectedSource.value = values[0] ?? ''
+})
+const filtered = computed(() => catalog.value?.models.filter(model => model.source === selectedSource.value && [model.model, ...model.aliases ?? []].some(name => name.toLowerCase().includes(search.value.trim().toLowerCase()))) ?? [])
 const statusText = computed(() => t(`admin.channels.platformPricing.status_${catalog.value?.status ?? 'never'}`))
 let controller: AbortController | undefined
 let pollTimer: ReturnType<typeof setTimeout> | undefined

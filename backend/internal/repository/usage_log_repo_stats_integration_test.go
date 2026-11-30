@@ -60,7 +60,17 @@ func TestUsageLog_UpstreamModelMismatchFilterAndPartialIndex(t *testing.T) {
 	require.Len(t, trend, 1)
 	require.Equal(t, int64(1), trend[0].Requests)
 
-	_, err = tx.ExecContext(ctx, "SET LOCAL enable_seqscan = off")
+	// A selective model/mismatch among same-window rows gives the planner a
+	// meaningful choice between the expression indexes and the time index.
+	// Two rows alone can legitimately favor a different index after other tests.
+	_, err = tx.ExecContext(ctx, `
+INSERT INTO usage_logs
+    (user_id, api_key_id, account_id, request_id, model, upstream_model_mismatch, created_at)
+SELECT $1, $2, $3, 'model-audit-background-' || n, 'model-audit-background', FALSE, $4
+FROM generate_series(1, 4000) n
+`, user.ID, apiKey.ID, account.ID, now)
+	require.NoError(t, err)
+	_, err = tx.ExecContext(ctx, "ANALYZE usage_logs")
 	require.NoError(t, err)
 	assertPlanUsesIndex := func(query, indexName string, args ...any) {
 		rows, queryErr := tx.QueryContext(ctx, query, args...)

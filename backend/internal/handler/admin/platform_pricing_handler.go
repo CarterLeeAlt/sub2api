@@ -16,7 +16,7 @@ func (h *ChannelHandler) GetPlatformPricing(c *gin.Context) {
 		response.Error(c, http.StatusBadRequest, "Only OpenAI platform pricing is available")
 		return
 	}
-	view, err := h.pricingService.PlatformPricing(platform, c.Query("model"))
+	view, err := h.channelService.InUseOpenAIPricing(c.Request.Context(), h.accountRepo, h.usageLogRepo, h.compositeResolver)
 	if err != nil {
 		response.Error(c, http.StatusInternalServerError, err.Error())
 		return
@@ -37,7 +37,7 @@ func (h *ChannelHandler) RefreshPlatformPricing(c *gin.Context) {
 	}
 	// A failed check still returns the usable catalog and its explicit error status.
 	// The page must retain prices and show why the update failed.
-	view, viewErr := h.pricingService.PlatformPricing(platform, "")
+	view, viewErr := h.channelService.InUseOpenAIPricing(c.Request.Context(), h.accountRepo, h.usageLogRepo, h.compositeResolver)
 	if viewErr != nil {
 		response.Error(c, http.StatusInternalServerError, viewErr.Error())
 		return

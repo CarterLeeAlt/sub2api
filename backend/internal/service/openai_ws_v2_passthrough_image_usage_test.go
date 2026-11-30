@@ -33,7 +33,7 @@ func TestOpenAIWSPassthroughTurnResultCarriesImageUsage(t *testing.T) {
 
 	upstreamConn := &openAIWSCaptureConn{
 		events: [][]byte{
-			[]byte(`{"type":"response.completed","response":{"id":"resp_ws_image","model":"gpt-5.4","output":[{"id":"ig_ws_1","type":"image_generation_call","status":"completed","result":"final-image"}],"usage":{"input_tokens":120,"output_tokens":70,"input_tokens_details":{"image_tokens":40,"cache_write_tokens":20,"cache_write_tokens_details":{"ttl_30m_tokens":5,"ttl_12h_tokens":15}}},"tool_usage":{"image_gen":{"input_tokens_details":{"image_tokens":900},"output_tokens_details":{"image_tokens":55}}}}}`),
+			[]byte(`{"type":"response.completed","response":{"id":"resp_ws_image","model":"gpt-5.4","output":[{"id":"ig_ws_1","type":"image_generation_call","status":"completed","result":"final-image"}],"usage":{"input_tokens":120,"output_tokens":70,"input_tokens_details":{"image_tokens":40,"cache_write_tokens":20,"cache_write_tokens_details":{"ttl_30m_tokens":5,"ttl_12h_tokens":15}}},"tool_usage":{"image_gen":{"input_tokens":1000,"input_tokens_details":{"image_tokens":900,"text_tokens":100},"output_tokens":55,"output_tokens_details":{"image_tokens":55,"text_tokens":0}}}}}`),
 		},
 	}
 	svc := &OpenAIGatewayService{
@@ -84,7 +84,7 @@ func TestOpenAIWSPassthroughTurnResultCarriesImageUsage(t *testing.T) {
 	defer func() { _ = clientConn.CloseNow() }()
 
 	writeCtx, cancelWrite := context.WithTimeout(context.Background(), 3*time.Second)
-	require.NoError(t, clientConn.Write(writeCtx, coderws.MessageText, []byte(`{"type":"response.create","model":"gpt-5.4","tools":[{"type":"image_generation"}],"input":"draw"}`)))
+	require.NoError(t, clientConn.Write(writeCtx, coderws.MessageText, []byte(`{"type":"response.create","model":"gpt-5.4","tools":[{"type":"image_generation","model":"gpt-image-2"}],"input":"draw"}`)))
 	cancelWrite()
 	readCtx, cancelRead := context.WithTimeout(context.Background(), 3*time.Second)
 	_, _, readErr := clientConn.Read(readCtx)
@@ -102,6 +102,13 @@ func TestOpenAIWSPassthroughTurnResultCarriesImageUsage(t *testing.T) {
 		require.Zero(t, result.Usage.ImageOutputTokens)
 		require.NotNil(t, result.Usage.ImageTool)
 		require.Equal(t, 55, result.Usage.ImageTool.ImageOutputTokens, "tool usage retains its independent attribution")
+		require.Equal(t, "missing", result.Usage.ImageTool.Fields["cached_tokens"])
+		require.Equal(t, "gpt-image-2", result.ImageToolModel)
+		price := NewBillingService(cfg, nil)
+		entry := (&OpenAIGatewayService{billingService: price}).prepareOpenAIConsumption(withUpstreamPriceContext(t.Context(), PlatformOpenAI, "/v1/responses", time.Now(), price.OpenAIPriceSnapshot()), result)
+		require.NotNil(t, entry)
+		require.InDelta(t, 55*30.0/1e6, entry.Parts[1].CostUSD, 1e-8)
+		require.Equal(t, "tool_usage_incomplete", entry.Parts[1].Status)
 	case <-time.After(5 * time.Second):
 		t.Fatal("passthrough turn result was not reported")
 	}

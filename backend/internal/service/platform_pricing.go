@@ -61,18 +61,30 @@ type PlatformModelPrice struct {
 }
 
 type PlatformPricingView struct {
-	Platform             string               `json:"platform"`
-	Currency             string               `json:"currency"`
-	Unit                 string               `json:"unit"`
-	SourceURL            string               `json:"source_url"`
-	Version              string               `json:"version"`
-	CheckedAt            *time.Time           `json:"checked_at"`
-	UpdatedAt            *time.Time           `json:"updated_at"`
-	Status               string               `json:"status"`
-	LastError            string               `json:"last_error"`
-	CheckIntervalSeconds int                  `json:"check_interval_seconds"`
-	Models               []PlatformModelPrice `json:"models"`
-	Notes                []string             `json:"notes"`
+	Platform             string                       `json:"platform"`
+	Currency             string                       `json:"currency"`
+	Unit                 string                       `json:"unit"`
+	SourceURL            string                       `json:"source_url"`
+	Version              string                       `json:"version"`
+	CheckedAt            *time.Time                   `json:"checked_at"`
+	UpdatedAt            *time.Time                   `json:"updated_at"`
+	Status               string                       `json:"status"`
+	LastError            string                       `json:"last_error"`
+	CheckIntervalSeconds int                          `json:"check_interval_seconds"`
+	Models               []PlatformPricingModel       `json:"models"`
+	UsageCoverage        []PlatformPricingCoverageGap `json:"usage_coverage"`
+	Notes                []string                     `json:"notes"`
+}
+
+type PlatformPricingModel struct {
+	PlatformModelPrice
+	Aliases []string `json:"aliases,omitempty"`
+}
+
+type PlatformPricingCoverageGap struct {
+	AccountID   int64  `json:"account_id"`
+	AccountName string `json:"account_name"`
+	Reason      string `json:"reason"`
 }
 
 // Raw document and metadata are committed together; restore reparses and checks the hash.
@@ -258,6 +270,26 @@ func (c *platformPriceCatalog) save(snapshot officialPriceSnapshot) error {
 // PlatformPricing only resolves exact model IDs within the requested platform.
 // OpenAI default billing and consumption use the same immutable catalog snapshots.
 func (s *PricingService) PlatformPricing(platform, model string) (PlatformPricingView, error) {
+	var names map[string]bool
+	if model = strings.TrimSpace(model); model != "" {
+		names = map[string]bool{model: true}
+	}
+	return s.platformPricing(platform, names)
+}
+
+// PlatformPricingForModels reads one current price snapshot for the concrete
+// in-use set. An empty set stays empty, including when no official cache exists.
+func (s *PricingService) PlatformPricingForModels(platform string, models []string) (PlatformPricingView, error) {
+	names := make(map[string]bool, len(models))
+	for _, model := range models {
+		if model = strings.TrimSpace(model); model != "" {
+			names[model] = true
+		}
+	}
+	return s.platformPricing(platform, names)
+}
+
+func (s *PricingService) platformPricing(platform string, names map[string]bool) (PlatformPricingView, error) {
 	if platform != "openai" {
 		return PlatformPricingView{}, fmt.Errorf("platform pricing is not configured for %q", platform)
 	}
@@ -266,7 +298,7 @@ func (s *PricingService) PlatformPricing(platform, model string) (PlatformPricin
 	defer c.mu.RUnlock()
 	v := PlatformPricingView{Platform: platform, Currency: "USD", Unit: "per_million_tokens", SourceURL: OpenAIOfficialPricingURL,
 		Version: c.snapshot.Version, CheckedAt: c.checkedAt, Status: "never", LastError: c.lastError,
-		CheckIntervalSeconds: int(officialPriceCheckInterval.Seconds()), Models: []PlatformModelPrice{}, Notes: append([]string{}, c.notes...)}
+		CheckIntervalSeconds: int(officialPriceCheckInterval.Seconds()), Models: []PlatformPricingModel{}, UsageCoverage: []PlatformPricingCoverageGap{}, Notes: append([]string{}, c.notes...)}
 	if !c.snapshot.UpdatedAt.IsZero() {
 		updated := c.snapshot.UpdatedAt
 		v.UpdatedAt = &updated
@@ -278,10 +310,8 @@ func (s *PricingService) PlatformPricing(platform, model string) (PlatformPricin
 	if c.updating {
 		v.Status = "updating"
 	}
-	names := make(map[string]bool)
-	if model = strings.TrimSpace(model); model != "" {
-		names[model] = true
-	} else {
+	if names == nil {
+		names = make(map[string]bool)
 		for name := range c.builtin {
 			names[name] = true
 		}
@@ -304,7 +334,7 @@ func (s *PricingService) PlatformPricing(platform, model string) (PlatformPricin
 				price = PlatformModelPrice{Model: name, Source: "unpriced", Rates: []PlatformPriceRate{}}
 			}
 		}
-		v.Models = append(v.Models, price)
+		v.Models = append(v.Models, PlatformPricingModel{PlatformModelPrice: price})
 	}
 	sort.Slice(v.Models, func(i, j int) bool { return v.Models[i].Model < v.Models[j].Model })
 	return v, nil

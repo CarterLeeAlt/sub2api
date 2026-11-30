@@ -1016,7 +1016,6 @@ func (s *AccountUsageService) getOpenAIUsage(ctx context.Context, account *Accou
 				window.OfficialQuota = &OpenAIQuotaEstimate{Status: "unavailable", Reason: "observation_unavailable"}
 			}
 		}
-		return usage, nil
 	}
 	if usage.FiveHour != nil || s.openAIQuotaService == nil {
 		if stats, err := s.usageLogRepo.GetAccountWindowStats(ctx, account.ID, codexWindowStatsStart(usage.FiveHour, 5*time.Hour, now)); err == nil {

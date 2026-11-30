@@ -78,6 +78,13 @@ func TestOpenAIConsumptionArchivePreservesInvocationQuality(t *testing.T) {
 				require.NoError(t, f.repo.FinishOpenAIConsumption(t.Context(), "expired", tc.pool, tc.status, f.at.Add(tc.finished), nil))
 			}
 			before := f.estimate(t)
+			if tc.status == "pending" || tc.status == "awaiting" {
+				count, err := archiveOpenAIConsumptionBatch(t.Context(), f.db, true)
+				require.NoError(t, err)
+				require.Zero(t, count, "未证实结束的调用必须留待归属恢复，不能按年龄归档")
+				require.Equal(t, before, f.estimate(t))
+				return
+			}
 			for _, expectedCount := range []int64{1, 0} {
 				count, err := archiveOpenAIConsumptionBatch(t.Context(), f.db, true)
 				require.NoError(t, err)
@@ -218,6 +225,7 @@ func TestOpenAIConsumptionArchiveRechecksAfterMemberLock(t *testing.T) {
 			invocations := change != "明细入账时间推进"
 			if invocations {
 				require.NoError(t, f.repo.BeginOpenAIConsumption(ctx, "recheck", 3, f.member, "main", f.at.Add(-time.Minute)))
+				require.NoError(t, f.repo.FinishOpenAIConsumption(ctx, "recheck", "main", "settled", f.at, nil))
 			} else {
 				_, err := f.db.ExecContext(ctx, `UPDATE openai_consumption SET recorded_at=$1 WHERE request_id='baseline-0'`, f.at)
 				require.NoError(t, err)
@@ -333,7 +341,11 @@ func TestOpenAIConsumptionArchiveHistoricalPeriodFallback(t *testing.T) {
 			var details, invocations int
 			require.NoError(t, f.db.QueryRow(`SELECT (SELECT count(*) FROM openai_consumption),(SELECT count(*) FROM openai_consumption_invocations)`).Scan(&details, &invocations))
 			require.Zero(t, details)
-			require.Zero(t, invocations)
+			if quality == "无法确定终态" {
+				require.Equal(t, 1, invocations)
+			} else {
+				require.Zero(t, invocations)
+			}
 
 			now := time.Now().UTC().Truncate(time.Second)
 			idle, err := f.repo.GetOpenAIQuotaEstimates(t.Context(), f.member, "main", now)

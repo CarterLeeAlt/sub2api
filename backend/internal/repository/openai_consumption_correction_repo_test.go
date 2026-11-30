@@ -14,9 +14,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/Wei-Shaw/sub2api/migrations"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 )
 
 func correctionTestDB(t *testing.T) *sql.DB {
@@ -27,6 +29,81 @@ func correctionTestDB(t *testing.T) *sql.DB {
 	_, err = db.Exec(string(ddl))
 	require.NoError(t, err)
 	return db
+}
+
+func partialImageConsumptionCommand(id string) *service.UsageBillingCommand {
+	cmd := correctionCommand(id)
+	tool := openai.ParseImageToolUsage(gjson.Parse(`{"input_tokens":289,"input_tokens_details":{"text_tokens":289,"image_tokens":0},"output_tokens":515,"output_tokens_details":{"image_tokens":515,"text_tokens":0}}`))
+	output := 30.0
+	price := &service.PlatformModelPrice{Model: "gpt-image-partial", Kind: "image", Source: "openai_official", Version: "partial-frozen", Rates: []service.PlatformPriceRate{{Tier: "standard", Modality: "image", Context: "all", Output: &output}}}
+	cmd.OpenAIConsumption.Status = "incomplete"
+	cmd.OpenAIConsumption.Parts = append(cmd.OpenAIConsumption.Parts, service.OpenAIConsumptionPart{Source: "image_gen", Model: price.Model, ServiceTier: "standard", Status: "tool_usage_incomplete", Price: price, PriceVersion: price.Version, Usage: service.OpenAIUsage{InputTokens: 289, OutputTokens: 515, ImageOutputTokens: 515}, ToolUsage: tool})
+	return cmd
+}
+
+func TestOpenAIConsumptionCorrectionPartialPreviewNeverWrites(t *testing.T) {
+	db := correctionTestDB(t)
+	cmd := partialImageConsumptionCommand("partial-image")
+	evidence := saveCorrectionTask(t, db, "partial", cmd)
+	options := correctionOptions(cmd)
+	options.Evidence = []OpenAIConsumptionEvidence{evidence}
+	_, err := db.Exec(`INSERT INTO usage_logs(request_id,api_key_id,account_id,created_at,actual_cost,total_cost) VALUES($1,2,3,$2,.04565,.04565)`, cmd.RequestID, cmd.OpenAIConsumption.CompletedAt)
+	require.NoError(t, err)
+	for _, apply := range []bool{false, true, false} {
+		options.Apply = apply
+		report, err := CorrectOpenAIConsumption(t.Context(), db, options)
+		require.NoError(t, err)
+		require.Zero(t, report.RecordedCalls)
+		require.Zero(t, report.EligibleCalls)
+		require.Zero(t, report.EligibleLogs)
+		require.Equal(t, int64(1), report.UnverifiableLogs)
+		require.Len(t, report.Rows, 2)
+		require.Equal(t, "partial_preview", report.Rows[0].Status)
+		require.NotNil(t, report.Rows[0].KnownCostUSD)
+		require.InDelta(t, .001+.01545, *report.Rows[0].KnownCostUSD, 1e-8)
+		require.Equal(t, "duplicate_evidence", report.Rows[1].Status)
+		var rows int
+		require.NoError(t, db.QueryRow(`SELECT (SELECT count(*) FROM openai_consumption)+(SELECT count(*) FROM openai_consumption_daily)+(SELECT count(*) FROM openai_consumption_claims)+(SELECT count(*) FROM openai_consumption_prices)`).Scan(&rows))
+		require.Zero(t, rows)
+		var balance, actual float64
+		require.NoError(t, db.QueryRow(`SELECT (SELECT balance FROM users WHERE id=1),(SELECT actual_cost FROM usage_logs WHERE request_id=$1)`, cmd.RequestID).Scan(&balance, &actual))
+		require.Equal(t, 100.0, balance)
+		require.Equal(t, .04565, actual)
+	}
+}
+
+func TestOpenAIConsumptionPartialToolLedgerReplay(t *testing.T) {
+	db := correctionTestDB(t)
+	cmd := partialImageConsumptionCommand("partial-ledger")
+	cmd.OpenAIConsumption.InvocationID = "partial-image-invocation"
+	valued, err := service.RevalueOpenAIConsumption(cmd.OpenAIConsumption)
+	require.NoError(t, err)
+	cmd.OpenAIConsumption, cmd.BalanceCost = valued, valued.CostUSD
+	cmd.Normalize()
+	_, err = db.Exec(`INSERT INTO openai_consumption_invocations(id,account_id,member_identity,pool,started_at,finished_at,status) VALUES($1,$2,$3,$4,$5,$6,'awaiting')`, valued.InvocationID, cmd.AccountID, valued.MemberIdentity, valued.Pool, valued.PricingAt, valued.CompletedAt)
+	require.NoError(t, err)
+	repo := NewUsageBillingRepository(nil, db)
+	for range 3 {
+		_, err = repo.Apply(t.Context(), cmd)
+		require.NoError(t, err)
+	}
+	var balance, cost float64
+	var requests, incomplete int
+	var detail []byte
+	var invocationStatus string
+	require.NoError(t, db.QueryRow(`SELECT (SELECT balance FROM users WHERE id=1),SUM(cost_usd),SUM(requests),SUM(incomplete_requests) FROM openai_consumption_daily`).Scan(&balance, &cost, &requests, &incomplete))
+	require.InDelta(t, .01645, cost, 1e-8)
+	require.InDelta(t, 100-.01645, balance, 1e-8)
+	require.Equal(t, 1, requests)
+	require.Equal(t, 1, incomplete)
+	require.NoError(t, db.QueryRow(`SELECT detail FROM openai_consumption WHERE request_id=$1`, cmd.RequestID).Scan(&detail))
+	var restored service.OpenAIConsumption
+	require.NoError(t, json.Unmarshal(detail, &restored))
+	require.Equal(t, "incomplete", restored.Status)
+	require.Equal(t, "missing", restored.Parts[1].ToolUsage.Fields["cached_tokens"])
+	require.InDelta(t, .01545, restored.Parts[1].Components[3].CostUSD, 1e-8)
+	require.NoError(t, db.QueryRow(`SELECT status FROM openai_consumption_invocations WHERE id=$1`, valued.InvocationID).Scan(&invocationStatus))
+	require.Equal(t, "settled", invocationStatus, "known partial cost must not keep an invocation pending")
 }
 
 func correctionCommand(id string) *service.UsageBillingCommand {

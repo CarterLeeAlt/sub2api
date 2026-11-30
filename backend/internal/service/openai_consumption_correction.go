@@ -15,7 +15,7 @@ func RevalueOpenAIConsumption(entry *OpenAIConsumption) (*OpenAIConsumption, err
 	if entry == nil || !validHistoricalIdentity(entry.MemberIdentity) || (entry.InvocationID != "" && !validHistoricalIdentity(entry.InvocationID)) || (entry.Pool != "main" && entry.Pool != "spark") || entry.PricingAt.IsZero() || entry.PricingAt.Year() < 1 || entry.CompletedAt.Before(entry.PricingAt) || entry.CompletedAt.After(time.Now()) || len(entry.Parts) == 0 {
 		return nil, fmt.Errorf("historical identity, completion time, endpoint, usage and prices are required")
 	}
-	if entry.Status != "complete" || !validHistoricalAmount(entry.CostUSD) {
+	if (entry.Status != "complete" && entry.Status != "incomplete") || !validHistoricalAmount(entry.CostUSD) {
 		return nil, fmt.Errorf("historical consumption is incomplete or has an invalid amount")
 	}
 	switch entry.Endpoint {
@@ -29,8 +29,11 @@ func RevalueOpenAIConsumption(entry *OpenAIConsumption) (*OpenAIConsumption, err
 	result.Status = "complete"
 	billing := &BillingService{}
 	seen := map[string]bool{}
+	partialEvidence := false
 	for _, part := range entry.Parts {
-		if part.Status != "complete" || part.Price == nil || !validHistoricalIdentity(part.PriceVersion) || part.Price.Version != part.PriceVersion || !validHistoricalIdentity(part.Model) || part.Price.Model != part.Model || (part.Price.Source != "openai_official" && part.Price.Source != "upstream_builtin") || (part.Source != "model" && part.Source != "image_gen") || seen[part.Source] || !validHistoricalAmount(part.CostUSD) {
+		toolEvidence := part.Source == "image_gen" && part.ToolUsage != nil
+		validStatus := part.Status == "complete" || toolEvidence && (part.Status == "tool_usage_incomplete" || part.Status == "unpriced")
+		if !validStatus || part.Price == nil || !validHistoricalIdentity(part.PriceVersion) || part.Price.Version != part.PriceVersion || !validHistoricalIdentity(part.Model) || part.Price.Model != part.Model || (part.Price.Source != "openai_official" && part.Price.Source != "upstream_builtin") || (part.Source != "model" && part.Source != "image_gen") || seen[part.Source] || !validHistoricalAmount(part.CostUSD) {
 			return nil, fmt.Errorf("unverifiable historical part %s/%s", part.Source, part.Model)
 		}
 		seen[part.Source] = true
@@ -43,20 +46,42 @@ func RevalueOpenAIConsumption(entry *OpenAIConsumption) (*OpenAIConsumption, err
 		if part.Source == "image_gen" && (!strings.HasPrefix(part.Model, "gpt-image-") || part.Price.Kind != "image" || part.ServiceTier != "standard") {
 			return nil, fmt.Errorf("unverifiable historical image tool model or tier")
 		}
-		if err := validateHistoricalOpenAIUsage(part.Usage); err != nil {
-			return nil, err
+		if toolEvidence {
+			if !part.ToolUsage.ValidEvidence() || part.Usage != openAIImageToolUsageSummary(part.ToolUsage) {
+				return nil, fmt.Errorf("historical image tool evidence is missing or inconsistent")
+			}
+			partialEvidence = partialEvidence || part.Status != "complete"
+		} else {
+			if part.ToolUsage != nil {
+				return nil, fmt.Errorf("historical tool evidence cannot be attached to primary usage")
+			}
+			if err := validateHistoricalOpenAIUsage(part.Usage); err != nil {
+				return nil, err
+			}
 		}
 		if err := validateHistoricalOpenAIPrice(part, entry.PricingAt); err != nil {
 			return nil, err
 		}
 		snapshot := &OpenAIPriceSnapshot{models: map[string]PlatformModelPrice{part.Model: *part.Price}, version: part.PriceVersion}
 		ctx := withUpstreamPriceContext(context.Background(), PlatformOpenAI, entry.Endpoint, entry.PricingAt, snapshot)
-		tier := part.ServiceTier
-		repriced := (&OpenAIGatewayService{billingService: billing}).prepareOpenAIConsumption(ctx, &OpenAIForwardResult{Model: part.Model, Usage: part.Usage, ServiceTier: &tier, UsageMemberIdentity: entry.MemberIdentity, UsageCompletedAt: entry.CompletedAt})
-		if repriced == nil || repriced.Status != "complete" {
-			return nil, fmt.Errorf("historical part %s cannot be priced using its frozen price", part.Model)
+		if toolEvidence {
+			cost, components, err := billing.calculateOpenAIImageToolCost(CostInput{Ctx: ctx, Model: part.Model, RateMultiplier: 1, PricingAt: entry.PricingAt, ServiceTier: part.ServiceTier}, part.ToolUsage)
+			if err != nil {
+				return nil, err
+			}
+			part.Components, part.CostUSD = components, QuantizeUsageBillingAmount(cost.TotalCost)
+			part.Status = openAIImageToolPartStatus(part.ToolUsage, components)
+			if part.Status != "complete" {
+				result.Status = "incomplete"
+			}
+		} else {
+			tier := part.ServiceTier
+			repriced := (&OpenAIGatewayService{billingService: billing}).prepareOpenAIConsumption(ctx, &OpenAIForwardResult{Model: part.Model, Usage: part.Usage, ServiceTier: &tier, UsageMemberIdentity: entry.MemberIdentity, UsageCompletedAt: entry.CompletedAt})
+			if repriced == nil || repriced.Status != "complete" {
+				return nil, fmt.Errorf("historical part %s cannot be priced using its frozen price", part.Model)
+			}
+			part.CostUSD = repriced.CostUSD
 		}
-		part.CostUSD = repriced.CostUSD
 		result.CostUSD += part.CostUSD
 		if !validHistoricalAmount(part.CostUSD) || !validHistoricalAmount(result.CostUSD) {
 			return nil, fmt.Errorf("historical recalculation exceeds the supported monetary range")
@@ -65,6 +90,9 @@ func RevalueOpenAIConsumption(entry *OpenAIConsumption) (*OpenAIConsumption, err
 	}
 	if !seen["model"] {
 		return nil, fmt.Errorf("historical primary model usage is required")
+	}
+	if entry.Status == "incomplete" && !partialEvidence {
+		return nil, fmt.Errorf("historical incomplete consumption requires explicit image tool field evidence")
 	}
 	result.CostUSD = QuantizeUsageBillingAmount(result.CostUSD)
 	return &result, nil

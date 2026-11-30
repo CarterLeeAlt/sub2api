@@ -449,7 +449,7 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 		clientDisconnected = true
 		clientDisconnectDrainStartedAt = time.Now()
 		if !upstreamReadDetached {
-			upstreamReadCtx = context.WithoutCancel(ctx)
+			upstreamReadCtx = pkghttputil.DetachUpstreamContext(ctx)
 			upstreamReadDetached = true
 		}
 		logOpenAIWSModeInfo(

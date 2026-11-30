@@ -1,6 +1,6 @@
 # 平台裁剪验收记录
 
-验收日期：2026-11-29。工作区：`D:/OpenCode/Sub2API`。本记录覆盖代码验收与生产数据清理；生产结构迁移和上线复核见末节。
+验收日期：2026-11-29 至 2026-11-30。工作区：`D:/OpenCode/Sub2API`。本记录覆盖代码验收、生产数据清理、已部署版本及上线补验；后续额度与计价改动的组合状态见审阅报告。
 
 ## 交付范围
 
@@ -52,8 +52,23 @@ rg -n 'Platform(Gemini|Typesafe|Jev|Kimi|Minimax|OpenCode|CommandCode|Cline)|Gem
 | `removed_records.json` | `f453009a8857977932e3cb687ba027b4ebff514fda20b316f704ed18f5a5c7a0` |
 | `scheduler_cache.json` | `58ac0b42cfe155886729d097e44d01ba4a76d21c0f04d1c5149206f22921b7cf` |
 
-## 上线待办与限制
+## 已部署版本与上线补验
 
-生产仍运行旧版程序，迁移 261 尚未执行。旧程序仍使用专属表和字段，结构删除必须与新版上线配套。192 个旧调度键已导出并清理，清理后为零；旧程序随后重新生成了 120 个空调度索引。新版上线后需再次清理这些平台的调度键并复核。代码上线、生产结构迁移和上线后验证不属于本次已执行的操作。
+生产运行 `5889d2d68693a4fc065180b850fa75a8127633ab`，镜像摘要为 `sha256:9f2bd879a6880aac30898d28c7169a75c234122d19ebdea0bfe1276d0eee7cca`。发布工作流 `46315170022` 成功；迁移 261—265 已应用并核对校验和，四张旧专属表均不存在。容器为 healthy、0 重启，`StopTimeout=45`。发布与初次大图验收证据见 `.tmp/Ops_Media_Downstream/Verification.json`；本轮独立服务器复核与文本请求证据在 `.tmp/Platform_Removal_Followup/`。
 
-提交基线为 `0092304cf`，包含其他会话的运维和浮层提交。工作区中的定价新增功能与运维补录日志由其他会话维护，混合文件按差异块暂存，本次仅提交平台裁剪和中文调整。定价模块新增过程中曾因函数尚未写完阻断构建；完整文件到位后，原生 `go build ./...` 与嵌入前端构建均重新通过；本次提交内容的独立构建结果见验证节。
+旧程序遗留的调度元数据共 120 个字符串键、30 个 `sched:buckets` 成员，均已在备份和原值校验后精确清理，保留平台的索引成员完整。首次清理 88 键/22 成员后，全平台核对发现下划线命名的 `opencode_go`、`command_code` 尚有 32 键/8 成员，随后补齐；旧的“88 键已全部收尾”判断不作为完整验收结果。清理只涉及 `sched:active:`、`sched:epoch:`、`sched:ready:`、`sched:ver:` 的旧平台元数据及相应集合成员。
+
+两次备份分别位于服务器 `/root/sub2api-deploy/backups/platform-removal-followup-20261129_225443/scheduler_metadata.json`、`/root/sub2api-deploy/backups/platform-removal-followup-20261129_231055/scheduler_metadata.json`，目录权限 0700、文件 0600。备份包含精确键名、字符串原值、类型、PTTL 和清理前全部索引成员；目标键均无过期时间。最后清理后 329 秒复核，全部非保留平台的键及成员仍为零、保留成员完整，正常 OpenAI 调度版本从 41598 推进到 41599；容器 healthy、0 重启。证据为 `Scheduler_Verified.json`，含两份备份 SHA-256；迁移 261—265 的生产校验和再次与本地文件逐项匹配。
+
+| 线上入口 | 结果 |
+|---|---|
+| `/v1/models` | HTTP 200，返回当前 OpenAI 分组的 16 个模型 |
+| `/v1/responses` JSON | HTTP 200，文本 `OK`，状态 completed，回执与官方账目均为 0.005788 USD |
+| `/v1/responses` SSE | HTTP 200，文本 `OK`，收到完整 `response.completed`，回执与官方账目均为 0.005788 USD |
+| `/v1/chat/completions` JSON | HTTP 200，文本 `OK`，finish_reason=stop，回执与官方账目均为 0.00036 USD |
+
+三笔文本请求使用已有账号 21、分组 2、API Key 13。每笔只有一条客户计费回执、一条 complete/settled 官方账目及一条完整 Ops 交付记录，合计 0.011936 USD；请求 ID 与用量在 `Online_Text.jsonl`、`Online_Text_Billing.json`。图片交付的既有线上结果为两笔成功、合计客户扣费 0.08083 USD；其中混合图片工具官方用量仍有缺口，不能据此声称全部工具费用已核实。
+
+生产仅 OpenAI 账号 21 开放调度；Antigravity 账号 61 关闭调度，其他平台没有账号，Composite 没有路由。因此真实上游线上验收覆盖现用 OpenAI，其他保留分支的证据仍为隔离回归。本轮没有改变这些业务启用状态。额度紧凑界面、pending 活性、混合工具部分计价及在用模型价目表的新代码已完成本地组合验收，随后获准的提交、推送和镜像构建记录于 `logs/github-actions/`；上述生产结果只对应 `5889d2d68`。
+
+后续本地最终验收为后端 unit 32370 通过/0 失败/11 条条件性跳过，后续静态收尾相关复验 119 项及 36 项通过，前端 391 文件/3292 项通过，lint、嵌入服务端及两个维护 CLI 构建通过；仓储全包 integration 为 1867/0/0，原 29 个存储环境缺口均在最终 unit 中实际执行通过。最终源码清单为 `7ce77d69888c7c144079968cd5d27bf242331f79f41cf2cf3637d18fd497482b`，详见 [审阅与后续验收记录](../Code_Review_20261129.md)。本轮独立 PG 55447、Redis 56347 已关闭，端口与进程退出已核对，临时数据库目录已移入回收站。

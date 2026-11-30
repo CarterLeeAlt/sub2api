@@ -202,6 +202,9 @@ func pricingWithPriorityMultiplier(base *ModelPricing, multiplier float64) *Mode
 
 // UsageTokens 使用的token数量
 type UsageTokens struct {
+	// ContextTokens preserves the original input total when pricing a disjoint
+	// subset of usage, so missing buckets cannot move a request to a cheaper tier.
+	ContextTokens          *int
 	InputTokens            int
 	ImageInputTokens       int
 	ImageCacheReadTokens   int
@@ -1771,6 +1774,9 @@ func (s *BillingService) CalculateCostUnified(input CostInput) (*CostBreakdown, 
 
 // contextTokens counts the disjoint input and cache buckets used by every context tier.
 func (tokens UsageTokens) contextTokens() int {
+	if tokens.ContextTokens != nil {
+		return *tokens.ContextTokens
+	}
 	return tokens.InputTokens + tokens.CacheCreationTokens + tokens.CacheReadTokens
 }
 

@@ -5,21 +5,27 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
+	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
 
 type consumptionLifecycleStub struct {
 	UsageLogRepository
-	err      error
-	started  []string
-	finished map[string]string
-	frozen   map[string]*OpenAIConsumption
+	err            error
+	started        []string
+	finished       map[string]string
+	frozen         map[string]*OpenAIConsumption
+	finishFailures int
+	finishCalls    int
 }
 
 func (r *consumptionLifecycleStub) BeginOpenAIConsumption(_ context.Context, id string, _ int64, _, _ string, _ time.Time) error {
@@ -31,6 +37,11 @@ func (r *consumptionLifecycleStub) BeginOpenAIConsumption(_ context.Context, id 
 }
 
 func (r *consumptionLifecycleStub) FinishOpenAIConsumption(_ context.Context, id, _, status string, _ time.Time, entry *OpenAIConsumption) error {
+	r.finishCalls++
+	if r.finishFailures > 0 {
+		r.finishFailures--
+		return errors.New("completion database unavailable")
+	}
 	if r.finished == nil {
 		r.finished = map[string]string{}
 		r.frozen = map[string]*OpenAIConsumption{}
@@ -38,6 +49,167 @@ func (r *consumptionLifecycleStub) FinishOpenAIConsumption(_ context.Context, id
 	r.finished[id] = status
 	r.frozen[id] = entry
 	return nil
+}
+
+type consumptionOwnerStub struct {
+	consumptionLifecycleStub
+	owner    *OpenAIConsumptionOwner
+	ownerErr error
+}
+
+func (r *consumptionOwnerStub) AcquireOpenAIConsumptionOwner(context.Context) (*OpenAIConsumptionOwner, error) {
+	return r.owner, r.ownerErr
+}
+
+func (r *consumptionOwnerStub) BeginOwnedOpenAIConsumption(ctx context.Context, id string, accountID int64, member, pool string, at time.Time, owner string) error {
+	if owner != r.owner.ID {
+		return errors.New("wrong owner")
+	}
+	return r.BeginOpenAIConsumption(ctx, id, accountID, member, pool, at)
+}
+
+func TestOpenAIConsumptionLifecycleOwnerCancellation(t *testing.T) {
+	for _, loseOwner := range []bool{false, true} {
+		t.Run(fmt.Sprintf("owner_loss_%t", loseOwner), func(t *testing.T) {
+			client, cancelClient := context.WithCancel(t.Context())
+			defer cancelClient()
+			ownerCtx, cancelOwner := context.WithCancel(t.Context())
+			defer cancelOwner()
+			releases := 0
+			repo := &consumptionOwnerStub{owner: &OpenAIConsumptionOwner{ID: "owner", Context: ownerCtx, Release: func() { releases++ }}}
+			gateway := &OpenAIGatewayService{usageLogRepo: repo}
+			account := &Account{Platform: PlatformOpenAI}
+			ctx, release, err := gateway.openAIConsumptionContext(client, account)
+			require.NoError(t, err)
+			defer release()
+			upstream, done := httputil.NewUpstreamAttemptContext(httputil.DetachUpstreamContext(ctx), time.Hour)
+			defer done()
+			if loseOwner {
+				cancelOwner()
+				select {
+				case <-upstream.Done():
+				case <-time.After(time.Second):
+					t.Fatal("owner loss detached from upstream")
+				}
+			} else {
+				cancelClient()
+				require.Error(t, ctx.Err(), "admission still observes client cancellation")
+				require.NoError(t, upstream.Err(), "downstream disconnect preserves the bounded billing drain")
+			}
+			release()
+			release()
+			require.Equal(t, 1, releases)
+			select {
+			case <-upstream.Done():
+			case <-time.After(time.Second):
+				t.Fatal("lifecycle release left the upstream active")
+			}
+			require.Error(t, upstream.Err())
+		})
+	}
+}
+
+func TestOpenAIConsumptionLifecycleRetriesTerminal(t *testing.T) {
+	repo := &consumptionLifecycleStub{finishFailures: 2}
+	gateway := &OpenAIGatewayService{usageLogRepo: repo}
+	gateway.finishOpenAIConsumption("retry", nil, true)
+	require.Equal(t, 3, repo.finishCalls)
+	require.Equal(t, "unmetered", repo.finished["retry"])
+	require.Nil(t, repo.frozen["retry"])
+}
+
+func TestOpenAIConsumptionLifecycleOwnerLossReachesHTTP(t *testing.T) {
+	ownerCtx, cancelOwner := context.WithCancel(t.Context())
+	defer cancelOwner()
+	released := false
+	repo := &consumptionOwnerStub{owner: &OpenAIConsumptionOwner{ID: "http-owner", Context: ownerCtx, Release: func() { released = true }}}
+	upstream := &httpUpstreamRecorder{onRequest: func(req *http.Request) (*http.Response, error) {
+		cancelOwner()
+		select {
+		case <-req.Context().Done():
+			return nil, req.Context().Err()
+		case <-time.After(time.Second):
+			t.Error("actual HTTP request ignored owner cancellation")
+			return nil, errors.New("owner cancellation missing")
+		}
+	}}
+	gateway := newOpenAIImageGenerationControlTestService(upstream)
+	gateway.usageLogRepo = repo
+	c, _ := newOpenAIImageGenerationControlTestContext(true, "owner-loss")
+	_, err := gateway.Forward(t.Context(), c, newOpenAIImageGenerationControlTestAccount(), []byte(`{"model":"gpt-5.4","input":"hello"}`))
+	require.Error(t, err)
+	require.True(t, released)
+	require.Len(t, repo.started, 1)
+	require.Equal(t, "unmetered", repo.finished[repo.started[0]])
+}
+
+func TestOpenAIConsumptionLifecycleOwnerLossReachesWS(t *testing.T) {
+	for _, mode := range []string{"http_ws", "ingress_pool", "ingress_passthrough"} {
+		t.Run(mode, func(t *testing.T) {
+			ownerCtx, cancelOwner := context.WithCancel(t.Context())
+			defer cancelOwner()
+			repo := &consumptionOwnerStub{owner: &OpenAIConsumptionOwner{ID: "ws-owner", Context: ownerCtx, Release: func() {}}}
+			upstream := newStagedPassthroughConn()
+			defer func() { _ = upstream.Close() }()
+			cfg := passthroughLifecycleConfig()
+			cfg.Gateway.OpenAIWS.ReadTimeoutSeconds = 30
+			svc := newPassthroughLifecycleService(cfg, upstream)
+			svc.usageLogRepo = repo
+			account := passthroughLifecycleAccount()
+			if mode != "ingress_passthrough" {
+				account.Extra["openai_apikey_responses_websockets_v2_mode"] = OpenAIWSIngressModeCtxPool
+				pool := newOpenAIWSConnPool(cfg)
+				pool.setClientDialerForTest(&stagedPassthroughDialer{conn: upstream})
+				svc.openaiWSPool = pool
+				defer pool.Close()
+			}
+			if mode == "http_ws" {
+				writer := &usageCompletionWriter{ResponseRecorder: httptest.NewRecorder(), beforeWrite: cancelOwner}
+				c, _ := gin.CreateTestContext(writer)
+				c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+				upstream.Send(`{"type":"response.output_text.delta","delta":"partial"}`)
+				done := make(chan error, 1)
+				go func() {
+					_, err := svc.Forward(t.Context(), c, account, []byte(`{"model":"gpt-5.5","stream":true,"input":"hello"}`))
+					done <- err
+				}()
+				select {
+				case err := <-done:
+					t.Logf("HTTP WS stopped after owner loss: %v", err)
+				case <-time.After(2 * time.Second):
+					t.Fatal("HTTP WS drain ignored owner loss")
+				}
+			} else {
+				server, serverErr := startPassthroughHookRecordingServer(t, t.Context(), svc, account, nil)
+				defer server.Close()
+				client := dialPassthroughLifecycleClient(t, server)
+				defer func() { _ = client.CloseNow() }()
+				upstream.Send(`{"type":"response.output_text.delta","delta":"partial"}`)
+				_, err := readPassthroughLifecycleFrame(t, client, 2*time.Second)
+				require.NoError(t, err)
+				cancelOwner()
+				select {
+				case <-upstream.closed:
+				case <-time.After(time.Second):
+					t.Fatal("owner loss left the upstream socket active")
+				}
+				// Complete the downstream close handshake after checking the
+				// upstream fence, so its grace period cannot mask that check.
+				_ = client.CloseNow()
+				select {
+				case err := <-serverErr:
+					t.Logf("ingress WS stopped after owner loss: %v", err)
+				case <-time.After(2 * time.Second):
+					t.Fatal("ingress WS drain ignored owner loss")
+				}
+			}
+			select {
+			case <-upstream.closed:
+			case <-time.After(time.Second):
+				t.Fatal("owner loss left the upstream socket active")
+			}
+		})
+	}
 }
 
 func TestOpenAIConsumptionLifecycleBeforeForwardAndFreeze(t *testing.T) {
@@ -80,7 +252,7 @@ func TestOpenAIConsumptionLifecycleWebSocketTurns(t *testing.T) {
 	repo := &consumptionLifecycleStub{}
 	gateway := &OpenAIGatewayService{billingService: billing, usageLogRepo: repo}
 	account := &Account{ID: 3, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Credentials: map[string]any{"api_key": "fixture"}}
-	hooks, finish, err := gateway.openAIConsumptionHooks(t.Context(), account, nil)
+	_, hooks, finish, err := gateway.openAIConsumptionHooks(t.Context(), account, nil)
 	require.NoError(t, err)
 	first := &OpenAIForwardResult{Model: "gpt-6-astra", Usage: OpenAIUsage{InputTokens: 100, OutputTokens: 20}}
 	hooks.AfterTurn(1, first, nil)
@@ -101,7 +273,7 @@ func TestOpenAIConsumptionLifecycleTurnAdmissionFailure(t *testing.T) {
 	repo := &consumptionLifecycleStub{}
 	account := &Account{ID: 3, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Credentials: map[string]any{"api_key": "fixture"}}
 	gateway := &OpenAIGatewayService{usageLogRepo: repo}
-	hooks, finish, err := gateway.openAIConsumptionHooks(t.Context(), account, &OpenAIWSIngressHooks{BeforeTurn: func(int) error { return errors.New("admission rejected") }})
+	_, hooks, finish, err := gateway.openAIConsumptionHooks(t.Context(), account, &OpenAIWSIngressHooks{BeforeTurn: func(int) error { return errors.New("admission rejected") }})
 	require.NoError(t, err)
 	require.ErrorContains(t, hooks.BeforeTurn(1), "admission rejected")
 	finish()
@@ -116,7 +288,7 @@ func TestOpenAIConsumptionLifecycleCapturesPriceAfterTurnAdmission(t *testing.T)
 	account := &Account{ID: 3, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Credentials: map[string]any{"api_key": "fixture"}}
 	gateway := &OpenAIGatewayService{billingService: billing, usageLogRepo: repo}
 	var admitted time.Time
-	hooks, finish, err := gateway.openAIConsumptionHooks(t.Context(), account, &OpenAIWSIngressHooks{BeforeTurn: func(int) error {
+	_, hooks, finish, err := gateway.openAIConsumptionHooks(t.Context(), account, &OpenAIWSIngressHooks{BeforeTurn: func(int) error {
 		billing.pricingService.openAIPrices.snapshot.Version = "after-admission"
 		admitted = time.Now()
 		return nil

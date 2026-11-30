@@ -3,6 +3,8 @@
 package service
 
 import (
+	"encoding/json"
+	"fmt"
 	"math"
 	"testing"
 	"time"
@@ -56,13 +58,9 @@ func TestOpenAIQuotaEstimateQualityAndBoundaries(t *testing.T) {
 		{"no_five_hour", "unverified_observation", func(r *OpenAIQuotaObservation) { r.Present = false }},
 		{"missing_absolute_reset", "unverified_observation", func(r *OpenAIQuotaObservation) { r.Verified = false }},
 		{"new_workload", "workload_changed", func(r *OpenAIQuotaObservation) { r.Workloads["new:fast:price"] = 2 }},
-		{"one_percent", "insufficient_samples", func(r *OpenAIQuotaObservation) { r.UsedPercent = 49 }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			readings := quotaEstimateReadings()
-			if tc.name == "one_percent" {
-				readings[0].UsedPercent = 48
-			}
 			tc.change(&readings[2])
 			got := EstimateOpenAIQuota(readings, readings[2].QueryEnded)
 			require.Nil(t, got.TotalUSD)
@@ -147,7 +145,9 @@ func TestOpenAIQuotaEstimateMinimumSamplesAndPercent(t *testing.T) {
 	}{
 		{"仅两次观测", []float64{40, 60}, false},
 		{"百分比零增长", []float64{40, 40, 40}, false},
-		{"不足五个百分点", []float64{40, 41, 44}, false},
+		{"不足五个百分点", []float64{40, 41, 44}, true},
+		{"一个百分点", []float64{40, 40.5, 41}, true},
+		{"半个百分点", []float64{40, 40.25, 40.5}, true},
 		{"达到五个百分点", []float64{40, 41, 45}, true},
 		{"零增长观测继续累计", []float64{40, 40, 45}, true},
 	} {
@@ -165,7 +165,11 @@ func TestOpenAIQuotaEstimateMinimumSamplesAndPercent(t *testing.T) {
 				require.InDelta(t, 50, *got.TotalUSD, 1e-10)
 			} else {
 				require.Nil(t, got.TotalUSD)
-				require.Equal(t, "insufficient_samples", got.Reason)
+				if len(tc.percents) < 3 {
+					require.Equal(t, "insufficient_samples", got.Reason)
+				} else {
+					require.Equal(t, "no_growth", got.Reason)
+				}
 			}
 		})
 	}
@@ -264,6 +268,70 @@ func TestOpenAIQuotaEstimateHistoricalScopeAndWorkload(t *testing.T) {
 	got = EstimateOpenAIQuota(append(readings, reset, next), next.QueryEnded)
 	require.Nil(t, got.TotalUSD, "新周期已有不同工作负载时不能继续展示旧结构的历史容量")
 	require.Equal(t, "workload_changed", got.Reason)
+}
+
+func TestOpenAIQuotaEstimatePositiveFractionalGrowth(t *testing.T) {
+	for _, delta := range []float64{0, .5, 1, 1.5, 5} {
+		t.Run(fmt.Sprintf("percent_%g", delta), func(t *testing.T) {
+			readings := quotaEstimateReadings()
+			for i := range readings {
+				readings[i].UsedPercent = 40 + delta*float64(i)/2
+			}
+			got := EstimateOpenAIQuota(readings, readings[2].QueryEnded)
+			require.Equal(t, 3, got.Samples)
+			if delta == 0 {
+				require.Equal(t, "no_growth", got.Reason)
+				require.Nil(t, got.TotalUSD)
+				return
+			}
+			require.Equal(t, "ready", got.Status)
+			require.InDelta(t, 1000/delta, *got.TotalUSD, 1e-9)
+			require.InDelta(t, 1000/(delta+1), *got.LowerUSD, 1e-9)
+			if delta <= 1 {
+				require.Nil(t, got.UpperUSD)
+				require.Equal(t, "low_percent_delta", got.Reason)
+			} else {
+				require.InDelta(t, 1000/(delta-1), *got.UpperUSD, 1e-9)
+			}
+			stale := EstimateOpenAIQuota(readings, readings[2].QueryEnded.Add(time.Hour))
+			require.True(t, stale.Historical)
+			require.Equal(t, got.TotalUSD, stale.TotalUSD)
+			require.Equal(t, got.UpperUSD, stale.UpperUSD)
+			_, err := json.Marshal(got)
+			require.NoError(t, err)
+		})
+	}
+}
+
+func TestOpenAIQuotaEstimateStableIncompleteBaseline(t *testing.T) {
+	readings := quotaEstimateReadings()
+	for i := range readings {
+		readings[i].Incomplete = 1
+	}
+	got := EstimateOpenAIQuota(readings, readings[2].QueryEnded)
+	require.Equal(t, "ready", got.Status)
+	require.Equal(t, int64(1), got.IncompleteRequests)
+	require.InDelta(t, 50, *got.TotalUSD, 1e-9)
+	// A newly discovered gap invalidates that pair, and only three subsequent
+	// observations with the same missing count establish a comparable baseline.
+	for i := range 3 {
+		next := readings[len(readings)-1]
+		next.QueryStarted, next.QueryEnded = next.QueryStarted.Add(time.Hour), next.QueryEnded.Add(time.Hour)
+		next.Incomplete = 2
+		next.UsedPercent += 2
+		next.CostUSD++
+		next.Workloads = map[string]float64{"model:standard:price": next.CostUSD}
+		readings = append(readings, next)
+		got = EstimateOpenAIQuota(readings, next.QueryEnded)
+		if i < 2 {
+			require.Equal(t, "collecting", got.Status)
+		} else {
+			require.Equal(t, "ready", got.Status)
+			require.False(t, got.Historical)
+			require.Equal(t, 3, got.Samples)
+		}
+	}
+	require.Equal(t, int64(2), got.IncompleteRequests)
 }
 
 func TestBuildOpenAIQuotaObservationsRequiresAbsoluteReset(t *testing.T) {

@@ -8,7 +8,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 )
 
 func historicalConsumptionFixture() *OpenAIConsumption {
@@ -18,6 +20,32 @@ func historicalConsumptionFixture() *OpenAIConsumption {
 		Parts: []OpenAIConsumptionPart{{Source: "model", Model: "historical-model", ServiceTier: "standard", Status: "complete", PriceVersion: "historical-version", CostUSD: 99,
 			Usage: OpenAIUsage{InputTokens: 100, CacheReadInputTokens: 20, OutputTokens: 10},
 			Price: &PlatformModelPrice{Model: "historical-model", Kind: "chat", Source: "openai_official", Version: "historical-version", Rates: []PlatformPriceRate{{Tier: "standard", Context: "all", Modality: "text", Input: &input, Output: &output, CacheRead: &cached}}}}}}
+}
+
+func TestRevalueOpenAIConsumptionPartialToolEvidence(t *testing.T) {
+	entry := historicalConsumptionFixture()
+	_, _, price := imageToolPriceFixture()
+	tool := openai.ParseImageToolUsage(gjson.Parse(`{"input_tokens":289,"input_tokens_details":{"text_tokens":289,"image_tokens":0},"output_tokens":515,"output_tokens_details":{"image_tokens":515}}`))
+	entry.Status = "incomplete"
+	entry.Parts = append(entry.Parts, OpenAIConsumptionPart{Source: "image_gen", Model: price.Model, ServiceTier: "standard", Status: "tool_usage_incomplete", PriceVersion: price.Version, Price: &price, Usage: openAIImageToolUsageSummary(tool), ToolUsage: tool})
+	before, err := json.Marshal(entry)
+	require.NoError(t, err)
+	got, err := RevalueOpenAIConsumption(entry)
+	require.NoError(t, err)
+	require.Equal(t, "incomplete", got.Status)
+	require.Equal(t, "tool_usage_incomplete", got.Parts[1].Status)
+	require.InDelta(t, .00102+.01545, got.CostUSD, 1e-8)
+	require.InDelta(t, .01545, got.Parts[1].CostUSD, 1e-8)
+	after, err := json.Marshal(entry)
+	require.NoError(t, err)
+	require.Equal(t, before, after)
+	entry.Parts[1].Usage.OutputTokens++
+	_, err = RevalueOpenAIConsumption(entry)
+	require.ErrorContains(t, err, "evidence")
+	entry.Parts[1].Usage.OutputTokens--
+	entry.Parts[1].ToolUsage = nil
+	_, err = RevalueOpenAIConsumption(entry)
+	require.Error(t, err, "old partial metadata cannot be promoted into field-level evidence")
 }
 
 func TestRevalueOpenAIConsumptionFrozenPrice(t *testing.T) {

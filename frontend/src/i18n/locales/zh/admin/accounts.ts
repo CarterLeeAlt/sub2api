@@ -484,12 +484,12 @@ export default {
         officialWindowCost: '窗口内已计价官方消耗 ${cost} · {count} 次',
         officialCapacity: 'API 等价容量估计 ${cost}',
         officialCapacityRange: '量化估计范围 ${lower}～${upper}',
+        officialCapacityLowerBound: '量化估计下限 ${lower}；百分比增量较小，上限尚无法确定',
         officialCapacitySamples: '{count} 次有效观测 · 增长 {percent} 个百分点',
         officialCapacityHistorical: '当前样本不足，沿用所示时间的历史估计',
-        officialCapacityHistoricalBadge: '历史样本',
         officialCapacityMeaning: '基于样本内模型与速度档位；非上游承诺的美元限额',
         quotaEstimateReasons: {
-          insufficient_samples: '采样中：需至少 3 次有效观测及 5 个百分点增长',
+          insufficient_samples: '采样中：3 次有效观测后，按正的百分比增量估算',
           identity_unknown: '成员身份不完整，暂不能配对估算',
           pending_usage: '用量仍在处理或等待入账，待账目齐全后配对',
           incomplete_usage: '样本存在用量或价格缺口，从下一可靠观测重新积累',
@@ -499,6 +499,7 @@ export default {
           observation_unavailable: '额度观测账目暂时不可用',
           observation_stale: '额度观测已过期，等待刷新',
           no_growth: '用量百分比尚无足够增长，继续采样',
+          low_percent_delta: '观测增量较小，估计对百分比取整误差较敏感',
           unverified_observation: '观测缺少查询时间或准确窗口边界，暂不估算'
         },
         statsTitle: '5小时窗口用量统计',

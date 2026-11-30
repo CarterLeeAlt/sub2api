@@ -16,14 +16,17 @@ import (
 
 // ChannelHandler handles admin channel management
 type ChannelHandler struct {
-	channelService *service.ChannelService
-	billingService *service.BillingService
-	pricingService *service.PricingService
+	channelService    *service.ChannelService
+	billingService    *service.BillingService
+	pricingService    *service.PricingService
+	accountRepo       service.AccountRepository
+	usageLogRepo      service.UsageLogRepository
+	compositeResolver *service.CompositeRouteResolver
 }
 
 // NewChannelHandler creates a new admin channel handler
-func NewChannelHandler(channelService *service.ChannelService, billingService *service.BillingService, pricingService *service.PricingService) *ChannelHandler {
-	return &ChannelHandler{channelService: channelService, billingService: billingService, pricingService: pricingService}
+func NewChannelHandler(channelService *service.ChannelService, billingService *service.BillingService, pricingService *service.PricingService, accountRepo service.AccountRepository, usageLogRepo service.UsageLogRepository, compositeResolver *service.CompositeRouteResolver) *ChannelHandler {
+	return &ChannelHandler{channelService: channelService, billingService: billingService, pricingService: pricingService, accountRepo: accountRepo, usageLogRepo: usageLogRepo, compositeResolver: compositeResolver}
 }
 
 // --- Request / Response types ---

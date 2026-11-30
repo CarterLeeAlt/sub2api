@@ -18,6 +18,7 @@ export interface PlatformPriceRate {
 
 export interface PlatformModelPrice {
   model: string
+  aliases?: string[]
   kind: string
   source: 'openai_official' | 'upstream_builtin' | 'unpriced'
   source_url?: string
@@ -38,12 +39,13 @@ export interface PlatformPricingCatalog {
   last_error: string
   check_interval_seconds: number
   models: PlatformModelPrice[]
+  usage_coverage: { account_id: number; account_name: string; reason: 'open_model_set' | 'catalog_pending' }[]
   notes: string[]
 }
 
-export async function getPlatformPricing(signal?: AbortSignal, model?: string): Promise<PlatformPricingCatalog> {
+export async function getPlatformPricing(signal?: AbortSignal): Promise<PlatformPricingCatalog> {
   const { data } = await apiClient.get<PlatformPricingCatalog>('/admin/channels/pricing/platform', {
-    params: { platform: 'openai', model }, signal
+    params: { platform: 'openai' }, signal
   })
   return data
 }

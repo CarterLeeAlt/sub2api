@@ -189,11 +189,19 @@ func TestOpenAIConsumptionMixedToolsAndMissingUsage(t *testing.T) {
 	require.Positive(t, entry.Parts[0].CostUSD)
 	require.Positive(t, entry.Parts[1].CostUSD)
 	require.InDelta(t, entry.Parts[0].CostUSD+entry.Parts[1].CostUSD, entry.CostUSD, 1e-10)
-	result.Usage.ImageTool.CacheKnown = false
+	missing, ok := extractOpenAIUsageFromJSONBytes([]byte(strings.Replace(string(body), `,"cached_tokens":500,"cached_tokens_details":{"cached_image_tokens":400,"cached_text_tokens":100}`, "", 1)))
+	require.True(t, ok)
+	result.Usage.ImageTool = missing.ImageTool
 	unknown := gateway.prepareOpenAIConsumption(ctx, result)
 	require.Equal(t, "incomplete", unknown.Status)
 	require.Equal(t, "tool_usage_incomplete", unknown.Parts[1].Status)
-	require.Equal(t, entry.Parts[0].CostUSD, unknown.CostUSD)
+	selection, _ := upstreamPricingContext(ctx)
+	imageRate := selection.snapshot.Model("gpt-image-2").rate("standard", "image", 1000, selection.at)
+	require.NotNil(t, imageRate)
+	require.NotNil(t, imageRate.Output)
+	knownOutputCost := QuantizeUsageBillingAmount(600 * *imageRate.Output / 1e6)
+	require.Equal(t, knownOutputCost, unknown.Parts[1].CostUSD)
+	require.InDelta(t, entry.Parts[0].CostUSD+knownOutputCost, unknown.CostUSD, 1e-8)
 }
 
 func TestOpenAIConsumptionIdentity(t *testing.T) {

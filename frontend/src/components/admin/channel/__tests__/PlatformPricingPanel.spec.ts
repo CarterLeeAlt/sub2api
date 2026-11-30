@@ -9,7 +9,7 @@ vi.mock('@/api/admin/platformPricing', () => ({ getPlatformPricing: vi.fn(), ref
 
 const fixture = (): PlatformPricingCatalog => ({
   platform: 'openai', currency: 'USD', unit: 'per_million_tokens', source_url: 'https://developers.openai.com/api/docs/pricing.md',
-  version: 'official-version', checked_at: '2026-11-29T13:00:00Z', updated_at: '2026-11-29T12:00:00Z', status: 'ok', last_error: '', check_interval_seconds: 600, notes: [],
+  version: 'official-version', checked_at: '2026-11-29T13:00:00Z', updated_at: '2026-11-29T12:00:00Z', status: 'ok', last_error: '', check_interval_seconds: 600, notes: [], usage_coverage: [],
   models: [
     { model: 'gpt-6-astra', kind: 'chat', source: 'openai_official', version: 'official-version', source_url: 'https://developers.openai.com/api/docs/pricing.md', rates: [{ tier: 'standard', context: 'short', context_threshold_tokens: 272000, modality: 'text', input: 10, output: 50, cache_read: 1, cache_write_30m: 12.5, cache_write_12h: 25 }] },
     { model: 'gpt-fallback', kind: 'chat', source: 'upstream_builtin', fallback_reason: 'model_not_in_official_catalog', version: 'builtin-version', rates: [{ tier: 'standard', context: 'all', modality: 'text', input: 0, output: 2, cache_read: null, cache_write_30m: null, cache_write_12h: null }] },
@@ -33,16 +33,72 @@ describe('platform pricing', () => {
     expect(wrapper.text()).toContain('OpenAI 官方')
     expect(wrapper.text()).toContain('上游内置 · 兜底')
     expect(wrapper.text()).toContain('暂无价格')
+    expect(wrapper.text()).not.toContain('gpt-fallback')
+    await wrapper.get('select').setValue('upstream_builtin')
     await wrapper.findAll('button').find(b => b.text() === '上游内置 · 兜底')!.trigger('click')
     expect(wrapper.text()).toContain('官方当前价目表没有该型号')
     expect(wrapper.text()).toContain('builtin-version')
     const fallbackRow = wrapper.findAll('tr').find(row => row.text().includes('gpt-fallback'))!
     expect(fallbackRow.findAll('td')[1].text()).toBe('0')
     expect(fallbackRow.findAll('td')[3].text()).toBe('—')
+    await wrapper.get('select').setValue('openai_official')
     await wrapper.get('input[type=search]').setValue('gpt-6-astra')
     expect(wrapper.text()).not.toContain('gpt-fallback')
     await wrapper.get('input[type=search]').setValue('nonexistent')
     expect(wrapper.text()).toContain('没有匹配的模型价格')
+  })
+
+  it('searches aliases only within the selected effective source', async () => {
+    const data = fixture()
+    data.models[0].aliases = ['team-chat']
+    vi.mocked(getPlatformPricing).mockResolvedValue(data)
+    const wrapper = render()
+    await flushPromises()
+    await wrapper.get('input[type=search]').setValue('TEAM-chat')
+    expect(wrapper.text()).toContain('gpt-6-astra')
+    expect(wrapper.text()).toContain('对外别名')
+    await wrapper.get('select').setValue('upstream_builtin')
+    expect(wrapper.text()).not.toContain('gpt-6-astra')
+    expect(wrapper.text()).toContain('没有匹配的模型价格')
+    await wrapper.get('input[type=search]').setValue('')
+    expect(wrapper.text()).toContain('gpt-fallback')
+    await wrapper.get('select').setValue('unpriced')
+    expect(wrapper.text()).toContain('gpt-unknown')
+    expect(wrapper.text()).not.toContain('gpt-fallback')
+    expect(wrapper.find('tbody tr').findAll('td').slice(1, 4).map(cell => cell.text())).toEqual(['—', '—', '—'])
+  })
+
+  it('offers only effective sources and removes a fallback selection after official coverage arrives', async () => {
+    const data = fixture()
+    data.models = [data.models[1]]
+    vi.mocked(getPlatformPricing).mockResolvedValue(data)
+    const wrapper = render()
+    await flushPromises()
+    expect(wrapper.findAll('option').map(option => option.attributes('value'))).toEqual(['upstream_builtin'])
+    const refreshed = fixture()
+    refreshed.models = [refreshed.models[0]]
+    vi.mocked(refreshPlatformPricing).mockResolvedValue(refreshed)
+    await wrapper.findAll('button').find(button => button.text() === '检查官方价格更新')!.trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('option').map(option => option.attributes('value'))).toEqual(['openai_official'])
+    expect(wrapper.text()).toContain('gpt-6-astra')
+    expect(wrapper.text()).not.toContain('gpt-fallback')
+  })
+
+  it('distinguishes an empty in-use set from a search miss and explains coverage without listing defaults', async () => {
+    vi.mocked(getPlatformPricing).mockResolvedValue({ ...fixture(), models: [], usage_coverage: [
+      { account_id: 11, account_name: '开放账号', reason: 'open_model_set' },
+      { account_id: 12, account_name: '目录同步中', reason: 'catalog_pending' }
+    ] })
+    const wrapper = render()
+    await flushPromises()
+    expect(wrapper.text()).toContain('暂无可确认的在用 OpenAI 型号')
+    expect(wrapper.text()).toContain('2 个账号的型号覆盖说明')
+    expect(wrapper.text()).toContain('独立消耗记录中已用且当前仍获准')
+    expect(wrapper.text()).toContain('账号上游模型目录尚未就绪')
+    expect(wrapper.get('select').attributes('disabled')).toBeDefined()
+    expect(wrapper.text()).not.toContain('gpt-6-astra')
+    expect(wrapper.text()).not.toContain('上游内置 · 兜底')
   })
 
   it('retains official provenance on a failed update and recovers', async () => {

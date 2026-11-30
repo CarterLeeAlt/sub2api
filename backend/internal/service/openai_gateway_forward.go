@@ -20,7 +20,7 @@ import (
 
 // Forward forwards request to OpenAI API
 func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, account *Account, body []byte) (forwardResult *OpenAIForwardResult, forwardErr error) {
-	finishUsage, err := s.captureOpenAIUsage(ctx, c, account)
+	ctx, finishUsage, err := s.captureOpenAIUsage(ctx, c, account)
 	if err != nil {
 		return nil, err
 	}

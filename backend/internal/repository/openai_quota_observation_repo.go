@@ -79,7 +79,7 @@ func updateOpenAIQuotaConsumption(ctx context.Context, tx *sql.Tx, entry service
 		return err
 	}
 	if entry.InvocationID != "" {
-		_, err = tx.ExecContext(ctx, `UPDATE openai_consumption_invocations SET status='settled',pool=$2,finished_at=$3 WHERE id=$1`, entry.InvocationID, entry.Pool, entry.CompletedAt)
+		_, err = tx.ExecContext(ctx, `UPDATE openai_consumption_invocations SET status='settled',pool=$2,finished_at=$3,started_at=$4 WHERE id=$1`, entry.InvocationID, entry.Pool, entry.CompletedAt, entry.PricingAt)
 	}
 	return err
 }
@@ -90,6 +90,48 @@ func (r *usageLogRepository) BeginOpenAIConsumption(ctx context.Context, id stri
 }
 
 func (r *usageLogRepository) FinishOpenAIConsumption(ctx context.Context, id, pool, status string, finished time.Time, consumption *service.OpenAIConsumption) error {
+	r.consumptionOwners.mu.Lock()
+	owner := r.consumptionOwners.calls[id]
+	r.consumptionOwners.mu.Unlock()
+	if owner != nil {
+		owner.mu.Lock()
+		terminal, exists := owner.terminals[id]
+		if !exists {
+			var frozen *service.OpenAIConsumption
+			if consumption != nil {
+				data, err := json.Marshal(consumption)
+				if err != nil {
+					owner.mu.Unlock()
+					return err
+				}
+				frozen = &service.OpenAIConsumption{}
+				if err := json.Unmarshal(data, frozen); err != nil {
+					owner.mu.Unlock()
+					return err
+				}
+			}
+			terminal = openAIConsumptionTerminal{id: id, pool: pool, status: status, finished: finished, consumption: frozen}
+			owner.terminals[id] = terminal
+		}
+		pool, status, finished, consumption = terminal.pool, terminal.status, terminal.finished, terminal.consumption
+		owner.mu.Unlock()
+	}
+	err := r.finishOpenAIConsumption(ctx, id, pool, status, finished, consumption)
+	if err == nil && owner != nil {
+		owner.mu.Lock()
+		delete(owner.terminals, id)
+		owner.mu.Unlock()
+		r.consumptionOwners.mu.Lock()
+		delete(r.consumptionOwners.calls, id)
+		r.consumptionOwners.mu.Unlock()
+	}
+	return err
+}
+
+func (r *usageLogRepository) finishOpenAIConsumption(ctx context.Context, id, pool, status string, finished time.Time, consumption *service.OpenAIConsumption) error {
+	if consumption != nil && (consumption.Pool != pool || !consumption.CompletedAt.Equal(finished)) {
+		return fmt.Errorf("OpenAI 冻结消耗与调用额度池或完成时间不一致：%s", id)
+	}
 	if status == "unmetered" {
 		pool = "all"
 	}
@@ -130,25 +172,28 @@ func (r *usageLogRepository) FinishOpenAIConsumption(ctx context.Context, id, po
 	const missingUsageValuation = `{"status":"usage_missing","parts":[]}`
 	// 先成员锁再调用行锁，和结算串行；价卡、冻结状态及无用量缺口原子提交。
 	// 只有本次从 pending 转成 unmetered 的行进入累计，重复 finish 与 ignored 不计。
+	// unmetered 的迟到冻结保留占位的池与日期，直至真实入账原子扣回占位计数。
 	_, err = r.sql.ExecContext(ctx, `WITH member_lock AS MATERIALIZED (
 	 SELECT pg_advisory_xact_lock(hashtextextended($7||member_identity,0))
-	 FROM openai_consumption_invocations WHERE id=$1 AND status='pending'
+	 FROM openai_consumption_invocations WHERE id=$1 AND (status='pending' OR (status='unmetered' AND consumption IS NULL AND $3='awaiting' AND $5::jsonb<>'null'::jsonb))
 	), target AS MATERIALIZED (
 	 SELECT i.id FROM openai_consumption_invocations i CROSS JOIN member_lock
-	 WHERE i.id=$1 AND i.status='pending' FOR UPDATE OF i
+	 WHERE i.id=$1 AND (i.status='pending' OR (i.status='unmetered' AND i.consumption IS NULL AND $3='awaiting' AND $5::jsonb<>'null'::jsonb)) FOR UPDATE OF i
 	), prices AS (
 	 INSERT INTO openai_consumption_prices(version,model,price)
 	 SELECT p.version,p.model,p.price FROM jsonb_to_recordset($6::jsonb) AS p(version text,model text,price jsonb)
 	 WHERE EXISTS(SELECT 1 FROM target) ORDER BY p.version,p.model ON CONFLICT DO NOTHING
 	), transitioned AS (
-	 UPDATE openai_consumption_invocations SET pool=$2,status=$3,finished_at=$4,
-	 started_at=COALESCE(($5::jsonb->>'pricing_at')::timestamptz,started_at),consumption=NULLIF($5::jsonb,'null'::jsonb)
-	 WHERE id IN(SELECT id FROM target) AND status='pending'
+	 UPDATE openai_consumption_invocations SET pool=CASE WHEN status='unmetered' THEN pool ELSE $2 END,
+	 finished_at=CASE WHEN status='unmetered' THEN finished_at ELSE $4 END,
+	 started_at=CASE WHEN status='unmetered' THEN started_at ELSE COALESCE(($5::jsonb->>'pricing_at')::timestamptz,started_at) END,
+	 status=CASE WHEN status='unmetered' THEN status ELSE $3 END,consumption=NULLIF($5::jsonb,'null'::jsonb)
+	 WHERE id IN(SELECT id FROM target)
 	 RETURNING account_id,member_identity,pool,finished_at,status
 	)
 	 INSERT INTO openai_consumption_daily(account_id,member_identity,pool,day,valuation_hash,valuation,requests,incomplete_requests,cost_usd,first_completed_at,last_completed_at)
 	 SELECT account_id,member_identity,pool,(finished_at AT TIME ZONE 'UTC')::date,$8,$9::jsonb,1,1,0,finished_at,finished_at
-	 FROM transitioned WHERE status='unmetered'
+	 FROM transitioned WHERE status='unmetered' AND $3='unmetered'
 	 ON CONFLICT(account_id,member_identity,pool,day,valuation_hash) DO UPDATE SET
 	 requests=openai_consumption_daily.requests+1,incomplete_requests=openai_consumption_daily.incomplete_requests+1,
 	 first_completed_at=LEAST(openai_consumption_daily.first_completed_at,EXCLUDED.first_completed_at),
@@ -157,19 +202,23 @@ func (r *usageLogRepository) FinishOpenAIConsumption(ctx context.Context, id, po
 }
 
 func recoverOpenAIConsumption(ctx context.Context, db *sql.DB) error {
+	if err := recoverUnownedOpenAIConsumption(ctx, db); err != nil {
+		return err
+	}
 	rows, err := db.QueryContext(ctx, `SELECT id,account_id,member_identity,pool,
-	 COALESCE((consumption->>'completed_at')::timestamptz=finished_at,FALSE),consumption
-	 FROM openai_consumption_invocations WHERE status='awaiting' AND consumption IS NOT NULL AND finished_at < now()-interval '1 minute' ORDER BY finished_at,id LIMIT 100`)
+	 COALESCE((consumption->>'completed_at')::timestamptz=finished_at,FALSE),status,consumption
+	 FROM openai_consumption_invocations WHERE status IN ('awaiting','unmetered') AND consumption IS NOT NULL
+	 AND (consumption->>'completed_at')::timestamptz < now()-interval '1 minute' ORDER BY finished_at,id LIMIT 100`)
 	if err != nil {
 		return err
 	}
 	var commands []*service.UsageBillingCommand
 	for rows.Next() {
-		var id, member, pool string
+		var id, member, pool, status string
 		var accountID int64
 		var completionMatches bool
 		var data []byte
-		if err := rows.Scan(&id, &accountID, &member, &pool, &completionMatches, &data); err != nil {
+		if err := rows.Scan(&id, &accountID, &member, &pool, &completionMatches, &status, &data); err != nil {
 			_ = rows.Close()
 			return err
 		}
@@ -178,7 +227,9 @@ func recoverOpenAIConsumption(ctx context.Context, db *sql.DB) error {
 			_ = rows.Close()
 			return err
 		}
-		if entry.InvocationID != id || entry.MemberIdentity != member || entry.Pool != pool || !completionMatches {
+		if entry.InvocationID != id || entry.MemberIdentity != member ||
+			(status == "awaiting" && (entry.Pool != pool || !completionMatches)) ||
+			(status == "unmetered" && (pool != "all" || (entry.Pool != "main" && entry.Pool != "spark"))) {
 			_ = rows.Close()
 			return fmt.Errorf("OpenAI 冻结消耗与调用身份或完成时间不一致：%s", id)
 		}
@@ -209,6 +260,15 @@ func recoverOpenAIConsumption(ctx context.Context, db *sql.DB) error {
 		}
 		if err := tx.Commit(); err != nil {
 			return err
+		}
+	}
+	for range 16 {
+		count, err := pruneOpenAIConsumptionOwnerBatch(ctx, db)
+		if err != nil {
+			return err
+		}
+		if count < 1000 {
+			break
 		}
 	}
 	return nil

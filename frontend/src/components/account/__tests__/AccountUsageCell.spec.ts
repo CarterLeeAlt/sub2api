@@ -99,22 +99,28 @@ const cnUsageCellStubs = {
 }
 
 describe('AccountUsageCell', () => {
-  it.each(['complete', 'incomplete', 'empty', 'unavailable'] as const)('shows retained official consumption with %s coverage', async (state) => {
+  it.each(['complete', 'incomplete', 'empty', 'unavailable'] as const)('keeps %s official consumption in the original window hover text', async (state) => {
     const account = makeAccount({ id: 98900 + ['complete', 'incomplete', 'empty', 'unavailable'].indexOf(state), platform: 'openai', type: 'oauth', extra: {} })
     getUsage.mockResolvedValue({
-      five_hour: null, seven_day: null,
+      five_hour: null, seven_day: { utilization: 40, resets_at: null, remaining_seconds: 0, window_stats: { requests: 10, tokens: 1000, cost: 0.5, user_cost: 1 } },
       openai_consumption: { cost_usd: 0.12345, requests: state === 'empty' ? 0 : 10, incomplete_requests: state === 'incomplete' ? 2 : 0,
         first_completed_at: '2026-11-30T01:00:00Z', last_completed_at: '2026-11-30T02:00:00Z', error: state === 'unavailable' ? 'consumption_unavailable' : undefined }
     })
     const wrapper = mount(AccountUsageCell, { props: { account } })
     await flushPromises()
+    expect(wrapper.text()).toContain('10 req')
+    expect(wrapper.text()).toContain('A $0.50')
+    expect(wrapper.text()).toContain('U $1.00')
+    expect(wrapper.text()).not.toContain('officialConsumption')
+    expect(wrapper.text()).not.toContain('$0.1235')
+    const title = wrapper.get('[title*="officialConsumption"]').attributes('title')
     if (state === 'empty' || state === 'unavailable') {
-      expect(wrapper.text()).toContain(`admin.accounts.usageWindow.officialConsumption${state === 'empty' ? 'Empty' : 'Unavailable'}`)
-      expect(wrapper.text()).not.toContain('$0.1235')
+      expect(title).toContain(`admin.accounts.usageWindow.officialConsumption${state === 'empty' ? 'Empty' : 'Unavailable'}`)
+      expect(title).not.toContain('$0.1235')
     } else {
-      expect(wrapper.text()).toContain('$0.1235')
-      expect(wrapper.text()).toContain('admin.accounts.usageWindow.officialConsumptionSince')
-      expect(wrapper.text().includes('admin.accounts.usageWindow.officialConsumptionIncomplete')).toBe(state === 'incomplete')
+      expect(title).toContain('$0.1235')
+      expect(title).toContain('admin.accounts.usageWindow.officialConsumptionSince')
+      expect(title.includes('admin.accounts.usageWindow.officialConsumptionIncomplete')).toBe(state === 'incomplete')
     }
     wrapper.unmount()
   })
@@ -892,7 +898,7 @@ describe('AccountUsageCell', () => {
     wrapper.unmount()
   })
 
-  it('OpenAI 5h 和 7d 分别展示后端配对估算，销售费用不参与换算', async () => {
+  it('原有 OpenAI 7d T 标签使用后端配对估算，5h 不增加标签，销售费用不参与换算', async () => {
     getUsage.mockResolvedValue({
       five_hour: {
         utilization: 25,
@@ -928,7 +934,7 @@ describe('AccountUsageCell', () => {
     await flushPromises()
 
     expect(wrapper.text()).toContain('5h|17|none')
-    expect(wrapper.text()).toContain('7d|50|none')
+    expect(wrapper.text()).toContain('7d|50|50')
   })
 
   it.each([

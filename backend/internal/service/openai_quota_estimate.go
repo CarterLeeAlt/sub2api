@@ -190,21 +190,41 @@ func EstimateOpenAIQuota(observations []OpenAIQuotaObservation, now time.Time) *
 				bandBase = &current
 			}
 		}
-		if samples < 3 || percent < 5 || cost <= 0 {
+		if samples < 3 {
 			continue
 		}
-		total, lower, upper := cost*100/percent, cost*100/(percent+1), cost*100/(percent-1)
+		if percent <= 0 || cost <= 0 {
+			result.Reason = "no_growth"
+			continue
+		}
+		total, lower := cost/percent*100, cost/(percent+1)*100
+		if !finiteQuotaNumber(total) || !finiteQuotaNumber(lower) {
+			result.Reason = "unverified_observation"
+			continue
+		}
+		var upper *float64
+		if percent > 1 {
+			value := cost / (percent - 1) * 100
+			if finiteQuotaNumber(value) {
+				upper = &value
+			}
+		}
 		// 只有子区间与长跨度估计的量化范围不相交，才有足够证据说明
 		// 容量随用量结构变化。相交时保留长跨度降低量化误差的好处。
-		aggregateLower, aggregateUpper := lower, upper
+		aggregateLower := lower
 		for _, band := range bands {
-			if band.lower > aggregateUpper || band.upper < aggregateLower {
+			if upper != nil && band.lower > *upper || band.upper < aggregateLower {
 				lower = math.Min(lower, band.lower)
-				upper = math.Max(upper, band.upper)
+				if upper != nil {
+					*upper = math.Max(*upper, band.upper)
+				}
 			}
 		}
 		result.Status, result.Reason = "ready", ""
-		result.TotalUSD, result.LowerUSD, result.UpperUSD = &total, &lower, &upper
+		if upper == nil {
+			result.Reason = "low_percent_delta"
+		}
+		result.TotalUSD, result.LowerUSD, result.UpperUSD = &total, &lower, upper
 		copy := *result
 		historical = &copy
 		historicalWorkload = workload
@@ -212,7 +232,7 @@ func EstimateOpenAIQuota(observations []OpenAIQuotaObservation, now time.Time) *
 	if previous != nil && (now.Sub(previous.QueryEnded) > 30*time.Minute || !now.Before(previous.ResetAt)) {
 		result.Status, result.Reason = "collecting", "observation_stale"
 	}
-	if result.Reason != "" {
+	if result.Status != "ready" {
 		result.Status = "collecting"
 		result.TotalUSD, result.LowerUSD, result.UpperUSD = nil, nil, nil
 		if historical != nil {

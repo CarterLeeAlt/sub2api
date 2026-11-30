@@ -666,39 +666,39 @@ func (s *OpenAIGatewayService) calculateOpenAIRecordUsageCost(
 			if imageCountBillingApplies(apiKey, result.ImageEndpoint) {
 				return s.calculateOpenAIImageCost(ctx, billingModel, apiKey, result, imageMultiplier), nil
 			}
+			if resolved := s.resolveOpenAIChannelPricing(ctx, billingModel, apiKey); resolved != nil &&
+				(resolved.Mode == BillingModeImage || (resolved.Mode != BillingModeToken && (result.ImageEndpoint || result.ImageOutputObserved || result.ImageCount > 0))) {
+				return s.calculateOpenAIImageCost(ctx, billingModel, apiKey, result, imageMultiplier), nil
+			}
 			mainModel := upstreamSentModel(result.Model, result.UpstreamModel)
 			if result.UsageModel != "" {
 				mainModel = result.UsageModel
 			}
-			toolModel := result.ImageToolModel
-			if toolModel == "" {
-				toolModel = result.BillingModel
-			}
+			toolModel := openAIImageToolModel(result)
 			main, err := s.calculateOpenAIRecordUsageTokenCost(ctx, apiKey, mainModel, multiplier, pricingAt, tokens, serviceTier, optionalStringValue(result.ReasoningEffort), longContextBillingGate, modelLongContextExempt)
 			if err != nil {
 				return nil, err
 			}
-			toolTokens, complete := openAIImageToolTokens(&result.Usage)
-			if !complete {
+			if toolModel == "" {
 				return main, nil
 			}
 			var tool *CostBreakdown
 			if resolved := s.resolveOpenAIChannelPricing(ctx, toolModel, apiKey); resolved != nil && resolved.Mode != BillingModeToken {
 				tool = s.calculateOpenAIImageCost(ctx, toolModel, apiKey, result, imageMultiplier)
 			} else {
-				tool, err = s.calculateOpenAIRecordUsageTokenCost(ctx, apiKey, toolModel, multiplier, pricingAt, toolTokens, "standard", "", nil, false)
-				if err != nil {
+				if resolved == nil && !strings.HasPrefix(toolModel, "gpt-image-") {
 					return main, nil
 				}
+				input := CostInput{Ctx: ctx, Model: toolModel, RateMultiplier: multiplier, PricingAt: pricingAt, ServiceTier: "standard", Resolved: resolved}
+				if s.resolver != nil && apiKey.Group != nil {
+					input.GroupID, input.Group, input.Resolver = &apiKey.Group.ID, apiKey.Group, s.resolver
+				}
+				tool, _, err = s.billingService.calculateOpenAIImageToolCost(input, result.Usage.ImageTool)
+				if err != nil {
+					return nil, err
+				}
 			}
-			main.InputCost += tool.InputCost
-			main.ImageInputCost += tool.ImageInputCost
-			main.OutputCost += tool.OutputCost
-			main.ImageOutputCost += tool.ImageOutputCost
-			main.CacheReadCost += tool.CacheReadCost
-			main.CacheCreationCost += tool.CacheCreationCost
-			main.TotalCost += tool.TotalCost
-			main.ActualCost += tool.ActualCost
+			addOpenAICost(main, tool)
 			return main, nil
 		}
 	}

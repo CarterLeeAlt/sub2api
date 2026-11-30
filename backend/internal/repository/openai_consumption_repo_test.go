@@ -60,6 +60,12 @@ func consumptionTestDB(t *testing.T) *sql.DB {
 		_, err = db.Exec(string(quotaDDL))
 		require.NoError(t, err)
 	}
+	ownerDDL, err := migrations.FS.ReadFile("266_openai_consumption_owners.sql")
+	require.NoError(t, err)
+	for range 2 {
+		_, err = db.Exec(string(ownerDDL))
+		require.NoError(t, err)
+	}
 	return db
 }
 

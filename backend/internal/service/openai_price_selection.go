@@ -354,24 +354,30 @@ func (s *BillingService) calculateOpenAIPlatformCost(resolved *ResolvedPricing, 
 	return cost, nil
 }
 
-func (s *OpenAIGatewayService) captureOpenAIUsage(ctx context.Context, c *gin.Context, account *Account) (func(*OpenAIForwardResult), error) {
+func (s *OpenAIGatewayService) captureOpenAIUsage(ctx context.Context, c *gin.Context, account *Account) (context.Context, func(*OpenAIForwardResult), error) {
 	if account == nil || !account.IsOpenAI() {
-		return func(*OpenAIForwardResult) {}, nil
+		return ctx, func(*OpenAIForwardResult) {}, nil
 	}
 	if c != nil {
 		c.Set(openAIUsageCompletedAtKey, time.Time{})
 	}
 	credential, err := resolveCredentialAccount(ctx, s.accountRepo, account)
 	if err != nil {
-		return nil, err
+		return ctx, nil, err
+	}
+	ctx, release, err := s.openAIConsumptionContext(ctx, account)
+	if err != nil {
+		return ctx, nil, err
 	}
 	identity := OpenAIConsumptionIdentity(credential)
 	invocationID, err := s.beginOpenAIConsumption(ctx, account, identity, time.Now())
 	if err != nil {
-		return nil, err
+		release()
+		return ctx, nil, err
 	}
 	snapshot, capturedAt := s.billingService.OpenAIPriceSnapshot(), time.Now()
-	return func(result *OpenAIForwardResult) {
+	return ctx, func(result *OpenAIForwardResult) {
+		defer release()
 		defer func() { s.finishOpenAIConsumption(invocationID, result, GetActualOpenAIUpstreamEndpoint(c) != "") }()
 		if result == nil {
 			return

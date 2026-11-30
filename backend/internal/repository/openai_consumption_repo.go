@@ -126,6 +126,24 @@ func recordOpenAIConsumption(ctx context.Context, tx *sql.Tx, cmd *service.Usage
 	if err != nil || count == 0 {
 		return err
 	}
+	// A recovered placeholder counted one unknown invocation, not a second
+	// request. Replace only that placeholder when genuine delayed usage arrives;
+	// the arriving entry retains its own complete/incomplete status unchanged.
+	if entry.InvocationID != "" {
+		_, err = tx.ExecContext(ctx, `UPDATE openai_consumption_daily d SET requests=d.requests-1,incomplete_requests=d.incomplete_requests-1
+		 FROM openai_consumption_invocations i WHERE i.id=$1 AND i.status='unmetered'
+		 AND d.account_id=i.account_id AND d.member_identity=i.member_identity AND d.pool=i.pool
+		 AND d.day=(i.finished_at AT TIME ZONE 'UTC')::date AND d.valuation=$2::jsonb`, entry.InvocationID, `{"status":"usage_missing","parts":[]}`)
+		if err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `DELETE FROM openai_consumption_daily d USING openai_consumption_invocations i
+		 WHERE i.id=$1 AND i.status='unmetered' AND d.account_id=i.account_id AND d.member_identity=i.member_identity AND d.pool=i.pool
+		 AND d.day=(i.finished_at AT TIME ZONE 'UTC')::date AND d.valuation=$2::jsonb AND d.requests=0 AND d.incomplete_requests=0 AND d.cost_usd=0`, entry.InvocationID, `{"status":"usage_missing","parts":[]}`)
+		if err != nil {
+			return err
+		}
+	}
 	value, err := json.Marshal(struct {
 		Status string          `json:"status"`
 		Parts  []valuationPart `json:"parts"`
@@ -179,7 +197,7 @@ func archiveOpenAIConsumptionBatch(ctx context.Context, db *sql.DB, invocations 
 	if invocations {
 		selectSQL = `SELECT id,0::bigint,member_identity FROM openai_consumption_invocations
 		 WHERE started_at < now()-interval '90 days' AND (finished_at IS NULL OR finished_at < now()-interval '90 days')
-		 AND NOT(status IN ('pending','awaiting') AND consumption IS NOT NULL)
+		 AND status NOT IN ('pending','awaiting') AND NOT(status='unmetered' AND consumption IS NOT NULL)
 		 ORDER BY started_at,id LIMIT 1000`
 	}
 	rows, err := db.QueryContext(ctx, selectSQL)
@@ -249,7 +267,7 @@ func archiveOpenAIConsumptionBatch(ctx context.Context, db *sql.DB, invocations 
 		 SELECT i.* FROM openai_consumption_invocations i JOIN unnest($1::text[],$2::bigint[],$3::text[]) AS wanted(id,api_key_id,member_identity)
 		 ON i.id=wanted.id AND i.member_identity=wanted.member_identity
 		 WHERE i.started_at < now()-interval '90 days' AND (i.finished_at IS NULL OR i.finished_at < now()-interval '90 days')
-		 AND NOT(i.status IN ('pending','awaiting') AND i.consumption IS NOT NULL)
+		 AND i.status NOT IN ('pending','awaiting') AND NOT(i.status='unmetered' AND i.consumption IS NOT NULL)
 		 ORDER BY i.id FOR UPDATE OF i
 		), effects AS (
 		 SELECT o.member_identity,o.pool,o.window_kind,o.generation,

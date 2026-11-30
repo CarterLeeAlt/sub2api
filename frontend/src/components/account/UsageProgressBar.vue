@@ -1,46 +1,34 @@
 <template>
-  <div>
-    <div v-if="officialQuota" data-test="official-quota" class="mb-1 max-w-[250px] space-y-0.5 text-[10px] text-gray-600 dark:text-gray-400">
-      <p>{{ t('admin.accounts.usageWindow.officialWindowCost', { cost: officialQuota.window_cost_usd.toFixed(4), count: officialQuota.window_requests }) }}</p>
-      <details v-if="officialQuota.total_usd != null">
-        <summary class="cursor-pointer text-indigo-700 dark:text-indigo-300"><span>{{ t('admin.accounts.usageWindow.officialCapacity', { cost: officialQuota.total_usd.toFixed(2) }) }}</span><span v-if="officialQuota.historical" class="ml-1 text-amber-700 dark:text-amber-400">{{ t('admin.accounts.usageWindow.officialCapacityHistoricalBadge') }}</span></summary>
-        <p v-if="officialQuota.lower_usd != null && officialQuota.upper_usd != null">{{ t('admin.accounts.usageWindow.officialCapacityRange', { lower: officialQuota.lower_usd.toFixed(2), upper: officialQuota.upper_usd.toFixed(2) }) }}</p>
-        <p>{{ t('admin.accounts.usageWindow.officialCapacitySamples', { count: officialQuota.samples, percent: officialQuota.percent_delta.toFixed(1) }) }}</p>
-        <p v-if="officialQuota.sample_from && officialQuota.sample_to">{{ formatDateTime(officialQuota.sample_from) }} — {{ formatDateTime(officialQuota.sample_to) }}</p>
-        <p v-if="officialQuota.historical" class="text-amber-700 dark:text-amber-400">{{ t('admin.accounts.usageWindow.officialCapacityHistorical') }}</p>
-        <p>{{ t('admin.accounts.usageWindow.officialCapacityMeaning') }}</p>
-        <p v-if="officialQuota.updated_at">{{ t('admin.accounts.usageWindow.quotaObservedAt') }} {{ formatDateTime(officialQuota.updated_at) }}</p>
-      </details>
-      <p v-if="officialQuota.reason" class="text-amber-700 dark:text-amber-400">{{ t(`admin.accounts.usageWindow.quotaEstimateReasons.${officialQuota.reason}`) }}</p>
-      <p v-if="officialQuota.incomplete_requests">{{ t('admin.accounts.usageWindow.officialConsumptionIncomplete', { count: officialQuota.incomplete_requests }) }}</p>
-    </div>
+  <div :title="officialDetails || undefined">
     <!-- Window stats row (above progress bar) -->
     <div
-      v-if="windowStats && (windowStats.requests > 0 || windowStats.tokens > 0)"
+      v-if="(windowStats && (windowStats.requests > 0 || windowStats.tokens > 0)) || estimatedTotalCost != null"
       class="mb-0.5 flex items-center"
     >
       <div class="flex items-center gap-1.5 text-[9px] text-gray-500 dark:text-gray-400">
-        <span class="rounded bg-gray-100 px-1.5 py-0.5 dark:bg-gray-800">
-          {{ formatRequests }} req
-        </span>
-        <span class="rounded bg-gray-100 px-1.5 py-0.5 dark:bg-gray-800">
-          {{ formatTokens }}
-        </span>
-        <span class="rounded bg-gray-100 px-1.5 py-0.5 dark:bg-gray-800" :title="t('usage.accountBilled')">
-          A ${{ formatAccountCost }}
-        </span>
-        <span
-          v-if="windowStats?.user_cost != null"
-          class="rounded bg-gray-100 px-1.5 py-0.5 dark:bg-gray-800"
-          :title="t('usage.userBilled')"
-        >
-          U ${{ formatUserCost }}
-        </span>
+        <template v-if="windowStats && (windowStats.requests > 0 || windowStats.tokens > 0)">
+          <span class="rounded bg-gray-100 px-1.5 py-0.5 dark:bg-gray-800">
+            {{ formatRequests }} req
+          </span>
+          <span class="rounded bg-gray-100 px-1.5 py-0.5 dark:bg-gray-800">
+            {{ formatTokens }}
+          </span>
+          <span class="rounded bg-gray-100 px-1.5 py-0.5 dark:bg-gray-800" :title="t('usage.accountBilled')">
+            A ${{ formatAccountCost }}
+          </span>
+          <span
+            v-if="windowStats?.user_cost != null"
+            class="rounded bg-gray-100 px-1.5 py-0.5 dark:bg-gray-800"
+            :title="t('usage.userBilled')"
+          >
+            U ${{ formatUserCost }}
+          </span>
+        </template>
         <span
           v-if="estimatedTotalCost != null"
           data-test="estimated-total-cost"
           class="rounded bg-gray-100 px-1.5 py-0.5 dark:bg-gray-800"
-          :title="t('admin.accounts.usageWindow.estimatedTotalCostTooltip')"
+          :title="officialDetails || t('admin.accounts.usageWindow.estimatedTotalCostTooltip')"
         >
           {{ t('admin.accounts.usageWindow.estimatedTotalCost', { cost: estimatedTotalCost.toFixed(2) }) }}
         </span>
@@ -87,7 +75,7 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useIntervalFn } from '@vueuse/core'
 import { useI18n } from 'vue-i18n'
-import type { OpenAIQuotaEstimate, WindowStats } from '@/types'
+import type { AccountUsageInfo, OpenAIQuotaEstimate, WindowStats } from '@/types'
 import { formatCompactNumber, formatDateTime } from '@/utils/format'
 
 const props = withDefaults(
@@ -100,6 +88,7 @@ const props = withDefaults(
     windowStats?: WindowStats | null
     estimatedTotalCost?: number | null
     officialQuota?: OpenAIQuotaEstimate
+    officialConsumption?: AccountUsageInfo['openai_consumption']
     showNowWhenIdle?: boolean
     remainingCapacity?: boolean
     displayRemaining?: boolean
@@ -110,6 +99,44 @@ const props = withDefaults(
 )
 
 const { t } = useI18n()
+
+const officialDetails = computed(() => {
+  const lines: string[] = []
+  const quota = props.officialQuota
+  if (quota) {
+    lines.push(t('admin.accounts.usageWindow.officialWindowCost', { cost: quota.window_cost_usd.toFixed(4), count: quota.window_requests }))
+    if (quota.total_usd != null) {
+      lines.push(t('admin.accounts.usageWindow.officialCapacity', { cost: quota.total_usd.toFixed(2) }))
+      if (quota.lower_usd != null && quota.upper_usd != null) {
+        lines.push(t('admin.accounts.usageWindow.officialCapacityRange', { lower: quota.lower_usd.toFixed(2), upper: quota.upper_usd.toFixed(2) }))
+      } else if (quota.lower_usd != null) {
+        lines.push(t('admin.accounts.usageWindow.officialCapacityLowerBound', { lower: quota.lower_usd.toFixed(2) }))
+      }
+      lines.push(t('admin.accounts.usageWindow.officialCapacitySamples', { count: quota.samples, percent: quota.percent_delta.toFixed(1) }))
+      if (quota.sample_from && quota.sample_to) {
+        lines.push(`${formatDateTime(quota.sample_from)} — ${formatDateTime(quota.sample_to)}`)
+      }
+      if (quota.historical) lines.push(t('admin.accounts.usageWindow.officialCapacityHistorical'))
+      lines.push(t('admin.accounts.usageWindow.officialCapacityMeaning'))
+    }
+    if (quota.updated_at) lines.push(`${t('admin.accounts.usageWindow.quotaObservedAt')} ${formatDateTime(quota.updated_at)}`)
+    if (quota.reason) lines.push(t(`admin.accounts.usageWindow.quotaEstimateReasons.${quota.reason}`))
+    if (quota.incomplete_requests) lines.push(t('admin.accounts.usageWindow.officialConsumptionIncomplete', { count: quota.incomplete_requests }))
+  }
+  const consumption = props.officialConsumption
+  if (consumption?.error) {
+    lines.push(t('admin.accounts.usageWindow.officialConsumptionUnavailable'))
+  } else if (consumption) {
+    if (!consumption.requests) {
+      lines.push(t('admin.accounts.usageWindow.officialConsumptionEmpty'))
+    } else {
+      lines.push(`${t('admin.accounts.usageWindow.officialConsumption')} $${consumption.cost_usd.toFixed(4)}`)
+      if (consumption.first_completed_at) lines.push(t('admin.accounts.usageWindow.officialConsumptionSince', { date: formatDateTime(consumption.first_completed_at) }))
+      if (consumption.incomplete_requests) lines.push(t('admin.accounts.usageWindow.officialConsumptionIncomplete', { count: consumption.incomplete_requests }))
+    }
+  }
+  return lines.join('\n')
+})
 
 // Reactive clock for countdown — only runs when a reset time is shown,
 // to avoid creating many idle timers across large account lists.
