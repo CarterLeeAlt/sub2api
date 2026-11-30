@@ -80,7 +80,7 @@ const makeAccounts = (count: number) => Array.from({ length: count }, (_, index)
 }))
 
 const AccountBulkActionsBarStub = {
-  props: ['selectedIds', 'totalResults', 'selectingAll', 'allResultsSelected'],
+  props: ['selectedIds', 'totalResults', 'selectingAll', 'allResultsSelected', 'busy'],
   emits: ['select-all-results', 'select-page', 'clear', 'refresh-token'],
   template: `
     <div>
@@ -165,6 +165,25 @@ describe('admin AccountsView select all filtered results', () => {
 
   afterEach(() => {
     vi.restoreAllMocks()
+  })
+
+  it('sends one token refresh while a batch is pending and releases the controls after failure', async () => {
+    listAccounts.mockResolvedValue({ items: makeAccounts(3), total: 3, page: 1, page_size: 20, pages: 1 })
+    let reject!: (reason: unknown) => void
+    batchRefresh.mockImplementationOnce(() => new Promise((_resolve, fail) => { reject = fail }))
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    const wrapper = mountView()
+    await flushPromises()
+    await wrapper.get('[data-test="select-page"]').trigger('click')
+    await wrapper.get('[data-test="refresh-token"]').trigger('click')
+    await wrapper.get('[data-test="refresh-token"]').trigger('click')
+    expect(batchRefresh).toHaveBeenCalledOnce()
+    expect(wrapper.getComponent(AccountBulkActionsBarStub).props('busy')).toBe(true)
+    reject(new Error('refresh failed'))
+    await flushPromises()
+    expect(wrapper.getComponent(AccountBulkActionsBarStub).props('busy')).toBe(false)
+    expect(wrapper.getComponent(AccountBulkActionsBarStub).props('selectedIds')).toEqual([1, 2, 3])
+    wrapper.unmount()
   })
 
   it.each([

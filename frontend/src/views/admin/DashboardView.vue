@@ -367,6 +367,7 @@ import {
   Filler
 } from 'chart.js'
 import { Line } from 'vue-chartjs'
+import { useChartDarkMode } from '@/components/charts/useChartDarkMode'
 
 // Register Chart.js components
 ChartJS.register(
@@ -429,9 +430,7 @@ const granularityOptions = computed(() => [
 ])
 
 // Dark mode detection
-const isDarkMode = computed(() => {
-  return document.documentElement.classList.contains('dark')
-})
+const isDarkMode = useChartDarkMode()
 
 // Chart colors
 const chartColors = computed(() => ({

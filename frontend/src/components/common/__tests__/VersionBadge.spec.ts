@@ -1,7 +1,9 @@
-import { mount } from '@vue/test-utils'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { enableAutoUnmount, mount } from '@vue/test-utils'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import VersionBadge from '../VersionBadge.vue'
 import type { ReleaseInfo } from '@/api/admin/system'
+
+enableAutoUnmount(afterEach)
 
 const authStore = { isAdmin: true }
 const appStore = {
@@ -30,7 +32,7 @@ vi.mock('vue-i18n', () => ({
 
 const mountBadge = () => mount(VersionBadge, {
   global: {
-    stubs: { Icon: true }
+    stubs: { Icon: true, Transition: true }
   }
 })
 
@@ -117,5 +119,16 @@ describe('VersionBadge', () => {
 
     expect(wrapper.text()).toBe('v0.1.175')
     expect(wrapper.text()).not.toContain('sha-075c6ea')
+  })
+
+  it('closes when clicking a different button outside the badge', async () => {
+    const wrapper = mountBadge()
+    await wrapper.get('button').trigger('click')
+    const outside = document.createElement('button')
+    document.body.append(outside)
+    outside.click()
+    await wrapper.vm.$nextTick()
+    expect(wrapper.text()).not.toContain('sha-075c6ea')
+    outside.remove()
   })
 })

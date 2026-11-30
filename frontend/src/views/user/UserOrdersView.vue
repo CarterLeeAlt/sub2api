@@ -42,18 +42,18 @@
     </div>
 
     <!-- Cancel Confirm Dialog -->
-    <BaseDialog :show="!!cancelTargetId" :title="t('payment.orders.cancel')" width="narrow" @close="cancelTargetId = null">
+    <BaseDialog :show="!!cancelTargetId" :title="t('payment.orders.cancel')" width="narrow" :close-on-escape="!actionLoading" :show-close-button="!actionLoading" @close="closeCancelDialog">
       <p class="text-sm text-gray-600 dark:text-gray-300">{{ t('payment.confirmCancel') }}</p>
       <template #footer>
         <div class="flex justify-end gap-3">
-          <button class="btn btn-secondary" @click="cancelTargetId = null">{{ t('common.cancel') }}</button>
+          <button class="btn btn-secondary" :disabled="actionLoading" @click="closeCancelDialog">{{ t('common.cancel') }}</button>
           <button class="btn btn-danger" :disabled="actionLoading" @click="confirmCancel">{{ actionLoading ? t('common.processing') : t('payment.orders.cancel') }}</button>
         </div>
       </template>
     </BaseDialog>
 
     <!-- Refund Dialog -->
-    <BaseDialog :show="!!refundTarget" :title="t('payment.orders.requestRefund')" @close="refundTarget = null">
+    <BaseDialog :show="!!refundTarget" :title="t('payment.orders.requestRefund')" :close-on-escape="!actionLoading" :show-close-button="!actionLoading" @close="closeRefundDialog">
       <div v-if="refundTarget" class="space-y-4">
         <div class="rounded-xl bg-gray-50 p-4 dark:bg-dark-800">
           <div class="flex justify-between text-sm">
@@ -67,12 +67,12 @@
         </div>
         <div>
           <label class="input-label">{{ t('payment.refundReason') }}</label>
-          <textarea v-model="refundReason" rows="3" class="input mt-1 w-full" :placeholder="t('payment.refundReasonPlaceholder')" />
+          <textarea v-model="refundReason" :disabled="actionLoading" rows="3" class="input mt-1 w-full" :placeholder="t('payment.refundReasonPlaceholder')" />
         </div>
       </div>
       <template #footer>
         <div class="flex justify-end gap-3">
-          <button class="btn btn-secondary" @click="refundTarget = null">{{ t('common.cancel') }}</button>
+          <button class="btn btn-secondary" :disabled="actionLoading" @click="closeRefundDialog">{{ t('common.cancel') }}</button>
           <button class="btn btn-primary" :disabled="actionLoading || !refundReason.trim()" @click="confirmRefund">{{ actionLoading ? t('common.processing') : t('payment.orders.requestRefund') }}</button>
         </div>
       </template>
@@ -143,10 +143,12 @@ async function fetchOrders() {
 function handlePageChange(page: number) { pagination.page = page; fetchOrders() }
 function handlePageSizeChange(size: number) { pagination.page_size = size; pagination.page = 1; fetchOrders() }
 
-function handleCancel(orderId: number) { cancelTargetId.value = orderId }
+function handleCancel(orderId: number) { if (!actionLoading.value) cancelTargetId.value = orderId }
+function closeCancelDialog() { if (!actionLoading.value) cancelTargetId.value = null }
+function closeRefundDialog() { if (!actionLoading.value) refundTarget.value = null }
 
 async function confirmCancel() {
-  if (!cancelTargetId.value) return
+  if (actionLoading.value || !cancelTargetId.value) return
   actionLoading.value = true
   try {
     await paymentAPI.cancelOrder(cancelTargetId.value)
@@ -160,10 +162,14 @@ async function confirmCancel() {
   }
 }
 
-function openRefundDialog(order: PaymentOrder) { refundTarget.value = order; refundReason.value = '' }
+function openRefundDialog(order: PaymentOrder) {
+  if (actionLoading.value) return
+  refundTarget.value = order
+  refundReason.value = ''
+}
 
 async function confirmRefund() {
-  if (!refundTarget.value || !refundReason.value.trim()) return
+  if (actionLoading.value || !refundTarget.value || !refundReason.value.trim()) return
   actionLoading.value = true
   try {
     await paymentAPI.requestRefund(refundTarget.value.id, { reason: refundReason.value.trim() })

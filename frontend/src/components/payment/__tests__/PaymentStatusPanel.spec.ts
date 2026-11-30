@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { flushPromises, mount } from '@vue/test-utils'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 
 const pollOrderStatus = vi.hoisted(() => vi.fn())
 const cancelOrder = vi.hoisted(() => vi.fn())
@@ -43,6 +43,8 @@ vi.mock('qrcode', () => ({
 }))
 
 import PaymentStatusPanel from '../PaymentStatusPanel.vue'
+
+enableAutoUnmount(afterEach)
 
 const orderFactory = (status: string) => ({
   id: 42,
@@ -98,6 +100,33 @@ describe('PaymentStatusPanel', () => {
     expect(pollOrderStatus).toHaveBeenCalledWith(42)
     expect(wrapper.text()).toContain('payment.result.success')
     expect(wrapper.emitted('success')).toHaveLength(1)
+  })
+
+  it('displays payment failures separately from expiration', async () => {
+    pollOrderStatus.mockResolvedValue(orderFactory('FAILED'))
+    const wrapper = mount(PaymentStatusPanel, {
+      props: { orderId: 42, qrCode: '', expiresAt: '2099-01-01T12:30:00Z', paymentType: 'custom' },
+      global: { stubs: { Icon: true } }
+    })
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(wrapper.text()).toContain('payment.result.failed')
+    expect(wrapper.text()).not.toContain('payment.qr.expired')
+    expect(wrapper.emitted('settled')).toEqual([['failed']])
+  })
+
+  it('does not emit a payment result after unmounting during a poll', async () => {
+    let finishPoll!: (order: unknown) => void
+    pollOrderStatus.mockReturnValueOnce(new Promise(resolve => { finishPoll = resolve }))
+    const wrapper = mount(PaymentStatusPanel, {
+      props: { orderId: 42, qrCode: '', expiresAt: '2099-01-01T12:30:00Z', paymentType: 'custom' },
+      global: { stubs: { Icon: true } }
+    })
+    await vi.advanceTimersByTimeAsync(3000)
+    wrapper.unmount()
+    finishPoll(orderFactory('COMPLETED'))
+    await flushPromises()
+    expect(wrapper.emitted('success')).toBeUndefined()
+    expect(wrapper.emitted('settled')).toBeUndefined()
   })
 
   it('shows reopen button in QR mode when payUrl is also available', async () => {

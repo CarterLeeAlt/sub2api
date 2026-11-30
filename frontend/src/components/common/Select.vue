@@ -440,6 +440,7 @@ const clearSelection = () => {
 
 // Keyboards
 const onTriggerKeyDown = () => {
+  if (props.disabled) return
   if (!isOpen.value) {
     isOpen.value = true
   }
@@ -471,6 +472,7 @@ const onDropdownKeyDown = (e: KeyboardEvent) => {
       triggerRef.value?.focus()
       break
     case 'Tab':
+      triggerRef.value?.focus()
       isOpen.value = false
       break
   }

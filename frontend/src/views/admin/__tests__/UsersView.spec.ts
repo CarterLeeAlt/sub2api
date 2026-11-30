@@ -140,12 +140,12 @@ const mountBulkDeleteView = () => mount(UsersView, {
       DataTable: DataTableStub,
       Pagination: PaginationStub,
       ConfirmDialog: {
-        props: ['show', 'message'],
+        props: ['show', 'message', 'loading'],
         emits: ['confirm', 'cancel'],
         template: `<div v-if="show" data-test="delete-dialog">
           <span>{{ message }}</span>
-          <button data-test="confirm-delete" @click="$emit('confirm')">confirm</button>
-          <button data-test="cancel-delete" @click="$emit('cancel')">cancel</button>
+          <button data-test="confirm-delete" :disabled="loading" @click="$emit('confirm')">confirm</button>
+          <button data-test="cancel-delete" :disabled="loading" @click="$emit('cancel')">cancel</button>
         </div>`
       },
       EmptyState: true,
@@ -209,6 +209,24 @@ describe('admin UsersView', () => {
     vi.useRealTimers()
   })
 
+  it('returns user filters to the first page', async () => {
+    localStorage.setItem('user-visible-filters', JSON.stringify(['role']))
+    listUsers.mockImplementation(async (page: number) => ({
+      items: [createAdminUser()], total: 40, page, page_size: 20, pages: 2,
+    }))
+    const wrapper = mountBulkDeleteView()
+    await flushPromises()
+    await wrapper.get('[data-test="next-page"]').trigger('click')
+    await flushPromises()
+    expect(listUsers.mock.lastCall?.[0]).toBe(2)
+    const select = wrapper.findComponent({ name: 'Select' })
+    select.vm.$emit('update:modelValue', 'admin')
+    select.vm.$emit('change', 'admin')
+    await flushPromises()
+    expect(listUsers.mock.lastCall?.[0]).toBe(1)
+    wrapper.unmount()
+  })
+
   it('cancels bulk deletion without deleting or clearing selected users', async () => {
     const wrapper = mountBulkDeleteView()
     await flushPromises()
@@ -252,7 +270,7 @@ describe('admin UsersView', () => {
 
     expect(deleteUser.mock.calls).toEqual([[42], [43]])
     expect(wrapper.get('[data-test="selected-keys"]').text()).toBe(remaining)
-    expect(wrapper.find('[data-test="delete-dialog"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="delete-dialog"]').exists()).toBe(failedIds.length > 0)
     if (deleted) {
       expect(showSuccess).toHaveBeenCalledWith(`admin.users.bulkDelete.success:${deleted}`)
       expect(listUsers.mock.lastCall?.[0]).toBe(1)
@@ -261,6 +279,13 @@ describe('admin UsersView', () => {
     }
     if (failedIds.length) expect(showError).toHaveBeenCalledWith(`admin.users.bulkDelete.failed:${failedIds.length}`)
     else expect(showError).not.toHaveBeenCalled()
+    if (failedIds.length > 0) {
+      deleteUser.mockResolvedValue(undefined)
+      await wrapper.get('[data-test="confirm-delete"]').trigger('click')
+      await flushPromises()
+      expect(deleteUser.mock.calls.slice(2)).toEqual(failedIds.map(id => [id]))
+      expect(wrapper.find('[data-test="delete-dialog"]').exists()).toBe(false)
+    }
     wrapper.unmount()
   })
 

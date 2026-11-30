@@ -17,13 +17,13 @@
             v-model="filters.type"
             :options="filterTypeOptions"
             class="w-36"
-            @change="loadCodes"
+            @change="handleFilterChange"
           />
           <Select
             v-model="filters.status"
             :options="filterStatusOptions"
             class="w-36"
-            @change="loadCodes"
+            @change="handleFilterChange"
           />
 
           <!-- Right: Action buttons -->
@@ -252,6 +252,7 @@
     <ConfirmDialog
       :show="showDeleteDialog"
       :title="t('admin.redeem.deleteCode')"
+      :loading="deletePending"
       :message="t('admin.redeem.deleteCodeConfirm')"
       :confirm-text="t('common.delete')"
       :cancel-text="t('common.cancel')"
@@ -264,6 +265,7 @@
     <ConfirmDialog
       :show="showDeleteUnusedDialog"
       :title="t('admin.redeem.deleteAllUnused')"
+      :loading="deleteUnusedPending"
       :message="t('admin.redeem.deleteAllUnusedConfirm')"
       :confirm-text="t('admin.redeem.deleteAll')"
       :cancel-text="t('common.cancel')"
@@ -796,6 +798,8 @@ const sortState = reactive({
 let abortController: AbortController | null = null
 
 const showDeleteDialog = ref(false)
+const deletePending = ref(false)
+const deleteUnusedPending = ref(false)
 const showDeleteUnusedDialog = ref(false)
 const showBatchUpdateDialog = ref(false)
 const deletingCode = ref<RedeemCode | null>(null)
@@ -915,6 +919,13 @@ const handleSearch = () => {
   }, 300)
 }
 
+const handleFilterChange = () => {
+  clearTimeout(searchTimeout)
+  pagination.page = 1
+  clearSelectedCodes()
+  loadCodes()
+}
+
 const handlePageChange = (page: number) => {
   pagination.page = page
   loadCodes()
@@ -1027,6 +1038,7 @@ const buildBatchUpdateFields = (): BatchUpdateRedeemCodeFields | null => {
 }
 
 const handleGenerateCodes = async () => {
+  if (generating.value) return
   // 订阅类型必须选择分组
   if (generateForm.type === 'subscription' && !generateForm.group_id) {
     appStore.showError(t('admin.redeem.groupRequired'))
@@ -1103,10 +1115,11 @@ const handleDelete = (code: RedeemCode) => {
 }
 
 const confirmDelete = async () => {
-  if (!deletingCode.value) return
-
+  const id = deletingCode.value?.id
+  if (id == null || deletePending.value) return
+  deletePending.value = true
   try {
-    await adminAPI.redeem.delete(deletingCode.value.id)
+    await adminAPI.redeem.delete(id)
     appStore.showSuccess(t('admin.redeem.codeDeleted'))
     showDeleteDialog.value = false
     deletingCode.value = null
@@ -1114,10 +1127,14 @@ const confirmDelete = async () => {
   } catch (error: any) {
     appStore.showError(error.response?.data?.detail || t('admin.redeem.failedToDelete'))
     console.error('Error deleting code:', error)
+  } finally {
+    deletePending.value = false
   }
 }
 
 const confirmDeleteUnused = async () => {
+  if (deleteUnusedPending.value) return
+  deleteUnusedPending.value = true
   try {
     // Get all unused codes and delete them
     const unusedCodesResponse = await adminAPI.redeem.list(1, 1000, { status: 'unused' })
@@ -1136,10 +1153,13 @@ const confirmDeleteUnused = async () => {
   } catch (error: any) {
     appStore.showError(error.response?.data?.detail || t('admin.redeem.failedToDeleteUnused'))
     console.error('Error deleting unused codes:', error)
+  } finally {
+    deleteUnusedPending.value = false
   }
 }
 
 const handleBatchUpdate = async () => {
+  if (batchUpdating.value) return
   const ids = Array.from(selectedCodeIds.value)
   if (ids.length === 0) {
     appStore.showInfo(t('admin.redeem.selectCodesFirst'))

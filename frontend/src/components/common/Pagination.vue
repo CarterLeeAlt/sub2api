@@ -5,8 +5,9 @@
     <div class="flex flex-1 items-center justify-between sm:hidden">
       <!-- Mobile pagination -->
       <button
+        type="button"
         @click="goToPage(page - 1)"
-        :disabled="page === 1"
+        :disabled="page <= 1"
         class="relative inline-flex items-center rounded-md border border-gray-300 bg-white px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-dark-600 dark:bg-dark-700 dark:text-gray-200 dark:hover:bg-dark-600"
       >
         {{ t('pagination.previous') }}
@@ -15,8 +16,9 @@
         {{ t('pagination.pageOf', { page, total: totalPages }) }}
       </span>
       <button
+        type="button"
         @click="goToPage(page + 1)"
-        :disabled="page === totalPages"
+        :disabled="page >= totalPages"
         class="relative ml-3 inline-flex items-center rounded-md border border-gray-300 bg-white px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-dark-600 dark:bg-dark-700 dark:text-gray-200 dark:hover:bg-dark-600"
       >
         {{ t('pagination.next') }}
@@ -59,7 +61,7 @@
             :max="totalPages"
             class="input w-20 text-sm"
             :placeholder="t('pagination.jumpPlaceholder')"
-            @keyup.enter="submitJump"
+            @keydown.enter="submitJumpFromKeyboard"
           />
           <button type="button" class="btn btn-ghost btn-sm" @click="submitJump">
             {{ t('pagination.jumpAction') }}
@@ -74,8 +76,9 @@
       >
         <!-- Previous button -->
         <button
+          type="button"
           @click="goToPage(page - 1)"
-          :disabled="page === 1"
+          :disabled="page <= 1"
           class="relative inline-flex items-center rounded-l-md border border-gray-300 bg-white px-2 py-2 text-sm font-medium text-gray-500 hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-dark-600 dark:bg-dark-700 dark:text-gray-400 dark:hover:bg-dark-600"
           :aria-label="t('pagination.previous')"
         >
@@ -85,6 +88,7 @@
         <!-- Page numbers -->
         <button
           v-for="(pageNum, index) in visiblePages"
+          type="button"
           :key="`${pageNum}-${index}`"
           @click="typeof pageNum === 'number' && goToPage(pageNum)"
           :disabled="typeof pageNum !== 'number'"
@@ -105,8 +109,9 @@
 
         <!-- Next button -->
         <button
+          type="button"
           @click="goToPage(page + 1)"
-          :disabled="page === totalPages"
+          :disabled="page >= totalPages"
           class="relative inline-flex items-center rounded-r-md border border-gray-300 bg-white px-2 py-2 text-sm font-medium text-gray-500 hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-dark-600 dark:bg-dark-700 dark:text-gray-400 dark:hover:bg-dark-600"
           :aria-label="t('pagination.next')"
         >
@@ -149,7 +154,7 @@ const props = withDefaults(defineProps<Props>(), {
 
 const emit = defineEmits<Emits>()
 
-const totalPages = computed(() => Math.ceil(props.total / props.pageSize))
+const totalPages = computed(() => Math.max(1, Math.ceil(props.total / props.pageSize)))
 
 const fromItem = computed(() => {
   if (props.total === 0) return 0
@@ -237,6 +242,12 @@ const submitJump = () => {
   const nextPage = Math.min(Math.max(pageNum, 1), totalPages.value)
   jumpPage.value = ''
   goToPage(nextPage)
+}
+
+const submitJumpFromKeyboard = (event: KeyboardEvent) => {
+  if (event.isComposing) return
+  event.preventDefault()
+  submitJump()
 }
 </script>
 

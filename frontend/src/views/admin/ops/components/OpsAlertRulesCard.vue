@@ -363,6 +363,7 @@ async function save() {
 }
 
 const showDeleteConfirm = ref(false)
+const deletePending = ref(false)
 const pendingDelete = ref<AlertRule | null>(null)
 
 function requestDelete(rule: AlertRule) {
@@ -371,9 +372,11 @@ function requestDelete(rule: AlertRule) {
 }
 
 async function confirmDelete() {
-  if (!pendingDelete.value?.id) return
+  const id = pendingDelete.value?.id
+  if (id == null || deletePending.value) return
+  deletePending.value = true
   try {
-    await opsAPI.deleteAlertRule(pendingDelete.value.id)
+    await opsAPI.deleteAlertRule(id)
     showDeleteConfirm.value = false
     pendingDelete.value = null
     await load()
@@ -381,10 +384,13 @@ async function confirmDelete() {
   } catch (err: any) {
     console.error('[OpsAlertRulesCard] Failed to delete rule', err)
     appStore.showError(err?.response?.data?.detail || t('admin.ops.alertRules.deleteFailed'))
+  } finally {
+    deletePending.value = false
   }
 }
 
 function cancelDelete() {
+  if (deletePending.value) return
   showDeleteConfirm.value = false
   pendingDelete.value = null
 }
@@ -622,6 +628,7 @@ function cancelDelete() {
 
     <ConfirmDialog
       :show="showDeleteConfirm"
+      :loading="deletePending"
       :title="t('admin.ops.alertRules.deleteConfirmTitle')"
       :message="t('admin.ops.alertRules.deleteConfirmMessage')"
       :confirmText="t('common.delete')"

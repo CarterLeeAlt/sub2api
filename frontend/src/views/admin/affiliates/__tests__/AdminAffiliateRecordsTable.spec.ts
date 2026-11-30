@@ -81,6 +81,20 @@ describe('AdminAffiliateRecordsTable', () => {
     localStorage.clear()
   })
 
+  it('ignores an older list response after the date filter changes', async () => {
+    let finishOld!: (value: unknown) => void
+    listTransferRecords.mockImplementationOnce(() => new Promise(resolve => { finishOld = resolve }))
+    listTransferRecords.mockResolvedValueOnce(page([]))
+    const wrapper = mountTable('transfers')
+    await wrapper.findAll('input[type="date"]')[0].setValue('2026-11-01')
+    await flushPromises()
+    finishOld(page([{ ledger_id: 1, user_id: 1, user_email: 'obsolete@example.com', action: 'withdraw', amount: 1 }]))
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('obsolete@example.com')
+    expect(wrapper.findComponent(DataTableStub).props('data')).toEqual([])
+    wrapper.unmount()
+  })
+
   it('renders non-order rebate accruals with empty order fields', async () => {
     listRebateRecords.mockResolvedValue(page([
       {

@@ -13,6 +13,8 @@
         v-model="searchText"
         type="text"
         :placeholder="t('common.searchPlaceholder')"
+        :aria-label="t('common.searchPlaceholder')"
+        @keydown.enter="!$event.isComposing && $event.preventDefault()"
         class="flex-1 bg-transparent text-sm text-gray-900 placeholder:text-gray-400 focus:outline-none dark:text-gray-100 dark:placeholder:text-dark-400"
       />
     </div>

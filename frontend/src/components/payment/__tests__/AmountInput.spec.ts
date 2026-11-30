@@ -39,6 +39,19 @@ describe('recharge amount input', () => {
     expect(wrapper.emitted('update:modelValue')).toEqual([[null], [null], [0.5], [0.5], [null]])
     expect((input.element as HTMLInputElement).value).toBe('')
   })
+
+  it('preserves typed decimal precision when the parent accepts the value and clears external resets', async () => {
+    const wrapper = mountInput()
+    const input = wrapper.get('input')
+    await input.setValue('0.')
+    await wrapper.setProps({ modelValue: null })
+    expect((input.element as HTMLInputElement).value).toBe('0.')
+    await input.setValue('10.50')
+    await wrapper.setProps({ modelValue: 10.5 })
+    expect((input.element as HTMLInputElement).value).toBe('10.50')
+    await wrapper.setProps({ modelValue: null })
+    expect((input.element as HTMLInputElement).value).toBe('')
+  })
 })
 
 describe('recharge bonus hints on quick amounts', () => {

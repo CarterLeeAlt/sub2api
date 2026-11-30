@@ -1,6 +1,7 @@
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import UserBalanceModal from '../UserBalanceModal.vue'
+import BaseDialog from '@/components/common/BaseDialog.vue'
 import type { AdminUser } from '@/types'
 const mocks = vi.hoisted(() => ({ updateBalance: vi.fn(), showError: vi.fn(), showSuccess: vi.fn() }))
 vi.mock('@/api/admin', () => ({ adminAPI: { users: mocks } }))
@@ -10,6 +11,23 @@ enableAutoUnmount(afterEach)
 beforeEach(() => { vi.clearAllMocks(); vi.spyOn(console, 'error').mockImplementation(() => {}) })
 afterEach(() => vi.restoreAllMocks())
 describe('balance operation error feedback', () => {
+  it('submits a balance change once and prevents closing while it is pending', async () => {
+    let finish!: () => void
+    mocks.updateBalance.mockReturnValueOnce(new Promise<void>(resolve => { finish = resolve }))
+    const w = mount(UserBalanceModal, { props: { show: true, operation: 'add', user: { id: 1, email: 'a@example.com', balance: 5 } as AdminUser },
+      global: { stubs: { BaseDialog: { template: '<div><slot /><slot name="footer" /></div>' } } } })
+    await w.get('input[type="number"]').setValue('1')
+    await w.get('form').trigger('submit')
+    await w.get('form').trigger('submit')
+    await w.get('button[type="button"]').trigger('click')
+    w.findComponent(BaseDialog).vm.$emit('close')
+    expect(mocks.updateBalance).toHaveBeenCalledOnce()
+    expect(w.emitted('close')).toBeUndefined()
+    finish()
+    await flushPromises()
+    expect(w.emitted('success')).toHaveLength(1)
+    expect(w.emitted('close')).toHaveLength(1)
+  })
   it.each([
     [{ message: 'User balance changed; retry' }, 'User balance changed; retry'],
     [{ response: { data: { detail: 'Legacy detail' } } }, 'Legacy detail'],

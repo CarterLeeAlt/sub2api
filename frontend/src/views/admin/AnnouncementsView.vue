@@ -233,6 +233,7 @@
     <ConfirmDialog
       :show="showDeleteDialog"
       :title="t('admin.announcements.deleteAnnouncement')"
+      :loading="deletePending"
       :message="t('admin.announcements.deleteConfirm')"
       :confirm-text="t('common.delete')"
       :cancel-text="t('common.cancel')"
@@ -578,6 +579,7 @@ async function handleSave() {
 
 // ===== Delete =====
 const showDeleteDialog = ref(false)
+const deletePending = ref(false)
 const deletingAnnouncement = ref<Announcement | null>(null)
 
 function handleDelete(row: Announcement) {
@@ -586,10 +588,11 @@ function handleDelete(row: Announcement) {
 }
 
 async function confirmDelete() {
-  if (!deletingAnnouncement.value) return
-
+  const id = deletingAnnouncement.value?.id
+  if (id == null || deletePending.value) return
+  deletePending.value = true
   try {
-    await adminAPI.announcements.delete(deletingAnnouncement.value.id)
+    await adminAPI.announcements.delete(id)
     appStore.showSuccess(t('common.success'))
     showDeleteDialog.value = false
     deletingAnnouncement.value = null
@@ -597,6 +600,8 @@ async function confirmDelete() {
   } catch (error: any) {
     console.error('Failed to delete announcement:', error)
     appStore.showError(error.response?.data?.detail || t('admin.announcements.failedToDelete'))
+  } finally {
+    deletePending.value = false
   }
 }
 

@@ -47,6 +47,35 @@ describe('DataTable', () => {
     localStorage.clear()
   })
 
+  it('disables select-all while loading stale rows and for an empty result', async () => {
+    const wrapper = mount(DataTable, {
+      props: { columns: [{ key: 'name', label: 'Name' }], data: [{ id: 1, name: 'Old row' }], selectable: true, loading: true },
+    })
+    const checkbox = wrapper.get('[data-test="select-all"]')
+    expect((checkbox.element as HTMLInputElement).disabled).toBe(true)
+    await checkbox.trigger('change')
+    expect(wrapper.emitted('update:selectedKeys')).toBeUndefined()
+    await wrapper.setProps({ loading: false, data: [] })
+    expect((checkbox.element as HTMLInputElement).disabled).toBe(true)
+    await wrapper.setProps({ data: [{ id: 2, name: 'New row' }] })
+    await checkbox.setValue(true)
+    expect(wrapper.emitted('update:selectedKeys')).toEqual([[[2]]])
+    wrapper.unmount()
+  })
+
+  it('sorts a focused column header using Enter or Space', async () => {
+    const wrapper = mount(DataTable, {
+      props: { columns: [{ key: 'name', label: 'Name', sortable: true }], data: [{ id: 1, name: 'B' }, { id: 2, name: 'A' }] },
+    })
+    const header = wrapper.get('th')
+    expect(header.attributes('tabindex')).toBe('0')
+    await header.trigger('keydown', { key: 'Enter' })
+    expect(wrapper.findAll('tbody tr')[0].text()).toBe('A')
+    await header.trigger('keydown', { key: ' ' })
+    expect(wrapper.findAll('tbody tr')[0].text()).toBe('B')
+    wrapper.unmount()
+  })
+
   it('renders paired sort arrows and highlights the active direction', async () => {
     const wrapper = mount(DataTable, {
       props: {

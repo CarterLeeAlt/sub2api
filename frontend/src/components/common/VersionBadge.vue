@@ -1,7 +1,10 @@
 <template>
-  <div class="relative">
+  <div ref="containerRef" class="relative">
     <template v-if="isAdmin">
       <button
+        ref="triggerRef"
+        type="button"
+        :aria-expanded="dropdownOpen"
         @click="toggleDropdown"
         class="flex items-center gap-1.5 rounded-lg px-2 py-1 text-xs transition-colors"
         :class="[
@@ -28,6 +31,7 @@
           <div class="flex items-center justify-between border-b border-gray-100 px-4 py-3 dark:border-dark-700">
             <span class="text-sm font-medium text-gray-700 dark:text-dark-300">{{ t('version.currentVersion') }}</span>
             <button
+              type="button"
               @click="refreshVersion"
               class="rounded-lg p-1.5 text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-600 dark:hover:bg-dark-700 dark:hover:text-dark-200"
               :disabled="loading"
@@ -109,6 +113,7 @@ import { useI18n } from 'vue-i18n'
 import { useAuthStore, useAppStore } from '@/stores'
 import Icon from '@/components/icons/Icon.vue'
 import { formatBuildIdentity } from '@/utils/buildIdentity'
+import { useDropdownEscape } from './useDropdownEscape'
 
 const buildIdentity = formatBuildIdentity(import.meta.env.VITE_BUILD_COMMIT)
 const { t } = useI18n()
@@ -118,6 +123,9 @@ const appStore = useAppStore()
 const isAdmin = computed(() => authStore.isAdmin)
 const dropdownOpen = ref(false)
 const dropdownRef = ref<HTMLElement | null>(null)
+const containerRef = ref<HTMLElement | null>(null)
+const triggerRef = ref<HTMLButtonElement | null>(null)
+useDropdownEscape(dropdownOpen, dropdownRef, triggerRef, 50)
 const loading = computed(() => appStore.versionLoading)
 const currentVersion = computed(() => appStore.currentVersion || props.version || '')
 const latestVersion = computed(() => appStore.latestVersion)
@@ -143,8 +151,7 @@ function refreshVersion() {
 
 function handleClickOutside(event: MouseEvent) {
   const target = event.target as Node
-  const button = (event.target as Element).closest('button')
-  if (dropdownRef.value && !dropdownRef.value.contains(target) && !button?.contains(target)) {
+  if (containerRef.value && !containerRef.value.contains(target)) {
     dropdownOpen.value = false
   }
 }

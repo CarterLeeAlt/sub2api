@@ -165,6 +165,20 @@ function mountModal(groups: any[] = []) {
 }
 
 describe('CreateAccountModal defaults', () => {
+  it('keeps the image billing title descriptive without activating the select', async () => {
+    const wrapper = mountModal()
+    const select = wrapper.get('[data-testid="openai-image-billing-mode"]')
+    const activated = vi.fn()
+    select.element.addEventListener('click', activated)
+    const title = wrapper.get(`#${select.attributes('aria-labelledby')}`)
+    await title.trigger('click')
+    expect(activated).not.toHaveBeenCalled()
+    expect(title.text()).toBe('admin.accounts.openai.imageBillingMode')
+    await select.setValue('token')
+    expect((select.element as HTMLSelectElement).value).toBe('token')
+    wrapper.unmount()
+  })
+
   it('selects the first platform group on load and switch and keeps manual choices', async () => {
     const wrapper = mountModal()
     const selected = () => wrapper.getComponent(GroupSelectorStub).props('modelValue')

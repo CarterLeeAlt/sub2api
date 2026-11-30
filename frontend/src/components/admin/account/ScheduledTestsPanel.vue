@@ -452,6 +452,7 @@
     <ConfirmDialog
       :show="showDeleteConfirm"
       :title="t('admin.scheduledTests.deletePlan')"
+      :loading="deletePending"
       :message="t('admin.scheduledTests.confirmDelete')"
       :confirm-text="t('common.delete')"
       :cancel-text="t('common.cancel')"
@@ -507,6 +508,7 @@ onBeforeUnmount(() => { resultsRequestId++ })
 const expandedResultIds = reactive(new Set<number>())
 const showAddForm = ref(false)
 const showDeleteConfirm = ref(false)
+const deletePending = ref(false)
 const deletingPlan = ref<ScheduledTestPlan | null>(null)
 const editingPlanId = ref<number | null>(null)
 const updating = ref(false)
@@ -643,20 +645,23 @@ const confirmDeletePlan = (plan: ScheduledTestPlan) => {
 }
 
 const handleDelete = async () => {
-  if (!deletingPlan.value) return
+  const id = deletingPlan.value?.id
+  if (id == null || deletePending.value) return
+  deletePending.value = true
   try {
-    await adminAPI.scheduledTests.delete(deletingPlan.value.id)
+    await adminAPI.scheduledTests.delete(id)
     appStore.showSuccess(t('admin.scheduledTests.deleteSuccess'))
-    plans.value = plans.value.filter((p) => p.id !== deletingPlan.value!.id)
-    if (expandedPlanId.value === deletingPlan.value.id) {
+    plans.value = plans.value.filter((p) => p.id !== id)
+    if (expandedPlanId.value === id) {
       expandedPlanId.value = null
       results.value = []
     }
+    showDeleteConfirm.value = false
+    deletingPlan.value = null
   } catch (error: any) {
     appStore.showError(error?.message || 'Failed to delete plan')
   } finally {
-    showDeleteConfirm.value = false
-    deletingPlan.value = null
+    deletePending.value = false
   }
 }
 

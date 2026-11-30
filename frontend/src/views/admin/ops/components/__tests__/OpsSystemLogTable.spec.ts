@@ -3,6 +3,7 @@ import { defineComponent } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 import OpsSystemLogTable from '../OpsSystemLogTable.vue'
 import LogRetentionSelect from '../LogRetentionSelect.vue'
+import Select from '@/components/common/Select.vue'
 import zhLocale from '@/i18n/locales/zh'
 
 const mockListSystemLogs = vi.fn()
@@ -307,6 +308,25 @@ describe('rolling log retention settings', () => {
     mockGetSystemLogSinkHealth.mockResolvedValue(sinkHealth)
     mockGetRuntimeLogConfig.mockResolvedValue(runtimeConfig)
     mockUpdateRuntimeLogConfig.mockImplementation(async config => config)
+  })
+
+  it('opens dropdowns only from their controls, without forwarding clicks on field text', async () => {
+    const wrapper = mount(OpsSystemLogTable, {
+      attachTo: document.body,
+      global: { stubs: { Pagination: PaginationStub, Teleport: true, Icon: true } },
+    })
+    await flushPromises()
+    for (const select of wrapper.findAllComponents(Select)) {
+      const trigger = select.get('button.select-trigger')
+      const field = select.element.closest('label') ?? select.element.parentElement!
+      field.click()
+      await flushPromises()
+      expect(trigger.attributes('aria-expanded')).toBe('false')
+      await trigger.trigger('click')
+      expect(trigger.attributes('aria-expanded')).toBe('true')
+      await trigger.trigger('click')
+    }
+    wrapper.unmount()
   })
 
   it('loads and saves separate operations and request retention windows', async () => {

@@ -1,9 +1,5 @@
 <template>
-  <div class="fixed inset-0 z-50 overflow-y-auto">
-    <div class="flex min-h-full items-center justify-center p-4">
-      <div class="fixed inset-0 bg-black/50 transition-opacity"></div>
-
-      <div class="relative w-full max-w-md transform rounded-xl bg-white p-6 shadow-xl transition-all dark:bg-dark-800">
+  <BaseDialog :show="true" :title="t('profile.totp.loginTitle')" width="narrow" :show-close-button="false" :close-on-escape="!verifying" @close="handleCancel">
         <!-- Header -->
         <div class="mb-6 text-center">
           <div class="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-primary-100 dark:bg-primary-900/30">
@@ -11,9 +7,6 @@
               <path stroke-linecap="round" stroke-linejoin="round" d="M9 12.75L11.25 15 15 9.75m-3-7.036A11.959 11.959 0 013.598 6 11.99 11.99 0 003 9.749c0 5.592 3.824 10.29 9 11.623 5.176-1.332 9-6.03 9-11.622 0-1.31-.21-2.571-.598-3.751h-.152c-3.196 0-6.1-1.248-8.25-3.285z" />
             </svg>
           </div>
-          <h3 class="mt-4 text-xl font-semibold text-gray-900 dark:text-white">
-            {{ t('profile.totp.loginTitle') }}
-          </h3>
           <p class="mt-2 text-sm text-gray-500 dark:text-gray-400">
             {{ t('profile.totp.loginHint') }}
           </p>
@@ -65,19 +58,18 @@
           type="button"
           class="btn btn-secondary w-full"
           :disabled="verifying"
-          @click="$emit('cancel')"
+          @click="handleCancel"
         >
           {{ t('common.cancel') }}
         </button>
-      </div>
-    </div>
-  </div>
+  </BaseDialog>
 </template>
 
 <script setup lang="ts">
 import { ref, watch, nextTick, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores'
+import BaseDialog from '@/components/common/BaseDialog.vue'
 
 defineProps<{
   tempToken: string
@@ -134,7 +126,8 @@ const setInputRef = (el: any, index: number) => {
 
 const handleCodeInput = (event: Event, index: number) => {
   const input = event.target as HTMLInputElement
-  const value = input.value.replace(/[^0-9]/g, '')
+  const value = input.value.replace(/[^0-9]/g, '').slice(0, 1)
+  input.value = value
   code.value[index] = value
 
   if (value && index < 5) {
@@ -142,6 +135,10 @@ const handleCodeInput = (event: Event, index: number) => {
       inputRefs.value[index + 1]?.focus()
     })
   }
+}
+
+function handleCancel() {
+  if (!verifying.value) emit('cancel')
 }
 
 // Handle autofill from password managers via the hidden autocomplete="one-time-code" input

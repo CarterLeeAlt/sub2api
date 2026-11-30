@@ -1,9 +1,14 @@
 <template>
-  <div class="relative" ref="containerRef">
+  <div class="relative" ref="containerRef" @focusout="handleFocusOut">
     <button
+      ref="triggerRef"
       type="button"
       @click="toggle"
+      @keydown.down.prevent="openDropdown"
+      @keydown.up.prevent="openDropdown"
       :disabled="disabled"
+      :aria-expanded="isOpen"
+      aria-haspopup="listbox"
       :class="[
         'select-trigger',
         isOpen && 'select-trigger-open',
@@ -33,8 +38,10 @@
               v-model="searchQuery"
               type="text"
               :placeholder="t('admin.proxies.searchProxies')"
+              :aria-label="t('admin.proxies.searchProxies')"
               class="select-search-input"
               @click.stop
+              @keydown="handleSearchKeydown"
             />
           </div>
           <button
@@ -65,11 +72,16 @@
         </div>
 
         <!-- Options list -->
-        <div class="select-options">
+        <div ref="optionsRef" class="select-options" role="listbox">
           <!-- No Proxy option -->
           <div
+            role="option"
+            tabindex="0"
+            :aria-selected="modelValue === null"
             @click="selectOption(null)"
-            :class="['select-option', modelValue === null && 'select-option-selected']"
+            @keydown.enter.self.prevent="selectOption(null)"
+            @keydown.space.self.prevent="selectOption(null)"
+            :class="['select-option', modelValue === null && 'select-option-selected', focusedIndex === 0 && 'select-option-focused']"
           >
             <span class="select-option-label">{{ t('admin.accounts.noProxy') }}</span>
             <Icon v-if="modelValue === null" name="check" size="sm" class="text-primary-500" />
@@ -79,8 +91,13 @@
           <div
             v-for="proxy in filteredProxies"
             :key="proxy.id"
+            role="option"
+            tabindex="0"
+            :aria-selected="modelValue === proxy.id"
             @click="selectOption(proxy.id)"
-            :class="['select-option', modelValue === proxy.id && 'select-option-selected']"
+            @keydown.enter.self.prevent="selectOption(proxy.id)"
+            @keydown.space.self.prevent="selectOption(proxy.id)"
+            :class="['select-option', modelValue === proxy.id && 'select-option-selected', filteredProxies[focusedIndex - 1]?.id === proxy.id && 'select-option-focused']"
           >
             <div class="min-w-0 flex-1">
               <div class="flex items-center gap-2">
@@ -173,6 +190,7 @@ import { useI18n } from 'vue-i18n'
 import { adminAPI } from '@/api/admin'
 import Icon from '@/components/icons/Icon.vue'
 import type { Proxy } from '@/types'
+import { useDropdownEscape } from './useDropdownEscape'
 
 const { t } = useI18n()
 
@@ -203,7 +221,11 @@ const emit = defineEmits<{
 const isOpen = ref(false)
 const searchQuery = ref('')
 const containerRef = ref<HTMLElement | null>(null)
+const triggerRef = ref<HTMLButtonElement | null>(null)
 const searchInputRef = ref<HTMLInputElement | null>(null)
+const optionsRef = ref<HTMLElement | null>(null)
+const focusedIndex = ref(0)
+useDropdownEscape(isOpen, containerRef, triggerRef, 100)
 
 // Test state
 const testResults = reactive<Record<number, ProxyTestResult>>({})
@@ -238,11 +260,37 @@ const filteredProxies = computed(() => {
 const toggle = () => {
   if (props.disabled) return
   isOpen.value = !isOpen.value
-  if (isOpen.value) {
-    nextTick(() => {
-      searchInputRef.value?.focus()
-    })
+}
+
+const openDropdown = () => {
+  if (!props.disabled) isOpen.value = true
+}
+
+watch(isOpen, open => {
+  if (open) {
+    focusedIndex.value = props.modelValue === null ? 0 : Math.max(0, filteredProxies.value.findIndex(proxy => proxy.id === props.modelValue) + 1)
+    nextTick(() => searchInputRef.value?.focus())
+  } else {
+    searchQuery.value = ''
   }
+})
+watch(filteredProxies, () => { focusedIndex.value = filteredProxies.value.length ? 1 : 0 })
+
+const handleSearchKeydown = (event: KeyboardEvent) => {
+  if (event.isComposing) return
+  if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+    event.preventDefault()
+    const count = filteredProxies.value.length + 1
+    focusedIndex.value = (focusedIndex.value + (event.key === 'ArrowDown' ? 1 : -1) + count) % count
+    optionsRef.value?.children[focusedIndex.value]?.scrollIntoView?.({ block: 'nearest' })
+  } else if (event.key === 'Enter') {
+    event.preventDefault()
+    selectOption(focusedIndex.value === 0 ? null : filteredProxies.value[focusedIndex.value - 1].id)
+  }
+}
+
+const handleFocusOut = (event: FocusEvent) => {
+  if (event.relatedTarget instanceof Node && !containerRef.value?.contains(event.relatedTarget)) isOpen.value = false
 }
 
 watch(() => props.disabled, (disabled) => {
@@ -253,13 +301,15 @@ watch(() => props.disabled, (disabled) => {
 })
 
 const selectOption = (value: number | null) => {
+  if (props.disabled) return
   emit('update:modelValue', value)
   isOpen.value = false
   searchQuery.value = ''
+  triggerRef.value?.focus()
 }
 
 const handleTestProxy = async (proxy: Proxy) => {
-  if (testingProxyIds.has(proxy.id)) return
+  if (props.disabled || testingProxyIds.has(proxy.id)) return
 
   testingProxyIds.add(proxy.id)
   try {
@@ -276,7 +326,7 @@ const handleTestProxy = async (proxy: Proxy) => {
 }
 
 const handleBatchTest = async () => {
-  if (batchTesting.value || props.proxies.length === 0) return
+  if (props.disabled || batchTesting.value || props.proxies.length === 0) return
 
   batchTesting.value = true
 
@@ -294,21 +344,12 @@ const handleClickOutside = (event: MouseEvent) => {
   }
 }
 
-const handleEscape = (event: KeyboardEvent) => {
-  if (event.key === 'Escape' && isOpen.value) {
-    isOpen.value = false
-    searchQuery.value = ''
-  }
-}
-
 onMounted(() => {
   document.addEventListener('click', handleClickOutside)
-  document.addEventListener('keydown', handleEscape)
 })
 
 onUnmounted(() => {
   document.removeEventListener('click', handleClickOutside)
-  document.removeEventListener('keydown', handleEscape)
 })
 </script>
 
@@ -388,6 +429,10 @@ onUnmounted(() => {
 .select-option-selected {
   @apply bg-primary-50 dark:bg-primary-900/20;
   @apply text-primary-700 dark:text-primary-300;
+}
+
+.select-option-focused {
+  @apply bg-gray-100 dark:bg-dark-700;
 }
 
 .select-option-label {

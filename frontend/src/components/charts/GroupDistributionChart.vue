@@ -54,18 +54,24 @@
               <tr
                 class="border-t border-gray-100 transition-colors dark:border-dark-700"
                 :class="enableBreakdown && group.group_id > 0 ? 'cursor-pointer hover:bg-gray-50 dark:hover:bg-dark-700/40' : ''"
-                @click="enableBreakdown && group.group_id > 0 && toggleBreakdown('group', group.group_id)"
+                @click="enableBreakdown && group.group_id > 0 && toggleBreakdown(`group-${group.group_id}`, { group_id: group.group_id })"
               >
                 <td
                   class="max-w-[100px] truncate py-1.5 font-medium"
                   :class="enableBreakdown && group.group_id > 0 ? 'text-blue-600 hover:text-blue-800 dark:text-blue-400 dark:hover:text-blue-300' : 'text-gray-900 dark:text-white'"
                   :title="group.group_name || String(group.group_id)"
                 >
-                  <span class="inline-flex items-center gap-1">
+                  <component
+                    :is="enableBreakdown && group.group_id > 0 ? 'button' : 'span'"
+                    :type="enableBreakdown && group.group_id > 0 ? 'button' : undefined"
+                    :aria-expanded="enableBreakdown && group.group_id > 0 ? expandedKey === `group-${group.group_id}` : undefined"
+                    class="inline-flex items-center gap-1"
+                    @click.stop="enableBreakdown && group.group_id > 0 && toggleBreakdown(`group-${group.group_id}`, { group_id: group.group_id })"
+                  >
                     <svg v-if="enableBreakdown && group.group_id > 0 && expandedKey === `group-${group.group_id}`" class="h-3 w-3 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/></svg>
                     <svg v-else-if="enableBreakdown && group.group_id > 0" class="h-3 w-3 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/></svg>
                     {{ group.group_name || t('admin.dashboard.noGroup') }}
-                  </span>
+                  </component>
                 </td>
                 <td class="py-1.5 text-right text-gray-600 dark:text-gray-400">
                   {{ formatNumber(group.requests) }}
@@ -89,6 +95,7 @@
                   <UserBreakdownSubTable
                     :items="breakdownItems"
                     :loading="breakdownLoading"
+                    :error="breakdownError"
                     :show-account-cost="showAccountCost"
                   />
                 </td>
@@ -108,14 +115,14 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Chart as ChartJS, ArcElement, Tooltip, Legend } from 'chart.js'
 import { Doughnut } from 'vue-chartjs'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
 import UserBreakdownSubTable from './UserBreakdownSubTable.vue'
-import type { GroupStat, UserBreakdownItem } from '@/types'
-import { getUserBreakdown } from '@/api/admin/dashboard'
+import type { GroupStat } from '@/types'
+import { useUserBreakdown } from './useUserBreakdown'
 
 ChartJS.register(ArcElement, Tooltip, Legend)
 
@@ -145,35 +152,12 @@ const emit = defineEmits<{
   'update:metric': [value: DistributionMetric]
 }>()
 
-const expandedKey = ref<string | null>(null)
-const breakdownItems = ref<UserBreakdownItem[]>([])
-const breakdownLoading = ref(false)
+const { expandedKey, breakdownItems, breakdownLoading, breakdownError, toggleBreakdown } = useUserBreakdown(
+  () => ({ ...props.filters, start_date: props.startDate, end_date: props.endDate }),
+  () => props.enableBreakdown,
+)
 const showAccountCost = computed(() => props.showAccountCost)
 const distributionColspan = computed(() => showAccountCost.value ? 6 : 5)
-
-const toggleBreakdown = async (type: string, id: number | string) => {
-  const key = `${type}-${id}`
-  if (expandedKey.value === key) {
-    expandedKey.value = null
-    return
-  }
-  expandedKey.value = key
-  breakdownLoading.value = true
-  breakdownItems.value = []
-  try {
-    const res = await getUserBreakdown({
-      ...props.filters,
-      start_date: props.startDate,
-      end_date: props.endDate,
-      group_id: Number(id),
-    })
-    breakdownItems.value = res.users || []
-  } catch {
-    breakdownItems.value = []
-  } finally {
-    breakdownLoading.value = false
-  }
-}
 
 const chartColors = [
   '#3b82f6',

@@ -354,6 +354,20 @@ function mountModal(account = buildAccount(), renderGroupSelector = false, rende
 }
 
 describe('EditAccountModal', () => {
+  it('keeps the image billing title descriptive without activating the select', async () => {
+    const wrapper = mountModal()
+    const select = wrapper.get('[data-testid="openai-image-billing-mode"]')
+    const activated = vi.fn()
+    select.element.addEventListener('click', activated)
+    const title = wrapper.get(`#${select.attributes('aria-labelledby')}`)
+    await title.trigger('click')
+    expect(activated).not.toHaveBeenCalled()
+    expect(title.text()).toBe('admin.accounts.openai.imageBillingMode')
+    await select.setValue('per_image')
+    expect((select.element as HTMLSelectElement).value).toBe('per_image')
+    wrapper.unmount()
+  })
+
   it.each(['chatgpt', 'personalAccessToken', 'agentIdentity'])('saves an explicit source and revision only after a model selection changes (%s)', async (authMode) => {
     const account = buildOpenAIOAuthParentAccount()
     account.credentials.auth_mode = authMode

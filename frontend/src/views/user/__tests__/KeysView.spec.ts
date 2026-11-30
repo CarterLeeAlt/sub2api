@@ -98,7 +98,8 @@ vi.mock('vue-i18n', async () => {
   return {
     ...actual,
     useI18n: () => ({
-      t: (key: string) => messages[key] ?? key,
+      t: (key: string, params?: { name?: string }) => key === 'keys.deleteConfirmMessage'
+        ? `Delete ${params?.name}` : messages[key] ?? key,
     }),
   }
 })
@@ -218,20 +219,21 @@ const IconStub = {
   template: '<span data-test="icon">{{ name }}</span>',
 }
 
-const mountView = async () => {
+const mountView = async (realConfirmation = false) => {
   const wrapper = mount(KeysView, {
+    attachTo: realConfirmation ? document.body : undefined,
     global: {
       stubs: {
         AppLayout: AppLayoutStub,
         TablePageLayout: TablePageLayoutStub,
         DataTable: DataTableStub,
         Pagination: PaginationStub,
-        BaseDialog: {
+        BaseDialog: realConfirmation ? false : {
           props: ['show', 'title'],
           emits: ['close'],
           template: '<div v-if="show" role="dialog"><button data-test="close-dialog" @click="$emit(\'close\')">Close</button><slot /><slot name="footer" /></div>',
         },
-        ConfirmDialog: true,
+        ConfirmDialog: !realConfirmation,
         EmptyState: true,
         Select: SelectStub,
         SearchInput: SearchInputStub,
@@ -271,6 +273,7 @@ describe('user KeysView column settings', () => {
     listKeys.mockReset()
     updateKey.mockReset()
     vi.mocked(keysAPI.create).mockReset()
+    vi.mocked(keysAPI.delete).mockReset()
     getDashboardApiKeysUsage.mockReset()
     getAvailableGroups.mockReset()
     getUserGroupRates.mockReset()
@@ -291,6 +294,78 @@ describe('user KeysView column settings', () => {
     getAvailableGroups.mockResolvedValue([])
     getUserGroupRates.mockResolvedValue({})
     isCurrentStep.mockReturnValue(false)
+  })
+
+  it('locks the deletion target during a slow request and preserves it after failure for retry', async () => {
+    const first = { ...createApiKey(), name: 'first-key' }
+    const second = { ...createApiKey(), id: 2, name: 'second-key' }
+    listKeys.mockResolvedValue({ items: [first, second], total: 2, page: 1, page_size: 20, pages: 1 })
+    let failDelete!: (error: unknown) => void
+    vi.mocked(keysAPI.delete).mockReturnValueOnce(new Promise((_, reject) => { failDelete = reject }))
+    const wrapper = await mountView(true)
+    try {
+      const rowDeletes = wrapper.findAll('button').filter(button => button.text().includes('common.delete'))
+      await rowDeletes[0].trigger('click')
+      const dialog = wrapper.get('[role="dialog"]')
+      let confirm = dialog.get('button.bg-red-600')
+      let cancel = dialog.findAll('button').find(button => button.text() === 'common.cancel')!
+      ;(confirm.element as HTMLButtonElement).click()
+      ;(confirm.element as HTMLButtonElement).click()
+      ;(rowDeletes[1].element as HTMLButtonElement).click()
+      ;(cancel.element as HTMLButtonElement).click()
+      await nextTick()
+      expect(keysAPI.delete).toHaveBeenCalledOnce()
+      expect(keysAPI.delete).toHaveBeenCalledWith(first.id)
+      expect(wrapper.get('[role="dialog"]').text()).toContain('Delete first-key')
+      confirm = wrapper.get('[role="dialog"] button.bg-red-600')
+      cancel = wrapper.get('[role="dialog"]').findAll('button').find(button => button.text() === 'common.cancel')!
+      expect(confirm.attributes('disabled')).toBeDefined()
+      expect(cancel.attributes('disabled')).toBeDefined()
+      expect(wrapper.find('[role="dialog"] [aria-label="关闭对话框"]').exists()).toBe(false)
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+      await nextTick()
+      expect(wrapper.find('[role="dialog"]').exists()).toBe(true)
+
+      failDelete({ message: 'Deletion temporarily unavailable' })
+      await flushPromises()
+      expect(showError).toHaveBeenCalledWith('Deletion temporarily unavailable')
+      expect(wrapper.get('[role="dialog"]').text()).toContain('Delete first-key')
+      confirm = wrapper.get('[role="dialog"] button.bg-red-600')
+      cancel = wrapper.get('[role="dialog"]').findAll('button').find(button => button.text() === 'common.cancel')!
+      expect(confirm.attributes('disabled')).toBeUndefined()
+      expect(cancel.attributes('disabled')).toBeUndefined()
+      vi.mocked(keysAPI.delete).mockResolvedValueOnce({ message: 'ok' })
+      listKeys.mockResolvedValueOnce({ items: [second], total: 1, page: 1, page_size: 20, pages: 1 })
+      await confirm.trigger('click')
+      await flushPromises()
+      expect(keysAPI.delete).toHaveBeenNthCalledWith(2, first.id)
+      expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
+      expect(showSuccess).toHaveBeenCalledWith('keys.keyDeletedSuccess')
+      expect(wrapper.findComponent({ name: 'DataTable' }).props('data')).toEqual([second])
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('allows cancelling an idle deletion and reopening for another key without sending a request', async () => {
+    const first = { ...createApiKey(), name: 'first-key' }
+    const second = { ...createApiKey(), id: 2, name: 'second-key' }
+    listKeys.mockResolvedValue({ items: [first, second], total: 2, page: 1, page_size: 20, pages: 1 })
+    const wrapper = await mountView(true)
+    try {
+      const rowDeletes = wrapper.findAll('button').filter(button => button.text().includes('common.delete'))
+      await rowDeletes[0].trigger('click')
+      await wrapper.get('[role="dialog"]').findAll('button').find(button => button.text() === 'common.cancel')!.trigger('click')
+      expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
+      await rowDeletes[1].trigger('click')
+      expect(wrapper.get('[role="dialog"]').text()).toContain('Delete second-key')
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+      await nextTick()
+      expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
+      expect(keysAPI.delete).not.toHaveBeenCalled()
+    } finally {
+      wrapper.unmount()
+    }
   })
 
   it.each([
@@ -327,6 +402,42 @@ describe('user KeysView column settings', () => {
     await wrapper.get('#key-form').trigger('submit')
     await flushPromises()
     expect(updateKey).toHaveBeenNthCalledWith(2, key.id, expect.objectContaining({ name: 'Unsaved name', status: formStatus }))
+    wrapper.unmount()
+  })
+
+  it('keeps the key editor open during saving and submits only once', async () => {
+    const key = { ...createApiKey(), group_id: 1 }
+    listKeys.mockResolvedValue({ items: [key], total: 1, page: 1, page_size: 20, pages: 1 })
+    let finishSave!: (value: ApiKey) => void
+    updateKey.mockReturnValueOnce(new Promise(resolve => { finishSave = resolve }))
+    const wrapper = await mountView()
+    await getButtonByText(wrapper, 'common.edit').trigger('click')
+    await wrapper.get('#key-form').trigger('submit')
+    await wrapper.get('#key-form').trigger('submit')
+    await wrapper.get('[data-test="close-dialog"]').trigger('click')
+    expect(wrapper.find('#key-form').exists()).toBe(true)
+    expect(updateKey).toHaveBeenCalledOnce()
+    finishSave(key)
+    await flushPromises()
+    expect(wrapper.find('#key-form').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('does not report a false reset failure after the key editor closes during the request', async () => {
+    const key = { ...createApiKey(), group_id: 1, rate_limit_5h: 10, usage_5h: 5 }
+    listKeys.mockResolvedValue({ items: [key], total: 1, page: 1, page_size: 20, pages: 1 })
+    let finishReset!: (value: ApiKey) => void
+    updateKey.mockReturnValueOnce(new Promise(resolve => { finishReset = resolve }))
+    const wrapper = await mountView()
+    await getButtonByText(wrapper, 'common.edit').trigger('click')
+    const confirmation = wrapper.findAllComponents({ name: 'ConfirmDialog' })
+      .find(dialog => dialog.props('title') === 'keys.resetRateLimitTitle')!
+    confirmation.vm.$emit('confirm')
+    await wrapper.get('[data-test="close-dialog"]').trigger('click')
+    finishReset(key)
+    await flushPromises()
+    expect(showError).not.toHaveBeenCalled()
+    expect(showSuccess).toHaveBeenCalledWith('keys.rateLimitResetSuccess')
     wrapper.unmount()
   })
 

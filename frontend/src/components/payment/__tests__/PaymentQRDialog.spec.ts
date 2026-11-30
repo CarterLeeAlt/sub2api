@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { flushPromises, mount } from '@vue/test-utils'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import PaymentQRDialog from '../PaymentQRDialog.vue'
+
+enableAutoUnmount(afterEach)
 
 const pollOrderStatus = vi.hoisted(() => vi.fn())
 const cancelOrder = vi.hoisted(() => vi.fn())
@@ -101,5 +103,44 @@ describe('PaymentQRDialog currency display', () => {
     expect(pollOrderStatus).toHaveBeenCalledWith(42)
     expect(wrapper.text()).toContain('$100.00')
     expect(wrapper.text()).toContain('¥108.00')
+  })
+
+  function openDialog() {
+    return mount(PaymentQRDialog, {
+      props: { show: true, orderId: 42, qrCode: '', expiresAt: '2099-01-01T10:30:00Z', paymentType: 'custom' },
+      global: { stubs: { BaseDialog: { props: ['show'], template: '<div v-if="show"><slot /><slot name="footer" /></div>' }, Icon: true } }
+    })
+  }
+
+  it('starts an initially open dialog and ignores pending responses after closing and reopening', async () => {
+    let resolveOld!: (order: unknown) => void
+    pollOrderStatus.mockReturnValueOnce(new Promise(resolve => { resolveOld = resolve }))
+    const wrapper = openDialog()
+    await vi.advanceTimersByTimeAsync(6000)
+    expect(pollOrderStatus).toHaveBeenCalledOnce()
+    await wrapper.setProps({ show: false })
+    await wrapper.setProps({ show: true, orderId: 43 })
+    resolveOld(paidOrder)
+    await flushPromises()
+    expect(wrapper.emitted('success')).toBeUndefined()
+    expect(wrapper.text()).toContain('payment.qr.waitingPayment')
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(pollOrderStatus).toHaveBeenLastCalledWith(43)
+    expect(wrapper.emitted('success')).toHaveLength(1)
+  })
+
+  it.each([
+    ['FAILED', 'payment.result.failed'],
+    ['CANCELLED', 'payment.qr.cancelled'],
+    ['EXPIRED', 'payment.qr.expired'],
+  ])('shows the actual %s terminal state and stops waiting', async (status, message) => {
+    pollOrderStatus.mockResolvedValue({ ...paidOrder, status })
+    const wrapper = openDialog()
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(wrapper.text()).toContain(message)
+    expect(wrapper.text()).not.toContain('payment.qr.waitingPayment')
+    expect(wrapper.text()).not.toContain('payment.qr.payInNewWindowHint')
+    expect(wrapper.find('.animate-spin').exists()).toBe(false)
+    expect(vi.getTimerCount()).toBe(0)
   })
 })

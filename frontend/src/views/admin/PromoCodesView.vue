@@ -17,7 +17,7 @@
             v-model="filters.status"
             :options="filterStatusOptions"
             class="w-36"
-            @change="loadCodes"
+            @change="handleFilterChange"
           />
 
           <!-- Right: Action buttons -->
@@ -375,6 +375,7 @@
     <ConfirmDialog
       :show="showDeleteDialog"
       :title="t('admin.promo.deleteCode')"
+      :loading="deletePending"
       :message="t('admin.promo.deleteCodeConfirm')"
       :confirm-text="t('common.delete')"
       :cancel-text="t('common.cancel')"
@@ -435,6 +436,7 @@ const sortState = reactive({
 const showCreateDialog = ref(false)
 const showEditDialog = ref(false)
 const showDeleteDialog = ref(false)
+const deletePending = ref(false)
 const showUsagesDialog = ref(false)
 
 const editingCode = ref<PromoCode | null>(null)
@@ -564,6 +566,12 @@ const handleSearch = () => {
   }, 300)
 }
 
+const handleFilterChange = () => {
+  clearTimeout(searchTimeout)
+  pagination.page = 1
+  loadCodes()
+}
+
 const handlePageChange = (page: number) => {
   pagination.page = page
   loadCodes()
@@ -594,6 +602,7 @@ const copyToClipboard = async (text: string) => {
 
 // Create
 const handleCreate = async () => {
+  if (creating.value) return
   creating.value = true
   try {
     await adminAPI.promo.create({
@@ -642,7 +651,7 @@ const closeEditDialog = () => {
 }
 
 const handleUpdate = async () => {
-  if (!editingCode.value) return
+  if (!editingCode.value || updating.value) return
 
   updating.value = true
   try {
@@ -691,16 +700,19 @@ const handleDelete = (code: PromoCode) => {
 }
 
 const confirmDelete = async () => {
-  if (!deletingCode.value) return
-
+  const id = deletingCode.value?.id
+  if (id == null || deletePending.value) return
+  deletePending.value = true
   try {
-    await adminAPI.promo.delete(deletingCode.value.id)
+    await adminAPI.promo.delete(id)
     appStore.showSuccess(t('admin.promo.codeDeleted'))
     showDeleteDialog.value = false
     deletingCode.value = null
     loadCodes()
   } catch (error: any) {
     appStore.showError(error.response?.data?.detail || t('admin.promo.failedToDelete'))
+  } finally {
+    deletePending.value = false
   }
 }
 

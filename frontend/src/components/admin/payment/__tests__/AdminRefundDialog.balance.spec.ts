@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { enableAutoUnmount, mount } from '@vue/test-utils'
 import type { PaymentOrder } from '@/types/payment'
 import AdminRefundDialog from '../AdminRefundDialog.vue'
+import BaseDialog from '@/components/common/BaseDialog.vue'
 
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
 enableAutoUnmount(afterEach)
@@ -24,6 +25,18 @@ async function openRefund(overrides: Partial<PaymentOrder> = {}) {
 const warning = 'payment.admin.insufficientBalance'
 
 describe('refund balance warning', () => {
+  it('blocks form submission and closing while the refund is pending', async () => {
+    const wrapper = await openRefund()
+    await wrapper.setProps({ submitting: true })
+    await wrapper.get('form').trigger('submit')
+    await wrapper.get('button[type="button"]').trigger('click')
+    wrapper.findComponent(BaseDialog).vm.$emit('close')
+    expect(wrapper.emitted('confirm')).toBeUndefined()
+    expect(wrapper.emitted('cancel')).toBeUndefined()
+    await wrapper.setProps({ submitting: false })
+    await wrapper.get('form').trigger('submit')
+    expect(wrapper.emitted('confirm')).toHaveLength(1)
+  })
   it('compares the available balance with the edited refund amount', async () => {
     const wrapper = await openRefund()
     expect(wrapper.text()).toContain(warning)

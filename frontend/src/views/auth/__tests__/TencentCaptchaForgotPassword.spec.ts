@@ -84,6 +84,20 @@ describe('忘记密码腾讯验证码门禁', () => {
     expect(captcha.props('tencentRegion')).toBe('intl')
   })
 
+  it('公开设置加载完成前阻止表单提交', async () => {
+    let finishSettings!: (settings: unknown) => void
+    getPublicSettingsMock.mockReturnValueOnce(new Promise(resolve => { finishSettings = resolve }))
+    const wrapper = mountForgotPassword()
+    await wrapper.get('#email').setValue('user@example.com')
+    await wrapper.get('form').trigger('submit')
+    expect(wrapper.get('button[type="submit"]').attributes('disabled')).toBeDefined()
+    expect(forgotPasswordMock).not.toHaveBeenCalled()
+    finishSettings({ turnstile_enabled: false, tencent_captcha_enabled: false })
+    await flushPromises()
+    expect(wrapper.get('button[type="submit"]').attributes('disabled')).toBeUndefined()
+    wrapper.unmount()
+  })
+
   it('提交前获取新票据并原样发送到忘记密码接口', async () => {
     const wrapper = mountForgotPassword()
     await flushPromises()
@@ -100,5 +114,27 @@ describe('忘记密码腾讯验证码门禁', () => {
       tencent_captcha_randstr: '@rand-value'
     })
     expect(captchaResetMock).toHaveBeenCalledOnce()
+  })
+
+  it('验证码等待期间阻止重复提交，关闭后恢复提交', async () => {
+    let finishCaptcha!: (proof: null) => void
+    verifyActionMock.mockReturnValueOnce(new Promise(resolve => { finishCaptcha = resolve }))
+    const wrapper = mountForgotPassword()
+    await flushPromises()
+    await wrapper.get('#email').setValue('user@example.com')
+    await wrapper.get('form').trigger('submit')
+    await wrapper.get('form').trigger('submit')
+
+    expect(verifyActionMock).toHaveBeenCalledOnce()
+    expect(wrapper.get('button[type="submit"]').attributes('disabled')).toBeDefined()
+    finishCaptcha(null)
+    await flushPromises()
+    expect(forgotPasswordMock).not.toHaveBeenCalled()
+    expect(wrapper.get('button[type="submit"]').attributes('disabled')).toBeUndefined()
+
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(forgotPasswordMock).toHaveBeenCalledOnce()
+    wrapper.unmount()
   })
 })

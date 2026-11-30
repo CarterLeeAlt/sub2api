@@ -59,6 +59,31 @@ function mountView() {
 }
 
 describe('PromptAuditView', () => {
+  it.each(['criteria', 'reopen'])('ignores a deletion preview that finishes after %s changes', async (change) => {
+    let finishOld!: (value: unknown) => void
+    mocks.previewDelete.mockReturnValueOnce(new Promise(resolve => { finishOld = resolve }))
+    const wrapper = mountView()
+    await flushPromises()
+    await wrapper.get('[data-test="preview"]').trigger('click')
+    await wrapper.get('[data-test="dialog-preview"]').trigger('click')
+    if (change === 'criteria') {
+      await wrapper.get('[data-test="change-filter"]').trigger('click')
+    } else {
+      wrapper.getComponent(FilterDeleteStub).vm.$emit('close')
+      await flushPromises()
+      await wrapper.get('[data-test="preview"]').trigger('click')
+    }
+    finishOld({ matched_count: 99, filter_summary: {}, snapshot_max_id: 1, filter_hash: 'stale', confirmation_token: 'stale', expires_at: '2026-07-16T00:05:00Z' })
+    await flushPromises()
+    expect(wrapper.get('[data-test="dialog-preview-state"]').text()).toBe('none')
+    await wrapper.get('[data-test="dialog-confirm"]').trigger('click')
+    await flushPromises()
+    expect(mocks.previewDelete).toHaveBeenCalledTimes(2)
+    expect(mocks.deleteEventsByFilter.mock.lastCall?.[1].confirmation_token).toBe('opaque-confirmation')
+    if (change === 'criteria') expect(mocks.deleteEventsByFilter.mock.lastCall?.[0].keyword).toBe('changed')
+    wrapper.unmount()
+  })
+
   beforeEach(() => {
     Object.values(mocks).forEach((mock) => mock.mockReset())
     mocks.getConfig.mockResolvedValue(baseConfig())

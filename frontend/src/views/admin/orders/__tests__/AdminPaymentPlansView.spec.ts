@@ -4,16 +4,18 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import AdminPaymentPlansView from '../AdminPaymentPlansView.vue'
 
-const { getPlans, getConfig, getGroups } = vi.hoisted(() => ({
+const { getPlans, getConfig, getGroups, updatePlan } = vi.hoisted(() => ({
   getPlans: vi.fn(),
   getConfig: vi.fn(),
   getGroups: vi.fn(),
+  updatePlan: vi.fn(),
 }))
 
 vi.mock('@/api/admin/payment', () => ({
   adminPaymentAPI: {
     getPlans,
     getConfig,
+    updatePlan,
   },
 }))
 
@@ -41,6 +43,7 @@ const DataTableStub = {
     <div>
       <div v-for="row in data" :key="row.id">
         <slot name="cell-price" :value="row.price" :row="row" />
+        <slot name="cell-for_sale" :value="row.for_sale" :row="row" />
       </div>
     </div>
   `,
@@ -48,6 +51,7 @@ const DataTableStub = {
 
 describe('AdminPaymentPlansView', () => {
   beforeEach(() => {
+    vi.clearAllMocks()
     getGroups.mockResolvedValue([])
     getConfig.mockResolvedValue({ data: {} })
     getPlans.mockResolvedValue({
@@ -80,6 +84,29 @@ describe('AdminPaymentPlansView', () => {
         },
       ],
     })
+  })
+
+  it('keeps a pending sale toggle disabled and changes the state once', async () => {
+    let finish!: () => void
+    updatePlan.mockReturnValueOnce(new Promise<void>(resolve => { finish = resolve }))
+    const wrapper = mount(AdminPaymentPlansView, {
+      global: { plugins: [createPinia()], stubs: {
+        AppLayout: { template: '<div><slot /></div>' }, DataTable: DataTableStub,
+        ConfirmDialog: true, GroupBadge: true, Icon: true, PlanEditDialog: true,
+      } },
+    })
+    await flushPromises()
+    const toggle = wrapper.findAll('button[role="switch"]')[0]!
+    await toggle.trigger('click')
+    await toggle.trigger('click')
+    expect(updatePlan).toHaveBeenCalledOnce()
+    expect(updatePlan).toHaveBeenCalledWith(1, { for_sale: false })
+    expect(toggle.attributes('disabled')).toBeDefined()
+    finish()
+    await flushPromises()
+    expect(toggle.attributes('aria-checked')).toBe('false')
+    expect(toggle.attributes('disabled')).toBeUndefined()
+    wrapper.unmount()
   })
 
   it('uses the configured currency symbol and keeps legacy prices in USD', async () => {

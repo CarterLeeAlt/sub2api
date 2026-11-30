@@ -97,6 +97,7 @@
   <ConfirmDialog
     :show="confirmVisible"
     :title="t('admin.usage.cleanup.confirmTitle')"
+    :loading="submitting"
     :message="t('admin.usage.cleanup.confirmMessage')"
     :confirm-text="t('admin.usage.cleanup.confirmSubmit')"
     danger
@@ -184,13 +185,13 @@ const stopPolling = () => {
 }
 
 const handleClose = () => {
+  if (submitting.value) return
   taskRequestId++
   stopPolling()
   confirmVisible.value = false
   cancelConfirmVisible.value = false
   canceling.value = false
   cancelTarget.value = null
-  submitting.value = false
   emit('close')
 }
 
@@ -333,15 +334,16 @@ const buildPayload = (): CreateUsageCleanupTaskRequest | null => {
 }
 
 const submitCleanup = async () => {
+  if (submitting.value) return
   const payload = buildPayload()
   if (!payload) {
     confirmVisible.value = false
     return
   }
   submitting.value = true
-  confirmVisible.value = false
   try {
     await adminUsageAPI.createCleanupTask(payload)
+    confirmVisible.value = false
     appStore.showSuccess(t('admin.usage.cleanup.submitSuccess'))
     loadTasks()
   } catch (error) {

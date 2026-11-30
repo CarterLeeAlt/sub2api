@@ -159,6 +159,31 @@ describe('Tencent captcha action gate', () => {
     expect(loginMock).not.toHaveBeenCalled()
   })
 
+  it('locks all login actions while the captcha is pending and unlocks after cancellation', async () => {
+    let finishCaptcha!: (proof: null) => void
+    verifyActionMock.mockReturnValueOnce(new Promise(resolve => { finishCaptcha = resolve }))
+    const wrapper = mountLogin()
+    await flushPromises()
+    await wrapper.get('#email').setValue('user@example.com')
+    await wrapper.get('#password').setValue('secret-123')
+
+    await wrapper.get('form').trigger('submit')
+    await wrapper.get('form').trigger('submit')
+    expect(wrapper.get('button[type="submit"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.get('button.btn-secondary.w-full').attributes('disabled')).toBeDefined()
+    expect(verifyActionMock).toHaveBeenCalledOnce()
+
+    finishCaptcha(null)
+    await flushPromises()
+    expect(loginMock).not.toHaveBeenCalled()
+    expect(wrapper.get('button[type="submit"]').attributes('disabled')).toBeUndefined()
+
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(loginMock).toHaveBeenCalledOnce()
+    wrapper.unmount()
+  })
+
   it('does not open Tencent captcha when login form validation fails', async () => {
     const wrapper = mountLogin()
     await flushPromises()

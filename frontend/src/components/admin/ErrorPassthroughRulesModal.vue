@@ -419,6 +419,7 @@
     <ConfirmDialog
       :show="showDeleteDialog"
       :title="t('admin.errorPassthrough.deleteRule')"
+      :loading="deletePending"
       :message="t('admin.errorPassthrough.deleteConfirm', { name: deletingRule?.name })"
       :confirm-text="t('common.delete')"
       :cancel-text="t('common.cancel')"
@@ -460,6 +461,7 @@ const submitting = ref(false)
 const showCreateModal = ref(false)
 const showEditModal = ref(false)
 const showDeleteDialog = ref(false)
+const deletePending = ref(false)
 const editingRule = ref<ErrorPassthroughRule | null>(null)
 const deletingRule = ref<ErrorPassthroughRule | null>(null)
 
@@ -630,10 +632,11 @@ const toggleEnabled = async (rule: ErrorPassthroughRule) => {
 }
 
 const confirmDelete = async () => {
-  if (!deletingRule.value) return
-
+  const id = deletingRule.value?.id
+  if (id == null || deletePending.value) return
+  deletePending.value = true
   try {
-    await adminAPI.errorPassthrough.delete(deletingRule.value.id)
+    await adminAPI.errorPassthrough.delete(id)
     appStore.showSuccess(t('admin.errorPassthrough.ruleDeleted'))
     showDeleteDialog.value = false
     deletingRule.value = null
@@ -641,6 +644,8 @@ const confirmDelete = async () => {
   } catch (error: any) {
     appStore.showError(error.response?.data?.detail || t('admin.errorPassthrough.failedToDelete'))
     console.error('Error deleting rule:', error)
+  } finally {
+    deletePending.value = false
   }
 }
 </script>

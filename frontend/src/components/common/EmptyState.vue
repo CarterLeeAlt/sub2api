@@ -38,6 +38,7 @@
       <slot name="action">
         <component
           :is="actionTo ? 'RouterLink' : 'button'"
+          :type="actionTo ? undefined : 'button'"
           v-if="actionText"
           :to="actionTo"
           @click="!actionTo && $emit('action')"

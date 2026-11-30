@@ -26,14 +26,14 @@
               :options="platformFilterOptions"
               :placeholder="t('admin.groups.allPlatforms')"
               class="w-44"
-              @change="loadGroups"
+              @change="handleFilterChange"
             />
             <Select
               v-model="filters.status"
               :options="statusOptions"
               :placeholder="t('admin.groups.allStatus')"
               class="w-40"
-              @change="loadGroups"
+              @change="handleFilterChange"
             />
             <Select
               v-if="!authStore.isSimpleMode"
@@ -41,7 +41,7 @@
               :options="exclusiveOptions"
               :placeholder="t('admin.groups.allGroups')"
               class="w-44"
-              @change="loadGroups"
+              @change="handleFilterChange"
             />
           </div>
 
@@ -3588,6 +3588,7 @@
     <ConfirmDialog
       :show="showDeleteDialog"
       :title="t('admin.groups.deleteGroup')"
+      :loading="deletePending"
       :message="deleteConfirmMessage"
       :confirm-text="t('common.delete')"
       :cancel-text="t('common.cancel')"
@@ -4648,6 +4649,7 @@ let abortController: AbortController | null = null;
 const showCreateModal = ref(false);
 const showEditModal = ref(false);
 const showDeleteDialog = ref(false);
+const deletePending = ref(false);
 const pendingLiveForm = ref<"create" | "edit" | null>(null);
 const showUnsupportedLiveConfirm = computed(
   () => pendingLiveForm.value !== null,
@@ -5467,6 +5469,12 @@ const loadGroups = async () => {
       loading.value = false;
     }
   }
+};
+
+const handleFilterChange = () => {
+  clearTimeout(searchTimeout);
+  pagination.page = 1;
+  loadGroups();
 };
 
 const formatCost = (cost: number): string => {
@@ -6457,10 +6465,11 @@ const handleDelete = (group: AdminGroup) => {
 };
 
 const confirmDelete = async () => {
-  if (!deletingGroup.value) return;
-
+  const id = deletingGroup.value?.id;
+  if (id == null || deletePending.value) return;
+  deletePending.value = true;
   try {
-    await adminAPI.groups.delete(deletingGroup.value.id);
+    await adminAPI.groups.delete(id);
     appStore.showSuccess(t("admin.groups.groupDeleted"));
     showDeleteDialog.value = false;
     deletingGroup.value = null;
@@ -6470,6 +6479,8 @@ const confirmDelete = async () => {
       error.response?.data?.detail || t("admin.groups.failedToDelete"),
     );
     console.error("Error deleting group:", error);
+  } finally {
+    deletePending.value = false;
   }
 };
 

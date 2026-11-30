@@ -42,11 +42,12 @@
     <!-- Controls -->
     <div class="flex-1 space-y-2">
       <div class="flex items-center gap-2">
-        <label class="btn btn-secondary btn-sm cursor-pointer">
+        <label class="btn btn-secondary btn-sm cursor-pointer focus-within:ring-2 focus-within:ring-primary-500">
           <input
             type="file"
             :accept="acceptTypes"
-            class="hidden"
+            class="sr-only"
+            :aria-label="resolvedUploadLabel"
             @change="handleUpload"
           />
           <Icon name="upload" size="sm" class="mr-1.5" :stroke-width="2" />

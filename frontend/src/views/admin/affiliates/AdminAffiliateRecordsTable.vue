@@ -170,6 +170,7 @@
 
 <script setup lang="ts">
 import { computed, defineComponent, h, onMounted, reactive, ref, type PropType } from 'vue'
+import { useLatestRequest } from '@/composables/useLatestRequest'
 import { useI18n } from 'vue-i18n'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import TablePageLayout from '@/components/layout/TablePageLayout.vue'
@@ -292,16 +293,20 @@ async function fetchRecords(params: ListAffiliateRecordsParams): Promise<Paginat
   return affiliatesAPI.listTransferRecords(params)
 }
 
+const beginListRequest = useLatestRequest()
 async function loadRecords() {
+  const current = beginListRequest()
   loading.value = true
   try {
     const res = await fetchRecords(buildParams())
+    if (!current()) return
     records.value = res.items || []
     pagination.total = res.total || 0
   } catch (error) {
+    if (!current()) return
     appStore.showError(extractI18nErrorMessage(error, t, 'admin.affiliates.errors', t('common.error')))
   } finally {
-    loading.value = false
+    if (current()) loading.value = false
   }
 }
 
@@ -357,18 +362,23 @@ function formatDateTime(value: string | null | undefined): string {
   return value ? formatDisplayDateTime(value) : '-'
 }
 
+const beginOverviewRequest = useLatestRequest()
 async function openUserOverview(userId: number) {
   if (!userId) return
+  const current = beginOverviewRequest()
   overviewDialog.value = true
   overviewLoading.value = true
   selectedOverview.value = null
   try {
-    selectedOverview.value = await affiliatesAPI.getUserOverview(userId)
+    const overview = await affiliatesAPI.getUserOverview(userId)
+    if (!current() || !overviewDialog.value) return
+    selectedOverview.value = overview
   } catch (error) {
+    if (!current() || !overviewDialog.value) return
     overviewDialog.value = false
     appStore.showError(extractI18nErrorMessage(error, t, 'admin.affiliates.errors', t('common.error')))
   } finally {
-    overviewLoading.value = false
+    if (current()) overviewLoading.value = false
   }
 }
 

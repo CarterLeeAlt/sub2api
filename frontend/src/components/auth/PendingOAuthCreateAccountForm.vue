@@ -6,7 +6,7 @@
       type="email"
       class="input w-full"
       :placeholder="t('auth.emailPlaceholder')"
-      :disabled="isSubmitting || isSendingCode"
+      :disabled="busy"
     />
     <input
       v-model="password"
@@ -14,7 +14,7 @@
       type="password"
       class="input w-full"
       :placeholder="t('auth.passwordPlaceholder')"
-      :disabled="isSubmitting"
+      :disabled="busy"
     />
     <div v-if="captchaEnabled" class="space-y-2">
       <TurnstileWidget
@@ -43,13 +43,13 @@
         maxlength="6"
         class="input min-w-0 flex-1"
         placeholder="123456"
-        :disabled="isSubmitting"
+        :disabled="busy"
       />
       <button
         :data-testid="`${testIdPrefix}-create-account-send-code`"
         type="button"
         class="btn btn-secondary shrink-0"
-        :disabled="isSubmitting || isSendingCode || countdown > 0 || !email.trim() || (turnstileEnabled && !turnstileToken)"
+        :disabled="busy || countdown > 0 || !email.trim() || (turnstileEnabled && !turnstileToken)"
         @click="handleSendCode"
       >
         {{
@@ -74,21 +74,21 @@
       type="text"
       class="input w-full"
       :placeholder="t('auth.invitationCodePlaceholder')"
-      :disabled="isSubmitting"
+      :disabled="busy"
     />
     <button
       :data-testid="`${testIdPrefix}-create-account-submit`"
       type="button"
       class="btn btn-primary w-full"
-      :disabled="isSubmitting || !email.trim() || password.length < 6 || (invitationCodeEnabled && !invitationCode.trim()) || (turnstileEnabled && !turnstileToken)"
+      :disabled="busy || !email.trim() || password.length < 6 || (invitationCodeEnabled && !invitationCode.trim()) || (turnstileEnabled && !turnstileToken)"
       @click="handleSubmit"
     >
-      {{ isSubmitting ? t('common.processing') : t('auth.createAccount') }}
+      {{ isSubmitting || acquiringSubmitProof ? t('common.processing') : t('auth.createAccount') }}
     </button>
     <button
       type="button"
       class="btn btn-secondary w-full"
-      :disabled="isSubmitting"
+      :disabled="busy"
       @click="emitSwitchToBind"
     >
       {{ t('auth.alreadyHaveAccount') }}
@@ -133,6 +133,8 @@ const password = ref('')
 const verifyCode = ref('')
 const invitationCode = ref('')
 const isSendingCode = ref(false)
+const acquiringSubmitProof = ref(false)
+const busy = computed(() => props.isSubmitting || isSendingCode.value || acquiringSubmitProof.value)
 const sendCodeError = ref('')
 const sendCodeSuccess = ref(false)
 const countdown = ref(0)
@@ -263,6 +265,7 @@ async function acquireActionProof(): Promise<boolean> {
 }
 
 async function handleSendCode() {
+  if (busy.value || countdown.value > 0) return
   const trimmedEmail = email.value.trim()
   if (!trimmedEmail) {
     return
@@ -273,15 +276,12 @@ async function handleSendCode() {
     return
   }
 
-  if (!(await acquireActionProof())) {
-    return
-  }
-
   isSendingCode.value = true
   sendCodeError.value = ''
   sendCodeSuccess.value = false
 
   try {
+    if (!(await acquireActionProof()) || disposed) return
     const response = await sendPendingOAuthVerifyCode({
       email: trimmedEmail,
       turnstile_token:
@@ -303,8 +303,9 @@ async function handleSendCode() {
 }
 
 async function handleSubmit() {
+  if (busy.value) return
   const trimmedEmail = email.value.trim()
-  if (!trimmedEmail || password.value.length < 6) {
+  if (!trimmedEmail || password.value.length < 6 || (invitationCodeEnabled.value && !invitationCode.value.trim())) {
     return
   }
 
@@ -316,11 +317,10 @@ async function handleSubmit() {
     return
   }
 
-  if (!(await acquireActionProof())) {
-    return
-  }
-
-  emit('submit', {
+  acquiringSubmitProof.value = true
+  try {
+    if (!(await acquireActionProof()) || disposed) return
+    emit('submit', {
     email: trimmedEmail,
     password: password.value,
     verifyCode: emailVerifyEnabled.value ? verifyCode.value.trim() : '',
@@ -334,14 +334,15 @@ async function handleSubmit() {
         }
       : {}),
     invitationCode: invitationCode.value.trim() || undefined
-  })
-
-  if (actionCaptchaEnabled.value) {
-    resetTurnstile()
+    })
+  } finally {
+    if (actionCaptchaEnabled.value) resetTurnstile()
+    acquiringSubmitProof.value = false
   }
 }
 
 function emitSwitchToBind() {
+  if (busy.value) return
   emit('switchToBind', email.value.trim())
 }
 

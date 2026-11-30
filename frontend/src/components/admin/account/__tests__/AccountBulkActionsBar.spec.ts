@@ -10,6 +10,17 @@ vi.mock('vue-i18n', () => ({
 }))
 
 describe('AccountBulkActionsBar', () => {
+  it('disables actions and selection changes while a batch is pending', async () => {
+    const wrapper = mount(AccountBulkActionsBar, {
+      props: { selectedIds: [1], totalResults: 45, selectingAll: false, allResultsSelected: false, busy: true },
+    })
+    for (const button of wrapper.findAll('button')) {
+      expect(button.attributes('disabled')).toBeDefined()
+      await button.trigger('click')
+    }
+    expect(wrapper.emitted()).toEqual({})
+    wrapper.unmount()
+  })
   it('allows selecting all results before any row is selected', async () => {
     const wrapper = mount(AccountBulkActionsBar, {
       props: {

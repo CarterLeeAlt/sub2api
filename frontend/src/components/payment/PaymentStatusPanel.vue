@@ -57,7 +57,7 @@
     </template>
 
     <!-- Expired / Failed -->
-    <template v-else-if="outcome === 'expired'">
+    <template v-else-if="outcome === 'expired' || outcome === 'failed'">
       <div class="card p-6">
         <div class="flex flex-col items-center space-y-4 py-4">
           <div class="flex h-16 w-16 items-center justify-center rounded-full bg-orange-100 dark:bg-orange-900/30">
@@ -65,8 +65,8 @@
               <path stroke-linecap="round" stroke-linejoin="round" d="M12 6v6h4.5m4.5 0a9 9 0 11-18 0 9 9 0 0118 0z" />
             </svg>
           </div>
-          <p class="text-lg font-bold text-gray-900 dark:text-white">{{ t('payment.qr.expired') }}</p>
-          <p class="text-sm text-gray-500 dark:text-gray-400">{{ t('payment.qr.expiredDesc') }}</p>
+          <p class="text-lg font-bold text-gray-900 dark:text-white">{{ outcome === 'failed' ? t('payment.result.failed') : t('payment.qr.expired') }}</p>
+          <p v-if="outcome === 'expired'" class="text-sm text-gray-500 dark:text-gray-400">{{ t('payment.qr.expiredDesc') }}</p>
           <button class="btn btn-primary" @click="handleDone">{{ t('common.confirm') }}</button>
         </div>
       </div>
@@ -257,7 +257,7 @@ const props = defineProps<{
   mobileAlipayDeepLink?: boolean
 }>()
 
-type PaymentOutcome = 'success' | 'cancelled' | 'expired'
+type PaymentOutcome = 'success' | 'cancelled' | 'expired' | 'failed'
 
 const emit = defineEmits<{ done: []; success: []; settled: [outcome: PaymentOutcome] }>()
 
@@ -284,7 +284,7 @@ const localeCode = computed(() => {
   return undefined
 })
 
-// Terminal outcome: null = still active, 'success' | 'cancelled' | 'expired'
+// A null outcome means the payment is still active.
 const outcome = ref<PaymentOutcome | null>(null)
 
 let pollTimer: ReturnType<typeof setInterval> | null = null
@@ -428,9 +428,9 @@ async function pollStatus() {
     let order = await paymentStore.pollOrderStatus(props.orderId)
     if (!order) return
     // 已进入终态则不再处理迟到的响应。
-    if (outcome.value) return
+    if (!pollTimer || outcome.value) return
     order = await tryRecoverPendingOrder(order)
-    if (outcome.value) return
+    if (!pollTimer || outcome.value) return
     if (isSuccessStatus(order.status)) {
       cleanup()
       paidOrder.value = order
@@ -441,7 +441,7 @@ async function pollStatus() {
       setOutcome('cancelled')
     } else if (order.status === 'EXPIRED' || order.status === 'FAILED') {
       cleanup()
-      setOutcome('expired')
+      setOutcome(order.status === 'FAILED' ? 'failed' : 'expired')
     }
   } finally {
     pollInFlight = false

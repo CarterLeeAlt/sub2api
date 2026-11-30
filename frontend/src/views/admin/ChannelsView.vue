@@ -31,7 +31,7 @@
               :options="statusFilterOptions"
               :placeholder="t('admin.channels.allStatus', 'All Status')"
               class="w-40"
-              @change="loadChannels"
+              @change="handleFilterChange"
             />
           </div>
 
@@ -623,6 +623,7 @@
     <ConfirmDialog
       :show="showDeleteDialog"
       :title="t('admin.channels.deleteChannel', 'Delete Channel')"
+      :loading="deletePending"
       :message="deleteConfirmMessage"
       :confirm-text="t('common.delete', 'Delete')"
       :cancel-text="t('common.cancel', 'Cancel')"
@@ -763,6 +764,7 @@ const showDialog = ref(false)
 const editingChannel = ref<Channel | null>(null)
 const submitting = ref(false)
 const showDeleteDialog = ref(false)
+const deletePending = ref(false)
 const deletingChannel = ref<Channel | null>(null)
 const activeTab = ref<string>('basic')
 
@@ -1357,6 +1359,12 @@ function handleSearch() {
   }, 300)
 }
 
+function handleFilterChange() {
+  clearTimeout(searchTimeout)
+  pagination.page = 1
+  loadChannels()
+}
+
 function handlePageChange(page: number) {
   pagination.page = page
   loadChannels()
@@ -1696,16 +1704,19 @@ function handleDelete(channel: Channel) {
 }
 
 async function confirmDelete() {
-  if (!deletingChannel.value) return
-
+  const id = deletingChannel.value?.id
+  if (id == null || deletePending.value) return
+  deletePending.value = true
   try {
-    await adminAPI.channels.remove(deletingChannel.value.id)
+    await adminAPI.channels.remove(id)
     appStore.showSuccess(t('admin.channels.deleteSuccess', 'Channel deleted'))
     showDeleteDialog.value = false
     deletingChannel.value = null
     loadChannels()
   } catch (error: unknown) {
     appStore.showError(extractApiErrorMessage(error, t('admin.channels.deleteError', 'Failed to delete channel')))
+  } finally {
+    deletePending.value = false
   }
 }
 

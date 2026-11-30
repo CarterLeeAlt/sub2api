@@ -12,7 +12,7 @@
         @click.self="handleClose"
       >
         <!-- Modal panel -->
-        <div ref="dialogRef" :class="['modal-content', widthClasses]" @click.stop>
+        <div ref="dialogRef" tabindex="-1" :class="['modal-content', widthClasses]" @click.stop>
           <!-- Header -->
           <div class="modal-header">
             <h3 :id="dialogId" class="modal-title">
@@ -122,7 +122,36 @@ const updateScrollLock = (isOpen: boolean) => {
   document.body.classList.toggle('modal-open', openDialogs.size > 0)
 }
 
+const focusableElements = () => {
+  const elements = dialogRef.value?.querySelectorAll<HTMLElement>(
+    'button:not(:disabled), [href], input:not(:disabled):not([type="hidden"]), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"]):not(:disabled)'
+  ) ?? []
+  return Array.from(elements).filter(element => {
+    if (element.tabIndex < 0 || element.closest('[hidden], [inert]')) return false
+    for (let node: HTMLElement | null = element; node; node = node.parentElement) {
+      const style = getComputedStyle(node)
+      if (style.display === 'none' || style.visibility === 'hidden') return false
+      if (node === dialogRef.value) break
+    }
+    return true
+  })
+}
+
+const handleTab = (event: KeyboardEvent) => {
+  if (event.key !== 'Tab' || event.defaultPrevented || !dialogRef.value?.contains(document.activeElement)) return
+  const elements = focusableElements()
+  const first = elements[0]
+  const last = elements.at(-1)
+  if (!first || (event.shiftKey ? document.activeElement === first : document.activeElement === last)
+    || document.activeElement === dialogRef.value) {
+    event.preventDefault()
+    const target = (event.shiftKey ? last : first) ?? dialogRef.value
+    target.focus()
+  }
+}
+
 const releaseDialog = () => {
+  document.removeEventListener('keydown', handleTab)
   const wasTopDialog = [...openDialogs].pop() === dialogId
   unregisterEscape?.()
   unregisterEscape = undefined
@@ -140,6 +169,7 @@ watch(
       previousActiveElement = document.activeElement as HTMLElement
       // 使用CSS类而不是直接操作style,更易于管理多个对话框
       updateScrollLock(true)
+      document.addEventListener('keydown', handleTab)
       unregisterEscape = registerEscapeLayer({
         element: () => overlayRef.value,
         zIndex: () => props.zIndex,
@@ -153,10 +183,8 @@ watch(
         modalBodyRef.value.scrollTop = 0
       }
       if (dialogRef.value) {
-        const firstFocusable = dialogRef.value.querySelector<HTMLElement>(
-          'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])'
-        )
-        firstFocusable?.focus()
+        const firstFocusable = focusableElements()[0] ?? dialogRef.value
+        firstFocusable.focus()
       }
     } else {
       releaseDialog()

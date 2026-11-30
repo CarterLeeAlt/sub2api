@@ -75,6 +75,59 @@ beforeEach(() => {
 })
 
 describe('UserPlatformQuotaModal', () => {
+  it('keeps failed quota loads unavailable for saving and lets the administrator retry', async () => {
+    apiMocks.getPlatformQuotas.mockRejectedValueOnce(new Error('unavailable'))
+    const w = await mountAndOpen()
+    const save = w.findAll('button').find(button => button.text() === 'admin.users.platformQuota.save')!
+    expect(save.attributes('disabled')).toBeDefined()
+    expect(w.findAll('input[type=number]')).toHaveLength(0)
+    await save.trigger('click')
+    expect(apiMocks.updatePlatformQuotas).not.toHaveBeenCalled()
+    await w.findAll('button').find(button => button.text() === 'common.retry')!.trigger('click')
+    await flushPromises()
+    expect(save.attributes('disabled')).toBeUndefined()
+    expect(w.findAll('input[type=number]')).toHaveLength(18)
+    w.unmount()
+  })
+
+  it('ignores a delayed quota response after a different user is opened', async () => {
+    let finishOld!: (value: unknown) => void
+    apiMocks.getPlatformQuotas.mockImplementationOnce(() => new Promise(resolve => { finishOld = resolve }))
+    const w = await mountAndOpen()
+    await w.setProps({ show: false })
+    await w.setProps({ user: { ...makeUser(), id: 100 }, show: true })
+    await flushPromises()
+    finishOld({ platform_quotas: [{ platform: 'anthropic', daily_limit_usd: 99 }] })
+    await flushPromises()
+    expect(apiMocks.getPlatformQuotas).toHaveBeenLastCalledWith(100)
+    expect(w.findAll('input[type=number]')[0].element.value).toBe('')
+    w.unmount()
+  })
+
+  it('preserves edited limits when a usage window is reset and blocks concurrent reset or save', async () => {
+    const persisted = { platform: 'anthropic', daily_limit_usd: 10, daily_usage_usd: 5 }
+    apiMocks.getPlatformQuotas.mockResolvedValueOnce({ platform_quotas: [persisted] })
+    let finishReset!: (value: unknown) => void
+    apiMocks.resetPlatformQuotaWindow.mockImplementationOnce(() => new Promise(resolve => { finishReset = resolve }))
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    const w = await mountAndOpen()
+    await w.findAll('input[type=number]')[0].setValue('25')
+    const resetButtons = w.findAll('button').filter(button => button.text() === '↻')
+    await resetButtons[0].trigger('click')
+    await resetButtons[1].trigger('click')
+    const save = w.findAll('button').find(button => button.text() === 'admin.users.platformQuota.save')!
+    await save.trigger('click')
+    expect(apiMocks.resetPlatformQuotaWindow).toHaveBeenCalledOnce()
+    expect(apiMocks.updatePlatformQuotas).not.toHaveBeenCalled()
+    finishReset({ platform_quotas: [{ ...persisted, daily_usage_usd: 0 }] })
+    await flushPromises()
+    expect(w.findAll('input[type=number]')[0].element.value).toBe('25')
+    await save.trigger('click')
+    await flushPromises()
+    expect(apiMocks.updatePlatformQuotas.mock.lastCall?.[1][0].daily_limit_usd).toBe(25)
+    confirmSpy.mockRestore()
+    w.unmount()
+  })
   it.each([0, 4, 14, 17])('does not turn a negative limit in input %s into unlimited', async (index) => {
     const w = await mountAndOpen()
     await w.findAll('input[type=number]')[index].setValue('-1')

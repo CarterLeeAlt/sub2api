@@ -149,6 +149,7 @@ import { useI18n } from 'vue-i18n'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import { useAppStore } from '@/stores/app'
+import { useLatestRequest } from '@/composables/useLatestRequest'
 import { extractApiErrorCode, extractApiErrorMessage } from '@/utils/apiError'
 import RuntimeOverview from './components/RuntimeOverview.vue'
 import EndpointPool from './components/EndpointPool.vue'
@@ -194,6 +195,7 @@ const probingIds = ref<string[]>([])
 const showFilterDelete = ref(false)
 const deletePreview = ref<PromptDeletePreview | null>(null)
 const deletePreviewFilters = ref<PromptEventFilters | null>(null)
+const beginDeletePreviewRequest = useLatestRequest()
 const showBlockingConfirmation = ref(false)
 const deleteRequest = reactive<{ mode: '' | 'single' | 'batch'; ids: number[] }>({ mode: '', ids: [] })
 const loading = reactive({ config: false, runtime: false, groups: false, events: false, saving: false, detail: false, deleting: false, previewing: false })
@@ -380,6 +382,8 @@ async function confirmIDDelete() {
   finally { loading.deleting = false }
 }
 function clearDeletePreview() {
+  beginDeletePreviewRequest()
+  loading.previewing = false
   deletePreview.value = null
   deletePreviewFilters.value = null
 }
@@ -392,14 +396,18 @@ function closeFilterDelete() {
   clearDeletePreview()
 }
 async function runFilterDeletePreview(value: PromptEventFilters) {
+  const current = beginDeletePreviewRequest()
   loading.previewing = true
   try {
-    deletePreview.value = await promptAuditAPI.previewDelete(value)
+    const preview = await promptAuditAPI.previewDelete(value)
+    if (!current()) return
+    deletePreview.value = preview
     deletePreviewFilters.value = cloneData(value)
   } catch (error) {
+    if (!current()) return
     clearDeletePreview()
     appStore.showError(errorMessage(error, 'admin.promptAudit.errors.previewDelete'))
-  } finally { loading.previewing = false }
+  } finally { if (current()) loading.previewing = false }
 }
 async function confirmFilterDelete(filters?: PromptEventFilters) {
   if (loading.deleting) return

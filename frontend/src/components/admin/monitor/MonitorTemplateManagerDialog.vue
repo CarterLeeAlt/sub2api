@@ -216,6 +216,7 @@
 
   <ConfirmDialog
     :show="confirmDelete.show"
+    :loading="deletePending"
     :title="t('common.delete')"
     :message="confirmDeleteMessage"
     :confirm-text="t('common.delete')"
@@ -435,6 +436,7 @@ async function onApplied(_affected: number) {
 }
 
 // --- delete ---
+const deletePending = ref(false)
 const confirmDelete = reactive<{ show: boolean; tpl: ChannelMonitorTemplate | null }>({
   show: false,
   tpl: null,
@@ -455,16 +457,20 @@ const confirmDeleteMessage = computed(() => {
 })
 
 async function doDelete() {
-  const tpl = confirmDelete.tpl
-  confirmDelete.show = false
-  if (!tpl) return
+  const id = confirmDelete.tpl?.id
+  if (id == null || deletePending.value) return
+  deletePending.value = true
   try {
-    await adminAPI.channelMonitorTemplate.del(tpl.id)
+    await adminAPI.channelMonitorTemplate.del(id)
     appStore.showSuccess(t('admin.channelMonitor.template.deleteSuccess'))
+    confirmDelete.show = false
+    confirmDelete.tpl = null
     await fetchTemplates()
     emit('updated')
   } catch (err: unknown) {
     appStore.showError(extractApiErrorMessage(err, t('common.error')))
+  } finally {
+    deletePending.value = false
   }
 }
 

@@ -443,7 +443,8 @@
               <!-- Delete Button -->
               <button
                 @click="confirmDelete(row)"
-                class="flex flex-col items-center gap-0.5 rounded-lg p-1.5 text-gray-500 transition-colors hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-900/20 dark:hover:text-red-400"
+                :disabled="deleting"
+                class="flex flex-col items-center gap-0.5 rounded-lg p-1.5 text-gray-500 transition-colors hover:bg-red-50 hover:text-red-600 disabled:cursor-not-allowed disabled:opacity-50 dark:hover:bg-red-900/20 dark:hover:text-red-400"
               >
                 <Icon name="trash" size="sm" />
                 <span class="text-xs">{{ t('common.delete') }}</span>
@@ -479,7 +480,9 @@
       :show="showCreateModal || showEditModal"
       :title="showEditModal ? t('keys.editKey') : t('keys.createKey')"
       width="normal"
-      @close="closeModals"
+      :close-on-escape="!submitting"
+      :show-close-button="!submitting"
+      @close="!submitting && closeModals()"
     >
       <form id="key-form" @submit.prevent="handleSubmit" class="space-y-5">
         <div>
@@ -992,7 +995,7 @@
       </form>
       <template #footer>
         <div class="flex justify-end gap-3">
-          <button @click="closeModals" type="button" class="btn btn-secondary">
+          <button @click="closeModals" type="button" :disabled="submitting" class="btn btn-secondary">
             {{ t('common.cancel') }}
           </button>
           <button
@@ -1044,14 +1047,15 @@
 
     <!-- Delete Confirmation Dialog -->
     <ConfirmDialog
-      :show="showDeleteDialog"
+      :show="deleteTarget !== null"
       :title="t('keys.deleteKey')"
-      :message="t('keys.deleteConfirmMessage', { name: selectedKey?.name })"
+      :message="t('keys.deleteConfirmMessage', { name: deleteTarget?.name })"
       :confirm-text="t('common.delete')"
       :cancel-text="t('common.cancel')"
       :danger="true"
+      :loading="deleting"
       @confirm="handleDelete"
-      @cancel="showDeleteDialog = false"
+      @cancel="cancelDelete"
     />
 
     <!-- Reset Quota Confirmation Dialog -->
@@ -1385,6 +1389,7 @@ const handleBulkUpdated = (succeededIds: number[]) => {
 const groups = ref<Group[]>([])
 const loading = ref(false)
 const submitting = ref(false)
+const deleting = ref(false)
 const now = ref(new Date())
 let resetTimer: ReturnType<typeof setInterval> | null = null
 const usageStats = ref<Record<string, BatchApiKeyUsageStats>>({})
@@ -1409,7 +1414,7 @@ const filterGroupId = ref<string | number>('')
 
 const showCreateModal = ref(false)
 const showEditModal = ref(false)
-const showDeleteDialog = ref(false)
+const deleteTarget = ref<Pick<ApiKey, 'id' | 'name'> | null>(null)
 const showResetQuotaDialog = ref(false)
 const showResetRateLimitDialog = ref(false)
 const showUseKeyModal = ref(false)
@@ -1809,11 +1814,17 @@ const closeGroupSelector = (event: MouseEvent) => {
 }
 
 const confirmDelete = (key: ApiKey) => {
-  selectedKey.value = key
-  showDeleteDialog.value = true
+  if (deleting.value) return
+  deleteTarget.value = { id: key.id, name: key.name }
+}
+
+const cancelDelete = () => {
+  if (deleting.value) return
+  deleteTarget.value = null
 }
 
 const handleSubmit = async () => {
+  if (submitting.value) return
   // Validate group_id is required
   if (formData.value.group_id === null) {
     appStore.showError(t('keys.groupRequired'))
@@ -1911,17 +1922,20 @@ const handleSubmit = async () => {
  * 若后端未返回消息则显示默认的国际化文本
  */
 const handleDelete = async () => {
-  if (!selectedKey.value) return
-
+  const target = deleteTarget.value
+  if (deleting.value || !target) return
+  deleting.value = true
   try {
-    await keysAPI.delete(selectedKey.value.id)
+    await keysAPI.delete(target.id)
     appStore.showSuccess(t('keys.keyDeletedSuccess'))
-    showDeleteDialog.value = false
+    deleteTarget.value = null
     refreshAfterKeyChange()
   } catch (error: any) {
     // 优先使用后端返回的错误消息，提供更具体的错误信息给用户
     const errorMsg = error?.message || t('keys.failedToDelete')
     appStore.showError(errorMsg)
+  } finally {
+    deleting.value = false
   }
 }
 
@@ -1997,16 +2011,17 @@ const confirmResetRateLimitFromTable = (row: ApiKey) => {
 
 // Reset rate limit usage for an API key
 const resetRateLimitUsage = async () => {
-  if (!selectedKey.value) return
+  const key = selectedKey.value
+  if (!key) return
   showResetRateLimitDialog.value = false
   try {
-    await keysAPI.update(selectedKey.value.id, { reset_rate_limit_usage: true })
+    await keysAPI.update(key.id, { reset_rate_limit_usage: true })
     appStore.showSuccess(t('keys.rateLimitResetSuccess'))
     // Refresh key data
     await loadApiKeys()
     // Update the editing key with fresh data
-    const refreshedKey = apiKeys.value.find(k => k.id === selectedKey.value!.id)
-    if (refreshedKey) {
+    const refreshedKey = apiKeys.value.find(k => k.id === key.id)
+    if (refreshedKey && selectedKey.value?.id === key.id) {
       selectedKey.value = refreshedKey
     }
   } catch (error: any) {

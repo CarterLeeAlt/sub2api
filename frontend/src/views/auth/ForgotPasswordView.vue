@@ -88,7 +88,7 @@
         <!-- Submit Button -->
         <button
           type="submit"
-          :disabled="isLoading || (turnstileEnabled && !turnstileToken)"
+          :disabled="settingsLoading || isLoading || (turnstileEnabled && !turnstileToken)"
           class="btn btn-primary w-full"
         >
           <svg
@@ -150,6 +150,7 @@ const appStore = useAppStore()
 // ==================== State ====================
 
 const isLoading = ref<boolean>(false)
+const settingsLoading = ref(true)
 const isSubmitted = ref<boolean>(false)
 const errorMessage = ref<string>('')
 
@@ -218,6 +219,8 @@ onMounted(async () => {
     aliyunCaptchaRegion.value = settings.aliyun_captcha_region || 'cn'
   } catch (error) {
     console.error('Failed to load public settings:', error)
+  } finally {
+    settingsLoading.value = false
   }
 })
 
@@ -288,19 +291,17 @@ function validateForm(): boolean {
 // ==================== Form Handlers ====================
 
 async function handleSubmit(): Promise<void> {
+  if (settingsLoading.value || isLoading.value || isSubmitted.value) return
   errorMessage.value = ''
 
   if (!validateForm()) {
     return
   }
 
-  if (!(await acquireActionProof())) {
-    return
-  }
-
   isLoading.value = true
 
   try {
+    if (!(await acquireActionProof())) return
     await forgotPassword({
       email: formData.email,
       turnstile_token:

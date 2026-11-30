@@ -130,6 +130,29 @@ describe('PendingOAuthCreateAccountForm', () => {
     expect(turnstileReset).toHaveBeenCalledTimes(2)
   })
 
+  it('blocks duplicate submit and send-code actions while acquiring a proof', async () => {
+    getPublicSettings.mockResolvedValue({ tencent_captcha_enabled: true, tencent_captcha_app_id: 'app-id' })
+    let finishProof!: (value: null) => void
+    verifyAction.mockReturnValueOnce(new Promise(resolve => { finishProof = resolve }))
+    const wrapper = mount(PendingOAuthCreateAccountForm, {
+      props: { testIdPrefix: 'oidc', initialEmail: 'user@example.com', isSubmitting: false },
+      global: { stubs: { TurnstileWidget: defineComponent({
+        setup(_, { expose }) { expose({ verifyAction, reset: turnstileReset }); return () => h('div') }
+      }) } }
+    })
+    await flushPromises()
+    await wrapper.get('[data-testid="oidc-create-account-password"]').setValue('secret-123')
+    await wrapper.get('form').trigger('submit')
+    await wrapper.get('form').trigger('submit')
+    expect(verifyAction).toHaveBeenCalledOnce()
+    expect(wrapper.get('[data-testid="oidc-create-account-send-code"]').attributes('disabled')).toBeDefined()
+    finishProof(null)
+    await flushPromises()
+    expect(wrapper.emitted('submit')).toBeUndefined()
+    expect(wrapper.get('[data-testid="oidc-create-account-submit"]').attributes('disabled')).toBeUndefined()
+    wrapper.unmount()
+  })
+
   it('emits trimmed email, password, and verify code on submit', async () => {
     const wrapper = mount(PendingOAuthCreateAccountForm, {
       props: {

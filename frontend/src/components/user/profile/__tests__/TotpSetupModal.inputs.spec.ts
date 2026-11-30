@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
+import { config, enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import TotpSetupModal from '../TotpSetupModal.vue'
 
 const api = vi.hoisted(() => ({ getVerificationMethod: vi.fn(), initiateSetup: vi.fn(), enable: vi.fn() }))
@@ -10,6 +10,7 @@ vi.mock('qrcode', () => ({ default: { toDataURL: vi.fn() } }))
 enableAutoUnmount(afterEach)
 
 beforeEach(() => {
+  config.global.stubs = { teleport: true }
   vi.resetAllMocks()
   api.getVerificationMethod.mockResolvedValue({ method: 'password' })
   api.initiateSetup.mockResolvedValue({ secret: 'EXAMPLE', qr_code_url: '', setup_token: 'setup-token' })
@@ -29,6 +30,21 @@ async function openCodeStep() {
 }
 
 describe('TOTP setup input synchronization', () => {
+  it('keeps the verification dialog open and prevents repeated submission while enabling', async () => {
+    let resolveEnable!: (value: unknown) => void
+    api.enable.mockReturnValueOnce(new Promise(resolve => { resolveEnable = resolve }))
+    const wrapper = await openCodeStep()
+    await wrapper.get('form').trigger('submit')
+    await wrapper.get('form').trigger('submit')
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    expect(api.enable).toHaveBeenCalledOnce()
+    expect(wrapper.emitted('close')).toBeUndefined()
+    expect(wrapper.findAll('button').find(button => button.text() === 'common.back')!.attributes('disabled')).toBeDefined()
+    resolveEnable({ success: true })
+    await flushPromises()
+    expect(wrapper.emitted('success')).toHaveLength(1)
+  })
+
   it('clears displayed digits after verification fails and focuses the first cell', async () => {
     api.enable.mockRejectedValueOnce({ message: 'Invalid code' })
     const wrapper = await openCodeStep()

@@ -753,10 +753,11 @@
       </div>
     </Teleport>
 
-    <ConfirmDialog :show="showDeleteDialog" :title="t('admin.users.deleteUser')" :message="t('admin.users.deleteConfirm', { email: deletingUser?.email })" :danger="true" @confirm="confirmDelete" @cancel="showDeleteDialog = false" />
+    <ConfirmDialog :show="showDeleteDialog" :loading="deletePending" :title="t('admin.users.deleteUser')" :message="t('admin.users.deleteConfirm', { email: deletingUser?.email })" :danger="true" @confirm="confirmDelete" @cancel="showDeleteDialog = false" />
     <ConfirmDialog
       :show="bulkDeleteIds.length > 0"
       :title="t('admin.users.bulkDelete.title')"
+      :loading="bulkDeleting"
       :message="t('admin.users.bulkDelete.confirm', { count: bulkDeleteIds.length })"
       :confirm-text="t('common.delete')"
       danger
@@ -1338,6 +1339,7 @@ const showCreateModal = ref(false)
 const showEditModal = ref(false)
 const showBulkEditModal = ref(false)
 const showDeleteDialog = ref(false)
+const deletePending = ref(false)
 const bulkDeleteIds = ref<number[]>([])
 const bulkDeleting = ref(false)
 const showApiKeysModal = ref(false)
@@ -1723,6 +1725,8 @@ const updateAttributeFilter = (attrId: number, value: string) => {
 
 // Apply filter and save to localStorage
 const applyFilter = () => {
+  clearTimeout(searchTimeout)
+  pagination.page = 1
   saveFiltersToStorage()
   loadUsers()
 }
@@ -1800,9 +1804,11 @@ const handleDelete = (user: AdminUser) => {
 }
 
 const confirmDelete = async () => {
-  if (!deletingUser.value) return
+  const id = deletingUser.value?.id
+  if (id == null || deletePending.value) return
+  deletePending.value = true
   try {
-    await adminAPI.users.delete(deletingUser.value.id)
+    await adminAPI.users.delete(id)
     appStore.showSuccess(t('common.success'))
     showDeleteDialog.value = false
     deletingUser.value = null
@@ -1810,31 +1816,37 @@ const confirmDelete = async () => {
   } catch (error: any) {
     appStore.showError(error.response?.data?.detail || t('admin.users.failedToDelete'))
     console.error('Error deleting user:', error)
+  } finally {
+    deletePending.value = false
   }
 }
 
 const confirmBulkDelete = async () => {
-  const ids = bulkDeleteIds.value
-  bulkDeleteIds.value = []
+  if (bulkDeleting.value || bulkDeleteIds.value.length === 0) return
+  const ids = [...bulkDeleteIds.value]
   bulkDeleting.value = true
   const deletedIds: number[] = []
-  for (const id of ids) {
-    try {
-      await adminAPI.users.delete(id)
-      deletedIds.push(id)
-    } catch (error) {
-      console.error('Error deleting user:', error)
+  try {
+    for (const id of ids) {
+      try {
+        await adminAPI.users.delete(id)
+        deletedIds.push(id)
+      } catch (error) {
+        console.error('Error deleting user:', error)
+      }
     }
+    removeSelectedIds(deletedIds)
+    bulkDeleteIds.value = ids.filter(id => !deletedIds.includes(id))
+    if (deletedIds.length > 0) {
+      appStore.showSuccess(t('admin.users.bulkDelete.success', { count: deletedIds.length }))
+      pagination.page = 1
+    }
+    const failed = ids.length - deletedIds.length
+    if (failed > 0) appStore.showError(t('admin.users.bulkDelete.failed', { count: failed }))
+    await loadUsers()
+  } finally {
+    bulkDeleting.value = false
   }
-  removeSelectedIds(deletedIds)
-  if (deletedIds.length > 0) {
-    appStore.showSuccess(t('admin.users.bulkDelete.success', { count: deletedIds.length }))
-    pagination.page = 1
-  }
-  const failed = ids.length - deletedIds.length
-  if (failed > 0) appStore.showError(t('admin.users.bulkDelete.failed', { count: failed }))
-  await loadUsers()
-  bulkDeleting.value = false
 }
 
 const handleDeposit = (user: AdminUser) => {

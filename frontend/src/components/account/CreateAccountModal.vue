@@ -2829,10 +2829,10 @@
         v-if="form.platform === 'openai' && (accountCategory === 'oauth-based' || accountCategory === 'apikey')"
         class="border-t border-gray-200 pt-4 dark:border-dark-600"
       >
-        <div class="account-setting-row flex items-center justify-between gap-4">
+        <div class="account-setting-row flex flex-col items-stretch justify-between gap-4 sm:flex-row sm:items-center">
           <div>
-            <label for="create-openai-image-billing-mode" class="input-label mb-0">{{ t('admin.accounts.openai.imageBillingMode') }}</label>
-            <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+            <p id="create-openai-image-billing-mode-label" class="input-label mb-0">{{ t('admin.accounts.openai.imageBillingMode') }}</p>
+            <p id="create-openai-image-billing-mode-hint" class="mt-1 text-xs text-gray-500 dark:text-gray-400">
               {{ t('admin.accounts.openai.imageBillingModeDesc') }}
             </p>
           </div>
@@ -2840,7 +2840,9 @@
             id="create-openai-image-billing-mode"
             v-model="openAIImageBillingMode"
             data-testid="openai-image-billing-mode"
-            class="input w-52 shrink-0 text-sm"
+            aria-labelledby="create-openai-image-billing-mode-label"
+            aria-describedby="create-openai-image-billing-mode-hint"
+            class="input w-full shrink-0 text-sm sm:w-52"
           >
             <option value="inherit">{{ t('admin.accounts.openai.imageBillingModeInherit') }}</option>
             <option value="per_image">{{ t('admin.accounts.openai.imageBillingModePerImage') }}</option>

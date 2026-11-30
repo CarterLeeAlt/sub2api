@@ -621,6 +621,7 @@
 import FloatingTooltip from '@/components/common/FloatingTooltip.vue'
 import { ref, computed, onMounted, onBeforeUnmount, onUnmounted, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useClipboard } from '@/composables/useClipboard'
 import { adminAPI } from '@/api/admin'
 import type { Account, AccountUsageInfo, WindowStats } from '@/types'
 import { buildAccountUsageRefreshKey } from '@/utils/accountUsageRefresh'
@@ -673,6 +674,7 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
+const { copied: linkCopied, copyToClipboard } = useClipboard()
 const desktopViewportQuery = '(min-width: 768px)'
 
 const unmounted = ref(false)
@@ -1140,16 +1142,9 @@ const forbiddenBadgeClass = computed(() => {
   return 'bg-red-100 text-red-700 dark:bg-red-900/40 dark:text-red-300'
 })
 
-const linkCopied = ref(false)
 const copyValidationURL = async () => {
   if (!validationURL.value) return
-  try {
-    await navigator.clipboard.writeText(validationURL.value)
-    linkCopied.value = true
-    setTimeout(() => { linkCopied.value = false }, 2000)
-  } catch {
-    // fallback: ignore
-  }
+  await copyToClipboard(validationURL.value)
 }
 
 const isAnthropicOAuthOrSetupToken = computed(() => {

@@ -1,7 +1,9 @@
 <template>
   <div class="relative" ref="containerRef">
     <button
+      ref="triggerRef"
       type="button"
+      :aria-expanded="isOpen"
       @click="toggle"
       :class="['date-picker-trigger', isOpen && 'date-picker-trigger-open']"
     >
@@ -26,6 +28,7 @@
         <div class="date-picker-presets">
           <button
             v-for="preset in presets"
+            type="button"
             :key="preset.value"
             @click="selectPreset(preset)"
             :class="['date-picker-preset', isPresetActive(preset) && 'date-picker-preset-active']"
@@ -42,10 +45,12 @@
             <label class="date-picker-label">{{ t('dates.startDate') }}</label>
             <input
               type="date"
+              :aria-label="t('dates.startDate')"
               v-model="localStartDate"
               :max="localEndDate || tomorrow()"
               class="date-picker-input"
               @change="onDateChange"
+              @keydown.enter="applyFromKeyboard"
             />
           </div>
           <div class="date-picker-separator">
@@ -55,18 +60,20 @@
             <label class="date-picker-label">{{ t('dates.endDate') }}</label>
             <input
               type="date"
+              :aria-label="t('dates.endDate')"
               v-model="localEndDate"
               :min="localStartDate"
               :max="tomorrow()"
               class="date-picker-input"
               @change="onDateChange"
+              @keydown.enter="applyFromKeyboard"
             />
           </div>
         </div>
 
         <!-- Apply button -->
         <div class="date-picker-actions">
-          <button @click="apply" class="date-picker-apply">
+          <button type="button" @click="apply" :disabled="!validRange" class="date-picker-apply disabled:cursor-not-allowed disabled:opacity-50">
             {{ t('dates.apply') }}
           </button>
         </div>
@@ -79,6 +86,7 @@
 import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Icon from '@/components/icons/Icon.vue'
+import { useDropdownEscape } from './useDropdownEscape'
 
 interface DatePreset {
   labelKey: string
@@ -104,6 +112,8 @@ const { t } = useI18n()
 
 const isOpen = ref(false)
 const containerRef = ref<HTMLElement | null>(null)
+const triggerRef = ref<HTMLButtonElement | null>(null)
+useDropdownEscape(isOpen, containerRef, triggerRef, 100)
 const localStartDate = ref(props.startDate)
 const localEndDate = ref(props.endDate)
 const activePreset = ref<string | null>(null)
@@ -255,12 +265,19 @@ const toggle = () => {
   isOpen.value = !isOpen.value
 }
 
+const validRange = computed(() => Boolean(
+  localStartDate.value && localEndDate.value
+  && localStartDate.value <= localEndDate.value
+  && localEndDate.value <= tomorrow()
+))
+
 const apply = () => {
   const range = presets.find(preset => preset.value === activePreset.value)?.getRange()
   if (range) {
     localStartDate.value = range.start
     localEndDate.value = range.end
   }
+  if (!validRange.value) return
   appliedPreset = activePreset.value
   appliedStart = localStartDate.value
   appliedEnd = localEndDate.value
@@ -272,16 +289,17 @@ const apply = () => {
     preset: activePreset.value
   })
   isOpen.value = false
+  triggerRef.value?.focus()
+}
+
+const applyFromKeyboard = (event: KeyboardEvent) => {
+  if (event.isComposing) return
+  event.preventDefault()
+  apply()
 }
 
 const handleClickOutside = (event: MouseEvent) => {
   if (containerRef.value && !containerRef.value.contains(event.target as Node)) {
-    isOpen.value = false
-  }
-}
-
-const handleEscape = (event: KeyboardEvent) => {
-  if (event.key === 'Escape' && isOpen.value) {
     isOpen.value = false
   }
 }
@@ -330,7 +348,6 @@ function rollDateRange() {
 
 onMounted(() => {
   document.addEventListener('click', handleClickOutside)
-  document.addEventListener('keydown', handleEscape)
   document.addEventListener('visibilitychange', rollDateRange)
   rollDateRange()
 })
@@ -339,7 +356,6 @@ onUnmounted(() => {
   clearTimeout(midnightTimer)
   document.removeEventListener('visibilitychange', rollDateRange)
   document.removeEventListener('click', handleClickOutside)
-  document.removeEventListener('keydown', handleEscape)
 })
 </script>
 

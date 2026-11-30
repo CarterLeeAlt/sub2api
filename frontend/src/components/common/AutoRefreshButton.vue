@@ -1,6 +1,9 @@
 <template>
   <div class="relative" ref="dropdownRef">
     <button
+      ref="triggerRef"
+      type="button"
+      :aria-expanded="showDropdown"
       @click="showDropdown = !showDropdown"
       class="inline-flex items-center gap-1.5 rounded-lg border border-gray-200 bg-white px-2.5 py-1.5 text-xs font-medium text-gray-700 shadow-sm transition-colors hover:bg-gray-50 dark:border-dark-600 dark:bg-dark-800 dark:text-gray-300 dark:hover:bg-dark-700"
       :title="t('common.autoRefresh.title')"
@@ -26,6 +29,7 @@
     >
       <div class="p-1.5">
         <button
+          type="button"
           @click="$emit('update:enabled', !enabled)"
           class="flex w-full items-center justify-between rounded-md px-3 py-1.5 text-sm text-gray-700 hover:bg-gray-100 dark:text-gray-200 dark:hover:bg-dark-700"
         >
@@ -37,6 +41,7 @@
         <div class="my-1 border-t border-gray-100 dark:border-dark-700"></div>
         <button
           v-for="sec in intervals"
+          type="button"
           :key="sec"
           @click="$emit('update:interval', sec)"
           class="flex w-full items-center justify-between rounded-md px-3 py-1.5 text-sm text-gray-700 hover:bg-gray-100 dark:text-gray-200 dark:hover:bg-dark-700"
@@ -54,6 +59,7 @@
 <script setup lang="ts">
 import { ref, onMounted, onBeforeUnmount } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useDropdownEscape } from './useDropdownEscape'
 
 defineProps<{
   enabled: boolean
@@ -70,6 +76,8 @@ defineEmits<{
 const { t } = useI18n()
 const showDropdown = ref(false)
 const dropdownRef = ref<HTMLElement | null>(null)
+const triggerRef = ref<HTMLButtonElement | null>(null)
+useDropdownEscape(showDropdown, dropdownRef, triggerRef, 20)
 
 function handleClickOutside(event: MouseEvent) {
   if (dropdownRef.value && !dropdownRef.value.contains(event.target as Node)) {

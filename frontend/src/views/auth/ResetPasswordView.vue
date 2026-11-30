@@ -294,6 +294,7 @@ function validateForm(): boolean {
 // ==================== Form Handlers ====================
 
 async function handleSubmit(): Promise<void> {
+  if (isLoading.value || isSuccess.value || isInvalidLink.value) return
   errorMessage.value = ''
 
   if (!validateForm()) {

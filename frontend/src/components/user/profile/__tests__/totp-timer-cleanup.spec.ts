@@ -1,7 +1,9 @@
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest'
-import { mount } from '@vue/test-utils'
+import { config, enableAutoUnmount, mount } from '@vue/test-utils'
 import TotpSetupModal from '@/components/user/profile/TotpSetupModal.vue'
 import TotpDisableDialog from '@/components/user/profile/TotpDisableDialog.vue'
+
+enableAutoUnmount(afterEach)
 
 const mocks = vi.hoisted(() => ({
   showSuccess: vi.fn(),
@@ -47,6 +49,7 @@ describe('TOTP 弹窗定时器清理', () => {
   let clearIntervalSpy: ReturnType<typeof vi.spyOn>
 
   beforeEach(() => {
+    config.global.stubs = { teleport: true }
     intervalSeed = 1000
     mocks.showSuccess.mockReset()
     mocks.showError.mockReset()

@@ -1,7 +1,7 @@
 <template>
   <div>
     <!-- Multi-select Dropdown -->
-    <div class="relative mb-3">
+    <div ref="dropdownRef" class="relative mb-3" @keydown.esc="handleEscape" @focusout="handleFocusOut">
       <div
         @click="toggleDropdown"
         class="cursor-pointer rounded-lg border border-gray-300 bg-white px-3 py-2 dark:border-dark-500 dark:bg-dark-700"
@@ -18,6 +18,7 @@
             </span>
             <button
               type="button"
+              :aria-label="`${t('common.remove')} ${model}`"
               @click.stop="removeModel(model)"
               class="shrink-0 rounded-full hover:bg-gray-200 dark:hover:bg-dark-500"
             >
@@ -25,25 +26,38 @@
             </button>
           </span>
         </div>
-        <div class="mt-2 flex items-center justify-between border-t border-gray-200 pt-2 dark:border-dark-600">
+        <button
+          ref="triggerRef"
+          type="button"
+          :aria-expanded="showDropdown"
+          :aria-controls="showDropdown ? dropdownId : undefined"
+          :aria-label="t('admin.accounts.modelWhitelist')"
+          class="mt-2 flex w-full items-center justify-between border-t border-gray-200 pt-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 dark:border-dark-600"
+          @keydown.down.prevent="openDropdown"
+        >
           <span class="text-xs text-gray-400">{{ t('admin.accounts.modelCount', { count: modelValue.length }) }}</span>
           <svg class="h-5 w-5 text-gray-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7" />
           </svg>
-        </div>
+        </button>
       </div>
       <!-- Dropdown List -->
       <div
         v-if="showDropdown"
+        ref="panelRef"
+        :id="dropdownId"
         class="absolute left-0 right-0 top-full z-50 mt-1 rounded-lg border border-gray-200 bg-white shadow-lg dark:border-dark-600 dark:bg-dark-700"
       >
         <div class="sticky top-0 border-b border-gray-200 bg-white p-2 dark:border-dark-600 dark:bg-dark-700">
           <input
+            ref="searchRef"
             v-model="searchQuery"
             type="text"
             class="input w-full text-sm"
             :placeholder="t('admin.accounts.searchModels')"
+            :aria-label="t('admin.accounts.searchModels')"
             @click.stop
+            @keydown.enter="!$event.isComposing && $event.preventDefault()"
           />
         </div>
         <div class="max-h-52 overflow-auto">
@@ -56,6 +70,7 @@
             <button
               type="button"
               data-testid="select-model"
+              :aria-pressed="modelValue.includes(model.value)"
               class="flex min-w-0 flex-1 items-center gap-2 px-3 py-2 text-left text-sm"
               @click="toggleModel(model.value)"
             >
@@ -151,7 +166,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch, onUnmounted } from 'vue'
+import { ref, computed, watch, nextTick, onMounted, onUnmounted, useId } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
 import { accountsAPI } from '@/api/admin/accounts'
@@ -196,6 +211,11 @@ const appStore = useAppStore()
 const { copyToClipboard } = useClipboard()
 
 const showDropdown = ref(false)
+const dropdownRef = ref<HTMLElement | null>(null)
+const panelRef = ref<HTMLElement | null>(null)
+const triggerRef = ref<HTMLButtonElement | null>(null)
+const searchRef = ref<HTMLInputElement | null>(null)
+const dropdownId = useId()
 const searchQuery = ref('')
 const customModel = ref('')
 const isComposing = ref(false)
@@ -268,10 +288,41 @@ const filteredModels = computed(() => {
   )
 })
 
-const toggleDropdown = () => {
-  showDropdown.value = !showDropdown.value
-  if (!showDropdown.value) searchQuery.value = ''
+const closeDropdown = () => {
+  showDropdown.value = false
+  searchQuery.value = ''
 }
+
+const openDropdown = async () => {
+  showDropdown.value = true
+  await nextTick()
+  panelRef.value?.scrollIntoView?.({ block: 'nearest' })
+  searchRef.value?.focus({ preventScroll: true })
+}
+
+const toggleDropdown = () => {
+  if (showDropdown.value) closeDropdown()
+  else void openDropdown()
+}
+
+const handleEscape = (event: KeyboardEvent) => {
+  if (event.isComposing || !showDropdown.value) return
+  event.stopPropagation()
+  event.preventDefault()
+  closeDropdown()
+  triggerRef.value?.focus()
+}
+
+const handleOutside = (event: PointerEvent) => {
+  if (event.target instanceof Node && !dropdownRef.value?.contains(event.target)) closeDropdown()
+}
+
+const handleFocusOut = (event: FocusEvent) => {
+  if (event.relatedTarget instanceof Node && !dropdownRef.value?.contains(event.relatedTarget)) closeDropdown()
+}
+
+onMounted(() => document.addEventListener('pointerdown', handleOutside))
+onUnmounted(() => document.removeEventListener('pointerdown', handleOutside))
 
 const removeModel = (model: string) => {
   upstreamSyncVersion += 1

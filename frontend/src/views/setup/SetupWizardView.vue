@@ -91,18 +91,6 @@
             </div>
           </div>
 
-          <div class="flex items-center justify-between rounded-xl border border-gray-200 p-3 dark:border-dark-700">
-            <div>
-              <p class="text-sm font-medium text-gray-900 dark:text-white">
-                {{ t("setup.redis.enableTls") }}
-              </p>
-              <p class="text-xs text-gray-500 dark:text-dark-400">
-                {{ t("setup.redis.enableTlsHint") }}
-              </p>
-            </div>
-            <Toggle v-model="formData.redis.enable_tls" />
-          </div>
-
           <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div>
               <label class="input-label">{{ t('setup.database.username') }}</label>
@@ -499,7 +487,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, computed } from 'vue'
+import { ref, reactive, computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { testDatabase, testRedis, install, type InstallRequest } from '@/api/setup'
 import { buildGatewayUrl } from '@/api/client'
@@ -584,14 +572,19 @@ const canProceed = computed(() => {
   }
 })
 
+watch(() => formData.database, () => { dbConnected.value = false }, { deep: true, flush: 'sync' })
+watch(() => formData.redis, () => { redisConnected.value = false }, { deep: true, flush: 'sync' })
+
 async function testDatabaseConnection() {
+  if (testingDb.value) return
   testingDb.value = true
   errorMessage.value = ''
   dbConnected.value = false
+  const configuration = { ...formData.database }
 
   try {
-    await testDatabase(formData.database)
-    dbConnected.value = true
+    await testDatabase(configuration)
+    dbConnected.value = JSON.stringify(configuration) === JSON.stringify(formData.database)
   } catch (error: unknown) {
     const err = error as { response?: { data?: { detail?: string; message?: string } }; message?: string }
     errorMessage.value =
@@ -602,13 +595,15 @@ async function testDatabaseConnection() {
 }
 
 async function testRedisConnection() {
+  if (testingRedis.value) return
   testingRedis.value = true
   errorMessage.value = ''
   redisConnected.value = false
+  const configuration = { ...formData.redis }
 
   try {
-    await testRedis(formData.redis)
-    redisConnected.value = true
+    await testRedis(configuration)
+    redisConnected.value = JSON.stringify(configuration) === JSON.stringify(formData.redis)
   } catch (error: unknown) {
     const err = error as { response?: { data?: { detail?: string; message?: string } }; message?: string }
     errorMessage.value =
@@ -626,6 +621,7 @@ function nextStep() {
 }
 
 async function performInstall() {
+  if (installing.value || installSuccess.value) return
   installing.value = true
   errorMessage.value = ''
 

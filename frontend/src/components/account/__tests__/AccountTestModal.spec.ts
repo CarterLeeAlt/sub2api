@@ -118,6 +118,50 @@ describe('AccountTestModal', () => {
     localStorage.clear()
   })
 
+  const mountClosed = () => mount(AccountTestModal, {
+    props: { show: false, account: buildAccount() },
+    global: { stubs: { BaseDialog: BaseDialogStub, Select: SelectStub, TextArea: TextAreaStub, Icon: true } },
+  })
+
+  it('shows model load errors and lets the user retry without reopening', async () => {
+    getAvailableModelsMock.mockRejectedValueOnce(new Error('Network unavailable'))
+    const wrapper = mountClosed()
+    await wrapper.setProps({ show: true })
+    await flushPromises()
+    expect(wrapper.get('[role="alert"]').text()).toContain('Network unavailable')
+    expect(wrapper.text()).not.toContain('admin.accounts.noTestModels')
+    await wrapper.get('[role="alert"] button').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+    expect(wrapper.get('select').element.value).toBe('gpt-5.4')
+    expect(wrapper.text()).toContain('admin.accounts.status.active')
+    wrapper.unmount()
+  })
+
+  it('distinguishes an empty model list from a failed request', async () => {
+    getAvailableModelsMock.mockResolvedValueOnce([])
+    const wrapper = mountClosed()
+    await wrapper.setProps({ show: true })
+    await flushPromises()
+    expect(wrapper.text()).toContain('admin.accounts.noTestModels')
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('keeps a late model response from replacing another account selection', async () => {
+    let finish!: (value: any[]) => void
+    getAvailableModelsMock.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    const wrapper = mountClosed()
+    await wrapper.setProps({ show: true })
+    await wrapper.setProps({ account: { ...buildAccount(), id: 2 } })
+    await flushPromises()
+    finish([{ id: 'stale-model', display_name: 'Stale model' }])
+    await flushPromises()
+    expect(wrapper.get('select').element.value).toBe('gpt-5.4')
+    expect(wrapper.text()).not.toContain('Stale model')
+    wrapper.unmount()
+  })
+
   it('posts compact mode for OpenAI compact probe', async () => {
     const wrapper = mount(AccountTestModal, {
       props: {

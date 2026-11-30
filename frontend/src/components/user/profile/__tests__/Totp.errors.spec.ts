@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
+import { config, enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import TotpSetupModal from '../TotpSetupModal.vue'
 import TotpDisableDialog from '../TotpDisableDialog.vue'
 
@@ -17,6 +17,7 @@ vi.mock('qrcode', () => ({ default: { toDataURL: vi.fn().mockResolvedValue('data
 enableAutoUnmount(afterEach)
 
 beforeEach(() => {
+  config.global.stubs = { teleport: true }
   vi.resetAllMocks()
   mocks.totpAPI.getVerificationMethod.mockResolvedValue({ method: 'password' })
 })

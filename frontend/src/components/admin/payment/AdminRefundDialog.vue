@@ -3,7 +3,7 @@
     :show="show"
     :title="t('payment.admin.refundOrder')"
     width="normal"
-    @close="emit('cancel')"
+    @close="handleClose"
   >
     <form id="refund-form" @submit.prevent="handleSubmit" class="space-y-4">
       <!-- Refund Request Info -->
@@ -147,7 +147,7 @@
 
     <template #footer>
       <div class="flex justify-end gap-3">
-        <button type="button" @click="emit('cancel')" class="btn btn-secondary">
+        <button type="button" :disabled="submitting" @click="handleClose" class="btn btn-secondary">
           {{ t('common.cancel') }}
         </button>
         <button
@@ -236,8 +236,13 @@ function formatDateTime(dateStr: string): string {
 }
 
 function handleSubmit() {
+  if (props.submitting) return
   if (form.amount <= 0 || form.amount > maxRefundable.value) return
   if (props.requireForce && !form.force) return
   emit('confirm', { ...form })
+}
+
+function handleClose() {
+  if (!props.submitting) emit('cancel')
 }
 </script>

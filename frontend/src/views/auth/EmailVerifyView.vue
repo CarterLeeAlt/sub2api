@@ -619,6 +619,7 @@ function clearStoredCaptchaProof(): void {
 // ==================== Handlers ====================
 
 async function handleResendCode(): Promise<void> {
+  if (isSendingCode.value || countdown.value > 0) return
   // Turnstile stays staged; Tencent is acquired from this action.
   if (turnstileEnabled.value && !showResendTurnstile.value) {
     showResendTurnstile.value = true
@@ -630,11 +631,13 @@ async function handleResendCode(): Promise<void> {
     return
   }
 
-  if (!(await acquireResendActionProof())) {
-    return
+  isSendingCode.value = true
+  try {
+    if (!(await acquireResendActionProof())) return
+    await sendCode()
+  } finally {
+    isSendingCode.value = false
   }
-
-  await sendCode()
 }
 
 function validateForm(): boolean {
@@ -654,6 +657,7 @@ function validateForm(): boolean {
 }
 
 async function handleVerify(): Promise<void> {
+  if (isLoading.value) return
   errorMessage.value = ''
 
   if (!validateForm()) {
@@ -666,13 +670,10 @@ async function handleVerify(): Promise<void> {
     return
   }
 
-  if (!(await acquireCreateAccountActionProof())) {
-    return
-  }
-
   isLoading.value = true
 
   try {
+    if (!(await acquireCreateAccountActionProof())) return
     if (isPendingOAuthFlow()) {
       const payload: Record<string, unknown> = {
         email: email.value,

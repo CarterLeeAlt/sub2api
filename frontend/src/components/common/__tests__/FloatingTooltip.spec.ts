@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mount, type VueWrapper } from '@vue/test-utils'
-import { nextTick } from 'vue'
+import { nextTick, ref } from 'vue'
 import FloatingTooltip from '../FloatingTooltip.vue'
 
 let wrapper: VueWrapper | undefined
@@ -43,6 +43,27 @@ async function mountTooltip(trigger = 'hover') {
 }
 
 describe('FloatingTooltip', () => {
+  it('受控点击由按钮切换一次，外部点击通过更新事件关闭', async () => {
+    wrapper = mount({
+      components: { FloatingTooltip },
+      setup: () => ({ open: ref(false), anchor: ref<HTMLElement | null>(null) }),
+      template: `<div><button ref="anchor" @click.stop="open = !open">More</button>
+        <FloatingTooltip v-model:open="open" :anchor="anchor" trigger="click">Details</FloatingTooltip></div>`,
+    }, { attachTo: document.body })
+    const panel = document.querySelector<HTMLElement>('[role="tooltip"]')!
+    await wrapper.get('button').trigger('click')
+    await nextTick()
+    expect(panel.style.display).not.toBe('none')
+    await wrapper.get('button').trigger('click')
+    await vi.runAllTimersAsync()
+    expect(panel.style.display).toBe('none')
+    await wrapper.get('button').trigger('click')
+    await nextTick()
+    document.body.click()
+    await vi.runAllTimersAsync()
+    expect(panel.style.display).toBe('none')
+  })
+
   it('测量实际内容后翻转，并随滚动和内容尺寸变化重新定位', async () => {
     const tooltip = await mountTooltip()
     expect(tooltip.dataset.placement).toBe('left')

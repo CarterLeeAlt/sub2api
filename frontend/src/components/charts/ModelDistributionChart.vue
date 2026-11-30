@@ -123,18 +123,24 @@
               <tr
                 class="border-t border-gray-100 transition-colors dark:border-dark-700"
                 :class="enableBreakdown ? 'cursor-pointer hover:bg-gray-50 dark:hover:bg-dark-700/40' : ''"
-                @click="enableBreakdown && toggleBreakdown('model', model.model)"
+                @click="enableBreakdown && toggleBreakdown(`model-${model.model}`, { model: model.model })"
               >
                 <td
                   class="max-w-[100px] truncate py-1.5 font-medium"
                   :class="enableBreakdown ? 'text-blue-600 hover:text-blue-800 dark:text-blue-400 dark:hover:text-blue-300' : 'text-gray-900 dark:text-white'"
                   :title="model.model"
                 >
-                  <span class="inline-flex items-center gap-1">
+                  <component
+                    :is="enableBreakdown ? 'button' : 'span'"
+                    :type="enableBreakdown ? 'button' : undefined"
+                    :aria-expanded="enableBreakdown ? expandedKey === `model-${model.model}` : undefined"
+                    class="inline-flex items-center gap-1"
+                    @click.stop="enableBreakdown && toggleBreakdown(`model-${model.model}`, { model: model.model })"
+                  >
                     <svg v-if="enableBreakdown && expandedKey === `model-${model.model}`" class="h-3 w-3 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/></svg>
                     <svg v-else-if="enableBreakdown" class="h-3 w-3 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/></svg>
                     {{ model.model }}
-                  </span>
+                  </component>
                 </td>
                 <td class="py-1.5 text-right text-gray-600 dark:text-gray-400">
                   {{ formatNumber(model.requests) }}
@@ -157,6 +163,7 @@
                   <UserBreakdownSubTable
                     :items="breakdownItems"
                     :loading="breakdownLoading"
+                    :error="breakdownError"
                     :show-account-cost="showAccountCost"
                   />
                 </td>
@@ -211,12 +218,15 @@
                   <span class="shrink-0 text-[11px] font-semibold text-gray-500 dark:text-gray-400">
                     {{ item.isOther ? 'Σ' : `#${index + 1}` }}
                   </span>
-                  <span
+                  <component
+                    :is="item.isOther ? 'span' : 'button'"
+                    :type="item.isOther ? undefined : 'button'"
                     class="block max-w-[140px] truncate font-medium text-gray-900 dark:text-white"
                     :title="getRankingRowLabel(item)"
+                    @click.stop="!item.isOther && emit('ranking-click', item)"
                   >
                     {{ getRankingRowLabel(item) }}
-                  </span>
+                  </component>
                 </div>
               </td>
               <td class="py-1.5 text-right text-gray-600 dark:text-gray-400">
@@ -249,8 +259,8 @@ import { Chart as ChartJS, ArcElement, Tooltip, Legend } from 'chart.js'
 import { Doughnut } from 'vue-chartjs'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
 import UserBreakdownSubTable from './UserBreakdownSubTable.vue'
-import type { ModelStat, UserSpendingRankingItem, UserBreakdownItem } from '@/types'
-import { getUserBreakdown } from '@/api/admin/dashboard'
+import type { ModelStat, UserSpendingRankingItem } from '@/types'
+import { useUserBreakdown } from './useUserBreakdown'
 
 ChartJS.register(ArcElement, Tooltip, Legend)
 
@@ -299,34 +309,10 @@ const props = withDefaults(defineProps<{
   rankingError: false
 })
 
-const expandedKey = ref<string | null>(null)
-const breakdownItems = ref<UserBreakdownItem[]>([])
-const breakdownLoading = ref(false)
-
-const toggleBreakdown = async (type: string, id: string) => {
-  const key = `${type}-${id}`
-  if (expandedKey.value === key) {
-    expandedKey.value = null
-    return
-  }
-  expandedKey.value = key
-  breakdownLoading.value = true
-  breakdownItems.value = []
-  try {
-    const res = await getUserBreakdown({
-      ...props.filters,
-      start_date: props.startDate,
-      end_date: props.endDate,
-      model: id,
-      model_source: props.source,
-    })
-    breakdownItems.value = res.users || []
-  } catch {
-    breakdownItems.value = []
-  } finally {
-    breakdownLoading.value = false
-  }
-}
+const { expandedKey, breakdownItems, breakdownLoading, breakdownError, toggleBreakdown } = useUserBreakdown(
+  () => ({ ...props.filters, start_date: props.startDate, end_date: props.endDate, model_source: props.source }),
+  () => props.enableBreakdown,
+)
 
 const emit = defineEmits<{
   'update:metric': [value: DistributionMetric]

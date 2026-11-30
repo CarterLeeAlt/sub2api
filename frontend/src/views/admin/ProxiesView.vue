@@ -804,6 +804,7 @@
     <ConfirmDialog
       :show="showDeleteDialog"
       :title="t('admin.proxies.deleteProxy')"
+      :loading="deletePending"
       :message="t('admin.proxies.deleteConfirm', { name: deletingProxy?.name })"
       :confirm-text="t('common.delete')"
       :cancel-text="t('common.cancel')"
@@ -816,7 +817,8 @@
     <ConfirmDialog
       :show="showBatchDeleteDialog"
       :title="t('admin.proxies.batchDelete')"
-      :message="t('admin.proxies.batchDeleteConfirm', { count: selectedCount })"
+      :loading="batchDeletePending"
+      :message="t('admin.proxies.batchDeleteConfirm', { count: batchDeleteIds.length })"
       :confirm-text="t('common.delete')"
       :cancel-text="t('common.cancel')"
       :danger="true"
@@ -1062,6 +1064,9 @@ const editPasswordVisible = ref(false)
 const editPasswordDirty = ref(false)
 const showImportData = ref(false)
 const showDeleteDialog = ref(false)
+const deletePending = ref(false)
+const batchDeletePending = ref(false)
+const batchDeleteIds = ref<number[]>([])
 const showBatchDeleteDialog = ref(false)
 const showExportDataDialog = ref(false)
 const showAccountsModal = ref(false)
@@ -1077,7 +1082,6 @@ const {
   allVisibleSelected,
   select,
   deselect,
-  clear: clearSelectedProxies,
   removeMany: removeSelectedProxies,
   toggleVisible
 } = useTableSelection<Proxy>({
@@ -1941,35 +1945,36 @@ const handleDelete = (proxy: Proxy) => {
 }
 
 const openBatchDelete = () => {
-  if (selectedCount.value === 0) {
+  if (selectedCount.value === 0 || batchDeletePending.value) {
     return
   }
+  batchDeleteIds.value = [...selectedProxyIds.value]
   showBatchDeleteDialog.value = true
 }
 
 const confirmDelete = async () => {
-  if (!deletingProxy.value) return
-
+  const id = deletingProxy.value?.id
+  if (id == null || deletePending.value) return
+  deletePending.value = true
   try {
-    await adminAPI.proxies.delete(deletingProxy.value.id)
+    await adminAPI.proxies.delete(id)
     appStore.showSuccess(t('admin.proxies.proxyDeleted'))
     showDeleteDialog.value = false
-    removeSelectedProxies([deletingProxy.value.id])
+    removeSelectedProxies([id])
     deletingProxy.value = null
     loadProxies()
   } catch (error: any) {
     appStore.showError(error.response?.data?.detail || t('admin.proxies.failedToDelete'))
     console.error('Error deleting proxy:', error)
+  } finally {
+    deletePending.value = false
   }
 }
 
 const confirmBatchDelete = async () => {
-  const ids = Array.from(selectedProxyIds.value)
-  if (ids.length === 0) {
-    showBatchDeleteDialog.value = false
-    return
-  }
-
+  if (batchDeletePending.value || batchDeleteIds.value.length === 0) return
+  const ids = [...batchDeleteIds.value]
+  batchDeletePending.value = true
   try {
     const result = await adminAPI.proxies.batchDelete(ids)
     const deleted = result.deleted_ids?.length || 0
@@ -1981,12 +1986,15 @@ const confirmBatchDelete = async () => {
       appStore.showInfo(t('admin.proxies.batchDeleteSkipped', { skipped }))
     }
 
-    clearSelectedProxies()
+    removeSelectedProxies(ids)
     showBatchDeleteDialog.value = false
+    batchDeleteIds.value = []
     loadProxies()
   } catch (error: any) {
     appStore.showError(error.response?.data?.detail || t('admin.proxies.batchDeleteFailed'))
     console.error('Error batch deleting proxies:', error)
+  } finally {
+    batchDeletePending.value = false
   }
 }
 

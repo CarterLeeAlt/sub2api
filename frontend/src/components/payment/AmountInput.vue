@@ -181,7 +181,10 @@ function handleInput(e: Event) {
 }
 
 watch(() => props.modelValue, (v) => {
-  if (v !== null && String(v) !== customText.value) {
+  if (v === null) {
+    // Keep an incomplete decimal while editing; clear a previously valid amount on external reset.
+    if (Number(customText.value) > 0) customText.value = ''
+  } else if (Number(customText.value) !== v) {
     customText.value = String(v)
   }
 }, { immediate: true })

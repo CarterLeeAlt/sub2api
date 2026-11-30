@@ -4,10 +4,22 @@ import AccountUsageCell from '../AccountUsageCell.vue'
 import UsageProgressBar from '../UsageProgressBar.vue'
 import type { Account, AccountUsageInfo } from '@/types'
 
-const { getUsage, getById } = vi.hoisted(() => ({
+const { getUsage, getById, copyToClipboard } = vi.hoisted(() => ({
   getUsage: vi.fn(),
-  getById: vi.fn()
+  getById: vi.fn(),
+  copyToClipboard: vi.fn(),
 }))
+
+vi.mock('@/composables/useClipboard', async () => {
+  const { ref } = await import('vue')
+  return { useClipboard: () => {
+    const copied = ref(false)
+    return { copied, copyToClipboard: async (text: string) => {
+      copied.value = await copyToClipboard(text)
+      return copied.value
+    } }
+  } }
+})
 
 // OpenAIQuotaResetCell 的 setup 读取全局 PAT 重置额度开关；spec 的账号均非 PAT，
 // 保持关闭即可还原默认交互，同时避免在无 Pinia 的挂载环境中触发 getActivePinia()。
@@ -100,6 +112,19 @@ const cnUsageCellStubs = {
 }
 
 describe('AccountUsageCell', () => {
+  it.each([true, false])('uses shared clipboard feedback and shows copied only on success (%s)', async (success) => {
+    copyToClipboard.mockResolvedValue(success)
+    getUsage.mockResolvedValue({ is_forbidden: true, validation_url: 'https://example.com/verify' })
+    const wrapper = mount(AccountUsageCell, { props: { account: makeAccount({ id: success ? 99901 : 99902 }) } })
+    await flushPromises()
+    const button = wrapper.get('button[title="admin.accounts.copyLink"]')
+    await button.trigger('click')
+    await flushPromises()
+    expect(copyToClipboard).toHaveBeenLastCalledWith('https://example.com/verify')
+    expect(button.text()).toBe(success ? 'admin.accounts.linkCopied' : 'admin.accounts.copyLink')
+    wrapper.unmount()
+  })
+
   it.each(['complete', 'incomplete', 'empty', 'unavailable'] as const)('keeps %s official consumption in the original window hover text', async (state) => {
     const account = makeAccount({ id: 98900 + ['complete', 'incomplete', 'empty', 'unavailable'].indexOf(state), platform: 'openai', type: 'oauth', extra: {} })
     getUsage.mockResolvedValue({

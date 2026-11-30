@@ -37,7 +37,7 @@
               : 'bg-gray-100 text-gray-600 dark:bg-gray-700 dark:text-gray-400'
           ]"
         >
-          {{ account.status }}
+          {{ t(`admin.accounts.status.${account.status}`) }}
         </span>
       </div>
 
@@ -53,6 +53,13 @@
           label-key="display_name"
           :placeholder="loadingModels ? t('common.loading') + '...' : t('admin.accounts.selectTestModel')"
         />
+        <div v-if="modelsError" role="alert" class="flex items-start gap-2 text-sm text-red-600 dark:text-red-400">
+          <span class="min-w-0 flex-1 break-words">{{ modelsError }}</span>
+          <button type="button" class="shrink-0 underline" @click="loadAvailableModels">{{ t('admin.accounts.retry') }}</button>
+        </div>
+        <p v-else-if="!loadingModels && !availableModels.length" class="text-sm text-gray-500 dark:text-gray-400">
+          {{ t('admin.accounts.noTestModels') }}
+        </p>
       </div>
 
       <div v-if="isOpenAIAccount" class="space-y-1.5">
@@ -242,7 +249,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch, nextTick } from 'vue'
+import { computed, ref, watch, nextTick, onBeforeUnmount } from 'vue'
 import { useI18n } from 'vue-i18n'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import Select from '@/components/common/Select.vue'
@@ -252,6 +259,7 @@ import { useClipboard } from '@/composables/useClipboard'
 import { buildApiUrl } from '@/api/client'
 import { adminAPI } from '@/api/admin'
 import type { Account, ClaudeModel } from '@/types'
+import { extractApiErrorMessage } from '@/utils/apiError'
 
 const { t } = useI18n()
 const { copyToClipboard } = useClipboard()
@@ -284,6 +292,8 @@ const availableModels = ref<ClaudeModel[]>([])
 const selectedModelId = ref('')
 const testPrompt = ref('')
 const loadingModels = ref(false)
+const modelsError = ref('')
+let modelRequestVersion = 0
 let abortController: AbortController | null = null
 const generatedImages = ref<PreviewImage[]>([])
 const testMode = ref<'default' | 'compact'>('default')
@@ -322,15 +332,15 @@ const sortTestModels = (models: ClaudeModel[]) => {
 
 // Load available models when modal opens
 watch(
-  () => props.show,
-  async (newVal) => {
-    if (newVal && props.account) {
+  [() => props.show, () => props.account?.id],
+  async ([show]) => {
+    modelRequestVersion += 1
+    abortStream()
+    if (show && props.account) {
       testPrompt.value = ''
       testMode.value = 'default'
       resetState()
       await loadAvailableModels()
-    } else {
-      abortStream()
     }
   }
 )
@@ -343,12 +353,16 @@ watch(selectedModelId, () => {
 
 const loadAvailableModels = async () => {
   if (!props.account) return
-
+  const requestVersion = ++modelRequestVersion
+  const account = props.account
   loadingModels.value = true
+  modelsError.value = ''
+  availableModels.value = []
   selectedModelId.value = '' // Reset selection before loading
   try {
-    const models = await adminAPI.accounts.getAvailableModels(props.account.id)
-    availableModels.value = props.account.platform === 'antigravity'
+    const models = await adminAPI.accounts.getAvailableModels(account.id)
+    if (requestVersion !== modelRequestVersion) return
+    availableModels.value = account.platform === 'antigravity'
       ? sortTestModels(models)
       : models
     // Default selection by platform
@@ -358,14 +372,18 @@ const loadAvailableModels = async () => {
       selectedModelId.value = sonnetModel?.id || availableModels.value[0].id
     }
   } catch (error) {
+    if (requestVersion !== modelRequestVersion) return
     console.error('Failed to load available models:', error)
-    // Fallback to empty list
-    availableModels.value = []
-    selectedModelId.value = ''
+    modelsError.value = extractApiErrorMessage(error, t('admin.accounts.failedToLoadTestModels'))
   } finally {
-    loadingModels.value = false
+    if (requestVersion === modelRequestVersion) loadingModels.value = false
   }
 }
+
+onBeforeUnmount(() => {
+  modelRequestVersion += 1
+  abortStream()
+})
 
 const resetState = () => {
   status.value = 'idle'

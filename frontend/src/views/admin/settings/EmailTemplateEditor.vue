@@ -15,7 +15,7 @@
         <button
           type="button"
           class="btn btn-secondary btn-sm"
-          :disabled="loadingTemplate || previewing || !canPreview"
+          :disabled="editingBusy || previewing || !canPreview"
           @click="refreshPreview"
         >
           {{ previewing ? t("admin.settings.emailTemplates.previewing") : t("admin.settings.emailTemplates.preview") }}
@@ -23,7 +23,7 @@
         <button
           type="button"
           class="btn btn-secondary btn-sm"
-          :disabled="loadingTemplate || restoring || !selectedEvent || !selectedLocale"
+          :disabled="editingBusy || !selectedEvent || !selectedLocale"
           @click="restoreOfficial"
         >
           {{ restoring ? t("admin.settings.emailTemplates.restoring") : t("admin.settings.emailTemplates.restoreOfficial") }}
@@ -31,7 +31,7 @@
         <button
           type="button"
           class="btn btn-primary btn-sm"
-          :disabled="loadingTemplate || saving || !canSave"
+          :disabled="editingBusy || !canSave"
           @click="saveTemplate"
         >
           {{ saving ? t("admin.settings.emailTemplates.saving") : t("admin.settings.emailTemplates.save") }}
@@ -60,7 +60,7 @@
               id="email-template-event"
               v-model="selectedEvent"
               class="input"
-              :disabled="loadingTemplate || eventOptions.length === 0"
+              :disabled="editingBusy || eventOptions.length === 0"
             >
               <option
                 v-for="option in eventOptions"
@@ -79,7 +79,7 @@
               id="email-template-locale"
               v-model="selectedLocale"
               class="input"
-              :disabled="loadingTemplate || localeOptions.length === 0"
+              :disabled="editingBusy || localeOptions.length === 0"
             >
               <option
                 v-for="localeOption in localeOptions"
@@ -145,7 +145,7 @@
                 v-model="subject"
                 type="text"
                 class="input"
-                :disabled="loadingTemplate"
+                :disabled="editingBusy"
                 :placeholder="t('admin.settings.emailTemplates.subjectPlaceholder')"
               />
             </div>
@@ -159,7 +159,7 @@
                 v-model="html"
                 rows="18"
                 class="input min-h-[28rem] resize-y font-mono text-sm leading-6"
-                :disabled="loadingTemplate"
+                :disabled="editingBusy"
                 :placeholder="t('admin.settings.emailTemplates.htmlPlaceholder')"
               ></textarea>
             </div>
@@ -239,6 +239,7 @@ import type {
 } from "@/api/admin/settings";
 import { useAppStore } from "@/stores";
 import { extractApiErrorMessage } from "@/utils/apiError";
+import { useLatestRequest } from "@/composables/useLatestRequest";
 
 const { t } = useI18n();
 const appStore = useAppStore();
@@ -317,6 +318,9 @@ const loadingTemplate = ref(false);
 const saving = ref(false);
 const previewing = ref(false);
 const restoring = ref(false);
+const editingBusy = computed(() => loadingTemplate.value || saving.value || restoring.value);
+const beginTemplateRequest = useLatestRequest();
+const beginPreviewRequest = useLatestRequest();
 const eventOptions = ref<EmailTemplateOption[]>([]);
 const localeOptions = ref<string[]>([]);
 const selectedEvent = ref("");
@@ -528,18 +532,28 @@ function applyTemplate(template: {
 
 async function loadTemplate() {
   if (!selectedEvent.value || !selectedLocale.value) return;
+  const current = beginTemplateRequest();
+  beginPreviewRequest();
+  previewing.value = false;
   loadingTemplate.value = true;
+  subject.value = "";
+  html.value = "";
+  previewSubject.value = "";
+  previewHtml.value = "";
+  isCustomTemplate.value = false;
   try {
     const template = await adminAPI.settings.getEmailTemplate(
       selectedEvent.value,
       selectedLocale.value,
     );
+    if (!current()) return;
     applyTemplate(template);
     await refreshPreview();
   } catch (err: unknown) {
+    if (!current()) return;
     appStore.showError(extractApiErrorMessage(err, t("common.error")));
   } finally {
-    loadingTemplate.value = false;
+    if (current()) loadingTemplate.value = false;
   }
 }
 
@@ -564,6 +578,7 @@ async function loadTemplateList() {
 }
 
 async function saveTemplate() {
+  if (editingBusy.value) return;
   if (!canSave.value) {
     appStore.showError(t("admin.settings.emailTemplates.validationRequired"));
     return;
@@ -589,6 +604,7 @@ async function saveTemplate() {
 }
 
 async function refreshPreview() {
+  const current = beginPreviewRequest();
   if (!canPreview.value) {
     previewSubject.value = "";
     previewHtml.value = "";
@@ -602,16 +618,19 @@ async function refreshPreview() {
       subject: subject.value,
       html: html.value,
     });
+    if (!current()) return;
     previewSubject.value = preview.subject;
     previewHtml.value = preview.html;
   } catch (err: unknown) {
+    if (!current()) return;
     appStore.showError(extractApiErrorMessage(err, t("common.error")));
   } finally {
-    previewing.value = false;
+    if (current()) previewing.value = false;
   }
 }
 
 async function restoreOfficial() {
+  if (editingBusy.value) return;
   if (!selectedEvent.value || !selectedLocale.value) return;
   if (!window.confirm(t("admin.settings.emailTemplates.restoreConfirm"))) return;
 

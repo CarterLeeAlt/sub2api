@@ -3,7 +3,7 @@
     <!-- QR Code + Polling State -->
     <div v-if="!success" class="flex flex-col items-center space-y-4">
       <!-- QR Code mode -->
-      <template v-if="qrUrl">
+      <template v-if="qrUrl && !expired">
         <div class="rounded-2xl bg-white p-4 shadow-sm dark:bg-dark-800">
           <canvas ref="qrCanvas" class="mx-auto"></canvas>
         </div>
@@ -12,7 +12,7 @@
         </p>
       </template>
       <!-- Popup window waiting mode (no QR code) -->
-      <template v-else>
+      <template v-else-if="!expired">
         <div class="flex flex-col items-center py-4">
           <div class="h-10 w-10 animate-spin rounded-full border-4 border-primary-500 border-t-transparent"></div>
           <p class="mt-4 text-sm text-gray-500 dark:text-gray-400">{{ t('payment.qr.payInNewWindowHint') }}</p>
@@ -23,7 +23,7 @@
       </template>
       <!-- Countdown -->
       <div v-if="expired" class="text-center">
-        <p class="text-lg font-medium text-red-500">{{ t('payment.qr.expired') }}</p>
+        <p class="text-lg font-medium text-red-500">{{ terminalMessage }}</p>
       </div>
       <div v-else class="text-center">
         <p class="text-sm text-gray-500 dark:text-gray-400">{{ qrUrl ? t('payment.qr.expiresIn') : '' }}</p>
@@ -109,6 +109,10 @@ const qrCanvas = ref<HTMLCanvasElement | null>(null)
 const qrUrl = ref('')
 const remainingSeconds = ref(0)
 const expired = ref(false)
+const terminalStatus = ref('EXPIRED')
+const terminalMessage = computed(() => terminalStatus.value === 'FAILED'
+  ? t('payment.result.failed')
+  : terminalStatus.value === 'CANCELLED' ? t('payment.qr.cancelled') : t('payment.qr.expired'))
 const cancelling = ref(false)
 const success = ref(false)
 const paidOrder = ref<PaymentOrder | null>(null)
@@ -118,6 +122,8 @@ let pollTimer: ReturnType<typeof setInterval> | null = null
 let countdownTimer: ReturnType<typeof setInterval> | null = null
 let verifyAttempts = 0
 let lastVerifyAt = 0
+let pollGeneration = 0
+let pollInFlight = false
 
 const VERIFY_RETRY_INTERVAL_MS = 15000
 const VERIFY_RETRY_MAX_ATTEMPTS = 6
@@ -127,6 +133,7 @@ const isWxpay = computed(() => isBuiltInWxpayMethod(props.paymentType))
 
 const dialogTitle = computed(() => {
   if (success.value) return t('payment.result.success')
+  if (expired.value) return terminalMessage.value
   if (!qrUrl.value) return t('payment.qr.payInNewWindow')
   if (isAlipay.value) return t('payment.qr.scanAlipay')
   if (isWxpay.value) return t('payment.qr.scanWxpay')
@@ -196,18 +203,26 @@ async function renderQR() {
 }
 
 async function pollStatus() {
-  if (!props.orderId) return
-  let order = await paymentStore.pollOrderStatus(props.orderId)
-  if (!order) return
-  order = await tryRecoverPendingOrder(order)
-  if (order.status === 'COMPLETED' || order.status === 'PAID') {
-    cleanup()
-    paidOrder.value = order
-    success.value = true
-    emit('success')
-  } else if (order.status === 'EXPIRED' || order.status === 'CANCELLED' || order.status === 'FAILED') {
-    cleanup()
-    expired.value = true
+  if (!props.orderId || !props.show || expired.value || success.value || pollInFlight) return
+  const generation = pollGeneration
+  pollInFlight = true
+  try {
+    let order = await paymentStore.pollOrderStatus(props.orderId)
+    if (!order || generation !== pollGeneration) return
+    order = await tryRecoverPendingOrder(order)
+    if (generation !== pollGeneration) return
+    if (order.status === 'COMPLETED' || order.status === 'PAID') {
+      cleanup()
+      paidOrder.value = order
+      success.value = true
+      emit('success')
+    } else if (order.status === 'EXPIRED' || order.status === 'CANCELLED' || order.status === 'FAILED') {
+      cleanup()
+      terminalStatus.value = order.status
+      expired.value = true
+    }
+  } finally {
+    if (generation === pollGeneration) pollInFlight = false
   }
 }
 
@@ -273,15 +288,19 @@ function handleDone() {
 }
 
 function cleanup() {
+  pollGeneration++
+  pollInFlight = false
   if (pollTimer) { clearInterval(pollTimer); pollTimer = null }
   if (countdownTimer) { clearInterval(countdownTimer); countdownTimer = null }
 }
 
 function init() {
+  cleanup()
   // Reset state
   success.value = false
   paidOrder.value = null
   expired.value = false
+  terminalStatus.value = 'EXPIRED'
   cancelling.value = false
   qrUrl.value = props.qrCode
   verifyAttempts = 0
@@ -293,18 +312,18 @@ function init() {
     seconds = Math.floor((expiresAt.getTime() - Date.now()) / 1000)
   }
   startCountdown(seconds)
-  pollTimer = setInterval(pollStatus, 3000)
+  if (!expired.value) pollTimer = setInterval(pollStatus, 3000)
   renderQR()
 }
 
 // Watch for dialog open/close
-watch(() => props.show, (isOpen) => {
+watch([() => props.show, () => props.orderId], ([isOpen]) => {
   if (isOpen) {
     init()
   } else {
     cleanup()
   }
-})
+}, { immediate: true })
 
 watch(qrUrl, () => renderQR())
 

@@ -2374,9 +2374,9 @@
         v-if="account?.platform === 'openai' && (account?.type === 'oauth' || account?.type === 'setup-token' || account?.type === 'apikey')"
         class="border-t border-gray-200 pt-4 dark:border-dark-600"
       >
-        <div class="account-setting-row flex items-center justify-between gap-4">
+        <div class="account-setting-row flex flex-col items-stretch justify-between gap-4 sm:flex-row sm:items-center">
           <div>
-            <label for="edit-openai-image-billing-mode" class="input-label mb-0">{{ t('admin.accounts.openai.imageBillingMode') }}</label>
+            <p id="edit-openai-image-billing-mode-label" class="input-label mb-0">{{ t('admin.accounts.openai.imageBillingMode') }}</p>
             <p id="edit-openai-image-billing-mode-hint" class="mt-1 text-xs text-gray-500 dark:text-gray-400">
               {{ t(isSparkShadow ? 'admin.accounts.openai.imageBillingModeShadowHint' : 'admin.accounts.openai.imageBillingModeDesc') }}
             </p>
@@ -2386,8 +2386,9 @@
             v-model="openAIImageBillingMode"
             data-testid="openai-image-billing-mode"
             :disabled="isSparkShadow"
+            aria-labelledby="edit-openai-image-billing-mode-label"
             aria-describedby="edit-openai-image-billing-mode-hint"
-            class="input w-52 shrink-0 text-sm disabled:cursor-not-allowed disabled:opacity-50"
+            class="input w-full shrink-0 text-sm disabled:cursor-not-allowed disabled:opacity-50 sm:w-52"
           >
             <option value="inherit">{{ t('admin.accounts.openai.imageBillingModeInherit') }}</option>
             <option value="per_image">{{ t('admin.accounts.openai.imageBillingModePerImage') }}</option>

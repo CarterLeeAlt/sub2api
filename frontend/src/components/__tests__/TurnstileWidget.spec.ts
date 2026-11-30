@@ -54,6 +54,40 @@ describe('TurnstileWidget', () => {
     expect(wrapper.emitted('verify')).toEqual([['verified-token']])
   })
 
+  it('initializes both widgets sharing a pending SDK load', async () => {
+    wrapper = mount(TurnstileWidget, { props: { siteKey: 'first-key' } })
+    const second = mount(TurnstileWidget, { props: { siteKey: 'second-key' } })
+    try {
+      const render = installSDK()
+      window.onTurnstileLoad?.()
+      document.querySelector(scriptSelector)!.dispatchEvent(new Event('load'))
+      await flushPromises()
+      expect(render).toHaveBeenCalledTimes(2)
+      expect(wrapper.find('[role="status"]').exists()).toBe(false)
+      expect(second.find('[role="status"]').exists()).toBe(false)
+    } finally {
+      second.unmount()
+    }
+  })
+
+  it('reports a shared script failure to both widgets and permits a new load', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    wrapper = mount(TurnstileWidget, { props: { siteKey: 'first-key' } })
+    const second = mount(TurnstileWidget, { props: { siteKey: 'second-key' } })
+    document.querySelector(scriptSelector)!.dispatchEvent(new Event('error'))
+    await flushPromises()
+    expect(wrapper.emitted('error')).toEqual([[]])
+    expect(second.emitted('error')).toEqual([[]])
+    expect(document.querySelector(scriptSelector)).toBeNull()
+    second.unmount()
+    wrapper.unmount()
+    wrapper = mount(TurnstileWidget, { props: { siteKey: 'retry-key' } })
+    const render = installSDK()
+    window.onTurnstileLoad?.()
+    await flushPromises()
+    expect(render).toHaveBeenCalledOnce()
+  })
+
   it('ends loading and reports a script load failure', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
     wrapper = mount(TurnstileWidget, { props: { siteKey: 'site-key' } })

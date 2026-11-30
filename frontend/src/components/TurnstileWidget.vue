@@ -60,6 +60,7 @@ const loading = ref(true)
 const containerRef = ref<HTMLElement | null>(null)
 const widgetId = ref<string | null>(null)
 const scriptLoaded = ref(false)
+let disposed = false
 
 const loadScript = (): Promise<void> => {
   return new Promise((resolve, reject) => {
@@ -72,10 +73,14 @@ const loadScript = (): Promise<void> => {
     // Check if script is already loading
     const existingScript = document.querySelector('script[src*="turnstile"]')
     if (existingScript) {
-      window.onTurnstileLoad = () => {
+      existingScript.addEventListener('load', () => {
         scriptLoaded.value = true
         resolve()
-      }
+      }, { once: true })
+      existingScript.addEventListener('error', () => {
+        existingScript.remove()
+        reject(new Error('Failed to load Turnstile script'))
+      }, { once: true })
       return
     }
 
@@ -90,6 +95,7 @@ const loadScript = (): Promise<void> => {
     }
 
     script.onerror = () => {
+      script.remove()
       reject(new Error('Failed to load Turnstile script'))
     }
 
@@ -98,7 +104,7 @@ const loadScript = (): Promise<void> => {
 }
 
 const renderWidget = () => {
-  if (!window.turnstile || !containerRef.value || !props.siteKey) {
+  if (disposed || !window.turnstile || !containerRef.value || !props.siteKey) {
     return
   }
 
@@ -157,6 +163,7 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
+  disposed = true
   if (window.turnstile && widgetId.value) {
     try {
       window.turnstile.remove(widgetId.value)

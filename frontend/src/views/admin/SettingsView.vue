@@ -8779,6 +8779,7 @@
       <ConfirmDialog
         :show="showDeleteProviderDialog"
         :title="t('admin.settings.payment.deleteProvider')"
+        :loading="deleteProviderPending"
         :message="t('admin.settings.payment.deleteProviderConfirm')"
         :confirm-text="t('common.delete')"
         danger
@@ -12367,6 +12368,7 @@ const providerSaving = ref(false);
 const providers = ref<ProviderInstance[]>([]);
 const showProviderDialog = ref(false);
 const showDeleteProviderDialog = ref(false);
+const deleteProviderPending = ref(false);
 const editingProvider = ref<ProviderInstance | null>(null);
 const deletingProviderId = ref<number | null>(null);
 const providerDialogRef = ref<InstanceType<
@@ -12663,14 +12665,19 @@ async function handleReorderProviders(
 }
 
 async function handleDeleteProvider() {
-  if (!deletingProviderId.value) return;
+  const id = deletingProviderId.value;
+  if (id == null || deleteProviderPending.value) return;
+  deleteProviderPending.value = true;
   try {
-    await adminAPI.payment.deleteProvider(deletingProviderId.value);
+    await adminAPI.payment.deleteProvider(id);
     appStore.showSuccess(t("common.deleted"));
     showDeleteProviderDialog.value = false;
+    deletingProviderId.value = null;
     loadProviders();
   } catch (err: unknown) {
     appStore.showError(extractI18nErrorMessage(err, t, "payment.errors", t("common.error")));
+  } finally {
+    deleteProviderPending.value = false;
   }
 }
 

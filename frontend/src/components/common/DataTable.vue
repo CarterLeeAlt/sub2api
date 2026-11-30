@@ -116,6 +116,7 @@
               :checked="allVisibleSelected"
               :indeterminate="someVisibleSelected"
               :aria-label="t('common.selectAll')"
+              :disabled="loading || !data.length"
               data-test="select-all"
               @change="toggleAllVisible(($event.target as HTMLInputElement).checked)"
             />
@@ -125,6 +126,7 @@
             :key="column.key"
             scope="col"
             :aria-sort="column.sortable ? getColumnAriaSort(column.key) : undefined"
+            :tabindex="column.sortable ? 0 : undefined"
             :class="[
               'sticky-header-cell py-3 text-left text-xs font-medium uppercase tracking-wider text-gray-500 dark:text-dark-400',
               getAdaptivePaddingClass(),
@@ -133,6 +135,8 @@
               column.class
             ]"
             @click="column.sortable && handleSort(column.key)"
+            @keydown.enter.self.prevent="column.sortable && handleSort(column.key)"
+            @keydown.space.self.prevent="column.sortable && handleSort(column.key)"
           >
             <div :class="['flex items-center space-x-1', getHeaderContentAlignmentClass(column)]">
               <slot
@@ -753,6 +757,7 @@ const toggleRowSelection = (row: any, index: number, checked: boolean) => {
 }
 
 const toggleAllVisible = (checked: boolean) => {
+  if (props.loading || !props.data.length) return
   const next = new Set(props.selectedKeys)
   for (const key of visibleRowKeys.value) {
     if (checked) next.add(key)

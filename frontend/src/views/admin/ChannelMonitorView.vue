@@ -157,6 +157,7 @@
 
     <ConfirmDialog
       :show="showDeleteDialog"
+      :loading="deletePending"
       :title="t('common.delete')"
       :message="deleteConfirmMessage"
       :confirm-text="t('common.delete')"
@@ -226,6 +227,7 @@ const showDialog = ref(false)
 const showTemplateManager = ref(false)
 const editing = ref<ChannelMonitor | null>(null)
 const showDeleteDialog = ref(false)
+const deletePending = ref(false)
 const deleting = ref<ChannelMonitor | null>(null)
 const showRunResult = ref(false)
 const runResults = ref<CheckResult[]>([])
@@ -370,15 +372,19 @@ function handleDelete(row: ChannelMonitor) {
 }
 
 async function confirmDelete() {
-  if (!deleting.value) return
+  const id = deleting.value?.id
+  if (id == null || deletePending.value) return
+  deletePending.value = true
   try {
-    await adminAPI.channelMonitor.del(deleting.value.id)
+    await adminAPI.channelMonitor.del(id)
     appStore.showSuccess(t('admin.channelMonitor.deleteSuccess'))
     showDeleteDialog.value = false
     deleting.value = null
     reload()
   } catch (err: unknown) {
     appStore.showError(extractApiErrorMessage(err, t('common.error')))
+  } finally {
+    deletePending.value = false
   }
 }
 

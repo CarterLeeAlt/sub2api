@@ -316,6 +316,7 @@
     <ConfirmDialog
       :show="showDeleteDialog"
       :title="t('admin.tlsFingerprintProfiles.deleteProfile')"
+      :loading="deletePending"
       :message="t('admin.tlsFingerprintProfiles.deleteConfirmMessage', { name: deletingProfile?.name })"
       :confirm-text="t('common.delete')"
       :cancel-text="t('common.cancel')"
@@ -356,6 +357,7 @@ const submitting = ref(false)
 const showCreateModal = ref(false)
 const showEditModal = ref(false)
 const showDeleteDialog = ref(false)
+const deletePending = ref(false)
 const editingProfile = ref<TLSFingerprintProfile | null>(null)
 const deletingProfile = ref<TLSFingerprintProfile | null>(null)
 const yamlInput = ref('')
@@ -609,10 +611,11 @@ const handleSubmit = async () => {
 }
 
 const confirmDelete = async () => {
-  if (!deletingProfile.value) return
-
+  const id = deletingProfile.value?.id
+  if (id == null || deletePending.value) return
+  deletePending.value = true
   try {
-    await adminAPI.tlsFingerprintProfiles.delete(deletingProfile.value.id)
+    await adminAPI.tlsFingerprintProfiles.delete(id)
     appStore.showSuccess(t('admin.tlsFingerprintProfiles.deleteSuccess'))
     showDeleteDialog.value = false
     deletingProfile.value = null
@@ -620,6 +623,8 @@ const confirmDelete = async () => {
   } catch (error: any) {
     appStore.showError(error.response?.data?.detail || t('admin.tlsFingerprintProfiles.deleteFailed'))
     console.error('Error deleting TLS fingerprint profile:', error)
+  } finally {
+    deletePending.value = false
   }
 }
 </script>

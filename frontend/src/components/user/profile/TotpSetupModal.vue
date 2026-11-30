@@ -1,14 +1,7 @@
 <template>
-  <div class="fixed inset-0 z-50 overflow-y-auto" @click.self="$emit('close')">
-    <div class="flex min-h-full items-center justify-center p-4">
-      <div class="fixed inset-0 bg-black/50 transition-opacity" @click="$emit('close')"></div>
-
-      <div class="relative w-full max-w-md transform rounded-xl bg-white p-6 shadow-xl transition-all dark:bg-dark-800">
+  <BaseDialog :show="true" :title="t('profile.totp.setupTitle')" width="narrow" :show-close-button="false" :close-on-escape="!setupLoading && !verifying" :close-on-click-outside="!setupLoading && !verifying" @close="handleClose">
         <!-- Header -->
         <div class="mb-6 text-center">
-          <h3 class="text-xl font-semibold text-gray-900 dark:text-white">
-            {{ t('profile.totp.setupTitle') }}
-          </h3>
           <p class="mt-2 text-sm text-gray-500 dark:text-gray-400">
             {{ stepDescription }}
           </p>
@@ -62,7 +55,7 @@
             </div>
 
             <div class="flex justify-end gap-3 pt-4">
-              <button type="button" class="btn btn-secondary" @click="$emit('close')">
+              <button type="button" class="btn btn-secondary" :disabled="setupLoading" @click="handleClose">
                 {{ t('common.cancel') }}
               </button>
               <button
@@ -109,7 +102,7 @@
           </template>
 
           <div class="flex justify-end gap-3 pt-4">
-            <button type="button" class="btn btn-secondary" @click="$emit('close')">
+            <button type="button" class="btn btn-secondary" @click="handleClose">
               {{ t('common.cancel') }}
             </button>
             <button
@@ -140,6 +133,7 @@
                   maxlength="1"
                   inputmode="numeric"
                   pattern="[0-9]"
+                  :disabled="verifying"
                   class="h-12 w-10 rounded-lg border border-gray-300 text-center text-lg font-semibold focus:border-primary-500 focus:ring-primary-500 dark:border-dark-600 dark:bg-dark-700"
                   @input="handleCodeInput($event, index)"
                   @keydown="handleKeydown($event, index)"
@@ -149,7 +143,7 @@
             </div>
 
             <div class="flex justify-end gap-3">
-              <button type="button" class="btn btn-secondary" @click="step = 1">
+              <button type="button" class="btn btn-secondary" :disabled="verifying" @click="step = 1">
                 {{ t('common.back') }}
               </button>
               <button
@@ -162,9 +156,7 @@
             </div>
           </form>
         </div>
-      </div>
-    </div>
-  </div>
+  </BaseDialog>
 </template>
 
 <script setup lang="ts">
@@ -173,6 +165,7 @@ import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
 import { totpAPI } from '@/api'
 import { extractApiErrorMessage } from '@/utils/apiError'
+import BaseDialog from '@/components/common/BaseDialog.vue'
 import type { TotpSetupResponse } from '@/types'
 import QRCode from 'qrcode'
 
@@ -251,7 +244,8 @@ const setInputRef = (el: any, index: number) => {
 
 const handleCodeInput = (event: Event, index: number) => {
   const input = event.target as HTMLInputElement
-  const value = input.value.replace(/[^0-9]/g, '')
+  const value = input.value.replace(/[^0-9]/g, '').slice(0, 1)
+  input.value = value
   code.value[index] = value
 
   if (value && index < 5) {
@@ -326,6 +320,7 @@ const loadVerificationMethod = async () => {
 }
 
 const handleSendCode = async () => {
+  if (sendingCode.value || codeCooldown.value > 0) return
   sendingCode.value = true
   try {
     await totpAPI.sendVerifyCode()
@@ -354,6 +349,7 @@ const handleSendCode = async () => {
 }
 
 const handleVerifyAndSetup = async () => {
+  if (setupLoading.value || !canProceedFromVerify.value) return
   setupLoading.value = true
 
   try {
@@ -372,7 +368,7 @@ const handleVerifyAndSetup = async () => {
 
 const handleVerify = async () => {
   const totpCode = code.value.join('')
-  if (totpCode.length !== 6 || !setupData.value) return
+  if (verifying.value || totpCode.length !== 6 || !setupData.value) return
 
   verifying.value = true
 
@@ -393,6 +389,17 @@ const handleVerify = async () => {
     verifying.value = false
   }
 }
+
+function handleClose() {
+  if (!setupLoading.value && !verifying.value) emit('close')
+}
+
+watch(step, async (value) => {
+  if (value === 2) {
+    await nextTick()
+    inputRefs.value[0]?.focus()
+  }
+})
 
 onMounted(() => {
   loadVerificationMethod()

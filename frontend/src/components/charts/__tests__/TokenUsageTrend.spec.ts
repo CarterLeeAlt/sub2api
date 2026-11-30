@@ -1,11 +1,20 @@
-import { describe, expect, it, vi } from 'vitest'
-import { mount } from '@vue/test-utils'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { enableAutoUnmount, mount } from '@vue/test-utils'
+import { nextTick } from 'vue'
 
 import TokenUsageTrend from '../TokenUsageTrend.vue'
+
+enableAutoUnmount(afterEach)
+afterEach(() => document.documentElement.classList.remove('dark'))
 
 const messages: Record<string, string> = {
   'admin.dashboard.tokenUsageTrend': 'Token Usage Trend',
   'admin.dashboard.noDataAvailable': 'No data available',
+  'admin.dashboard.input': 'Input',
+  'admin.dashboard.output': 'Output',
+  'usage.cacheCreate': 'Cache Creation',
+  'usage.cacheHit': 'Cache Read',
+  'usage.cacheHitRate': 'Cache Hit Rate',
 }
 
 vi.mock('vue-i18n', async () => {
@@ -20,12 +29,31 @@ vi.mock('vue-i18n', async () => {
 
 vi.mock('vue-chartjs', () => ({
   Line: {
+    name: 'Line',
     props: ['data', 'options'],
     template: '<div class="chart-data">{{ JSON.stringify(data) }}</div>',
   },
 }))
 
 describe('TokenUsageTrend', () => {
+  it('updates chart text and grid colors when the page theme changes', async () => {
+    const wrapper = mount(TokenUsageTrend, { props: { trendData: [{
+      date: '2026-01-01', requests: 1, input_tokens: 10, output_tokens: 10,
+      cache_creation_tokens: 0, cache_read_tokens: 0, cost: 1, actual_cost: 1,
+    }] } })
+    const chart = wrapper.getComponent({ name: 'Line' })
+    expect(chart.props('options').scales.x.ticks.color).toBe('#374151')
+    document.documentElement.classList.add('dark')
+    await nextTick()
+    await nextTick()
+    expect(chart.props('options').scales.x.ticks.color).toBe('#e5e7eb')
+    expect(chart.props('options').scales.x.grid.color).toBe('#374151')
+    document.documentElement.classList.remove('dark')
+    await nextTick()
+    await nextTick()
+    expect(chart.props('options').scales.x.ticks.color).toBe('#374151')
+  })
+
   it('calculates cache hit rate against all prompt tokens', () => {
     const wrapper = mount(TokenUsageTrend, {
       props: {
