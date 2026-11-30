@@ -877,14 +877,18 @@ func (s *AccountUsageService) getOpenAIUsage(ctx context.Context, account *Accou
 		if s.openAIQuotaService != nil {
 			quotaUsage, err := s.openAIQuotaService.QueryUsageWindows(ctx, account.ID)
 			if err == nil {
-				usage.Error = ""
-				usage.ErrorCode = ""
-				usage.NeedsReauth = false
-				// Order concurrent observations by response completion, not request
-				// start. A request that started earlier but returned later must not
-				// be discarded merely because the upstream call took longer.
-				updates = buildCodexWhamWindowExtraUpdates(quotaUsage, quotaUsage.windowsObservedAt, account.IsShadow())
-				queryIdentity = quotaUsage.queryIdentity
+				if !s.openAIQuotaService.IsResetGenerationCurrent(quotaUsage) {
+					allowThresholdRecovery = false
+				} else {
+					usage.Error = ""
+					usage.ErrorCode = ""
+					usage.NeedsReauth = false
+					// Order concurrent observations by response completion, not request
+					// start. A request that started earlier but returned later must not
+					// be discarded merely because the upstream call took longer.
+					updates = buildCodexWhamWindowExtraUpdates(quotaUsage, quotaUsage.windowsObservedAt, account.IsShadow())
+					queryIdentity = quotaUsage.queryIdentity
+				}
 			} else {
 				if ctx.Err() != nil {
 					return nil, ctx.Err()
@@ -1139,7 +1143,6 @@ func (s *AccountUsageService) probeOpenAICodexSnapshot(ctx context.Context, acco
 		req.Header.Set("Authorization", "Bearer "+accessToken)
 	}
 	req.Header.Set("Accept", "text/event-stream")
-	req.Header.Set("OpenAI-Beta", "responses=experimental")
 	canonical := resolveCodexOutboundIdentity("")
 	req.Header.Set("Originator", canonical.originator)
 	req.Header.Set("Version", canonical.version)
@@ -1163,6 +1166,8 @@ func (s *AccountUsageService) probeOpenAICodexSnapshot(ctx context.Context, acco
 		ProxyURL:              proxyURL,
 		Timeout:               15 * time.Second,
 		ResponseHeaderTimeout: 10 * time.Second,
+		IsolationKey:          fmt.Sprintf("openai-usage-probe:%d", account.ID),
+		ForceAttemptHTTP2:     true,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("build openai probe client: %w", err)

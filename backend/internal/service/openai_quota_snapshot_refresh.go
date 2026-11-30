@@ -271,6 +271,12 @@ func (s *OpenAIQuotaSnapshotRefreshService) RunOnce(ctx context.Context) error {
 			if !account.IsOpenAIOAuth() || account.IsShadow() {
 				continue
 			}
+			// Skip disabled or errored accounts so dead/revoked credentials do not
+			// generate pointless background WHAM traffic. Active accounts (including
+			// schedulable=false and rate-limited active accounts) continue refreshing.
+			if account.Status == StatusDisabled || account.Status == StatusError {
+				continue
+			}
 			seen[account.ID] = true
 			active := false
 			if activity, ok := s.repo.(interface {
@@ -433,7 +439,13 @@ func (s *OpenAIQuotaSnapshotRefreshService) refreshAccount(ctx context.Context, 
 		usage = &copy
 	} else {
 		var err error
-		usage, err = s.quotaService.QueryUsage(ctx, account.ID)
+		if bg, ok := s.quotaService.(interface {
+			QueryUsageBackground(context.Context, int64) (*OpenAIQuotaUsage, error)
+		}); ok {
+			usage, err = bg.QueryUsageBackground(ctx, account.ID)
+		} else {
+			usage, err = s.quotaService.QueryUsage(ctx, account.ID)
+		}
 		if err != nil {
 			return err
 		}
@@ -447,7 +459,16 @@ func (s *OpenAIQuotaSnapshotRefreshService) refreshAccount(ctx context.Context, 
 	if usage.windowsObservedAt.IsZero() {
 		return fmt.Errorf("quota snapshot omitted its window observation time")
 	}
-	creditObservedAt := s.now().UTC()
+	if checker, ok := s.quotaService.(interface{ IsResetGenerationCurrent(*OpenAIQuotaUsage) bool }); ok && !checker.IsResetGenerationCurrent(usage) {
+		return nil
+	}
+	creditObservedAt := usage.resetCreditsObservedAt.UTC()
+	if creditObservedAt.IsZero() && usage.resetCreditsIncomplete {
+		creditObservedAt = usage.windowsObservedAt.UTC()
+	}
+	if creditObservedAt.IsZero() && !usage.resetCreditsReused {
+		creditObservedAt = s.now().UTC()
+	}
 
 	whamUpdates := buildCodexWhamWindowExtraUpdates(usage, usage.windowsObservedAt, false)
 	var firstErr error
@@ -455,8 +476,10 @@ func (s *OpenAIQuotaSnapshotRefreshService) refreshAccount(ctx context.Context, 
 	if err != nil {
 		firstErr = err
 	}
-	if err := s.persistResetCreditSnapshot(ctx, account.ID, usage.queryIdentity, usage.RateLimitResetCredits, creditObservedAt); err != nil && firstErr == nil {
-		firstErr = err
+	if !usage.resetCreditsReused && !creditObservedAt.IsZero() {
+		if err := s.persistResetCreditSnapshot(ctx, account.ID, usage.queryIdentity, usage.RateLimitResetCredits, creditObservedAt, usage.resetCreditsIncomplete); err != nil && firstErr == nil {
+			firstErr = err
+		}
 	}
 
 	// A freshly persisted authoritative WHAM generation can prove that a
@@ -482,8 +505,10 @@ func (s *OpenAIQuotaSnapshotRefreshService) refreshAccount(ctx context.Context, 
 		if _, err := s.persistWhamSnapshot(ctx, shadow.ID, usage.queryIdentity, buildCodexWhamWindowExtraUpdates(usage, usage.windowsObservedAt, true)); err != nil && firstErr == nil {
 			firstErr = err
 		}
-		if err := s.persistResetCreditSnapshot(ctx, shadow.ID, usage.queryIdentity, usage.RateLimitResetCredits, creditObservedAt); err != nil && firstErr == nil {
-			firstErr = err
+		if !creditObservedAt.IsZero() {
+			if err := s.persistResetCreditSnapshot(ctx, shadow.ID, usage.queryIdentity, usage.RateLimitResetCredits, creditObservedAt, usage.resetCreditsIncomplete); err != nil && firstErr == nil {
+				firstErr = err
+			}
 		}
 	}
 	if firstErr == nil && usage.Warning != nil {
@@ -541,6 +566,7 @@ func (s *OpenAIQuotaSnapshotRefreshService) persistResetCreditSnapshot(
 	identity *Account,
 	credits *OpenAIRateLimitResetCredits,
 	observedAt time.Time,
+	incomplete bool,
 ) error {
 	if credits == nil {
 		return nil
@@ -550,6 +576,7 @@ func (s *OpenAIQuotaSnapshotRefreshService) persistResetCreditSnapshot(
 		AvailableCount: credits.AvailableCount,
 		Credits:        append([]OpenAIRateLimitResetCreditDetail(nil), credits.Credits...),
 		FetchedAt:      fetchedAt,
+		Incomplete:     incomplete,
 	}
 	_, err := s.repo.UpdateOpenAIResetCreditSnapshotIfNewer(ctx, accountID, identity, fetchedAt, snapshot)
 	return err

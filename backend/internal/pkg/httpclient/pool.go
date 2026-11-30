@@ -37,6 +37,7 @@ const (
 	defaultDialTimeout         = 5 * time.Second  // TCP 连接超时（含代理握手），代理不通时快速失败
 	defaultTLSHandshakeTimeout = 5 * time.Second  // TLS 握手超时
 	validatedHostTTL           = 30 * time.Second // DNS Rebinding 校验缓存 TTL
+	maxSharedClients           = 512              // 共享池容量上限（防止按账号隔离键长期堆积）
 )
 
 // Options 定义共享 HTTP 客户端的构建参数
@@ -49,13 +50,24 @@ type Options struct {
 	AllowPrivateHosts     bool          // 允许私有地址解析（与 ValidateResolvedIP 一起使用）
 
 	// 可选的连接池参数（不设置则使用默认值）
-	MaxIdleConns        int // 最大空闲连接总数（默认 100）
-	MaxIdleConnsPerHost int // 每主机最大空闲连接（默认 10）
-	MaxConnsPerHost     int // 每主机最大连接数（默认 0 无限制）
+	MaxIdleConns        int    // 最大空闲连接总数（默认 100）
+	MaxIdleConnsPerHost int    // 每主机最大空闲连接（默认 10）
+	MaxConnsPerHost     int    // 每主机最大连接数（默认 0 无限制）
+	IsolationKey        string // 可选连接池隔离键（例如账号维度隔离，防止多账号复用同一 TCP/HTTP2 连接）
+	ForceAttemptHTTP2   bool   // 是否强制尝试 HTTP/2
 }
 
-// sharedClients 存储按配置参数缓存的 http.Client 实例
-var sharedClients sync.Map
+type sharedClientEntry struct {
+	client     *http.Client
+	transport  *http.Transport
+	lastUsedAt time.Time
+}
+
+// sharedClients 存储按配置参数缓存的 http.Client 实例，采用有界 LRU 淘汰避免按账号隔离长期增长。
+var (
+	sharedClientsMu sync.Mutex
+	sharedClients   = make(map[string]*sharedClientEntry)
+)
 
 // 允许测试替换校验函数，生产默认指向真实实现。
 var validateResolvedIP = urlvalidator.ValidateResolvedIP
@@ -65,28 +77,65 @@ var validateResolvedIP = urlvalidator.ValidateResolvedIP
 // 安全说明：代理配置失败时直接返回错误，不会回退到直连，避免 IP 关联风险
 func GetClient(opts Options) (*http.Client, error) {
 	key := buildClientKey(opts)
-	if cached, ok := sharedClients.Load(key); ok {
-		if client, ok := cached.(*http.Client); ok {
-			return client, nil
-		}
+	now := time.Now()
+	sharedClientsMu.Lock()
+	if entry, ok := sharedClients[key]; ok && entry != nil && entry.client != nil {
+		entry.lastUsedAt = now
+		client := entry.client
+		sharedClientsMu.Unlock()
+		return client, nil
 	}
+	sharedClientsMu.Unlock()
 
-	client, err := buildClient(opts)
+	client, transport, err := buildClientWithTransport(opts)
 	if err != nil {
 		return nil, err
 	}
 
-	actual, _ := sharedClients.LoadOrStore(key, client)
-	if c, ok := actual.(*http.Client); ok {
-		return c, nil
+	var evictedTransport *http.Transport
+	sharedClientsMu.Lock()
+	if existing, ok := sharedClients[key]; ok && existing != nil && existing.client != nil {
+		existing.lastUsedAt = time.Now()
+		existingClient := existing.client
+		sharedClientsMu.Unlock()
+		if transport != nil {
+			transport.CloseIdleConnections()
+		}
+		return existingClient, nil
+	}
+	if len(sharedClients) >= maxSharedClients {
+		var oldestKey string
+		var oldestEntry *sharedClientEntry
+		for k, entry := range sharedClients {
+			if oldestEntry == nil || entry.lastUsedAt.Before(oldestEntry.lastUsedAt) {
+				oldestKey = k
+				oldestEntry = entry
+			}
+		}
+		if oldestKey != "" {
+			delete(sharedClients, oldestKey)
+			if oldestEntry != nil {
+				evictedTransport = oldestEntry.transport
+			}
+		}
+	}
+	sharedClients[key] = &sharedClientEntry{
+		client:     client,
+		transport:  transport,
+		lastUsedAt: time.Now(),
+	}
+	sharedClientsMu.Unlock()
+
+	if evictedTransport != nil {
+		evictedTransport.CloseIdleConnections()
 	}
 	return client, nil
 }
 
-func buildClient(opts Options) (*http.Client, error) {
+func buildClientWithTransport(opts Options) (*http.Client, *http.Transport, error) {
 	transport, err := buildTransport(opts)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	var rt http.RoundTripper = transport
@@ -97,7 +146,7 @@ func buildClient(opts Options) (*http.Client, error) {
 	return &http.Client{
 		Transport: rt,
 		Timeout:   opts.Timeout,
-	}, nil
+	}, transport, nil
 }
 
 func buildTransport(opts Options) (*http.Transport, error) {
@@ -116,6 +165,7 @@ func buildTransport(opts Options) (*http.Transport, error) {
 			Timeout: defaultDialTimeout,
 		}).DialContext,
 		TLSHandshakeTimeout:   defaultTLSHandshakeTimeout,
+		ForceAttemptHTTP2:     opts.ForceAttemptHTTP2,
 		MaxIdleConns:          maxIdleConns,
 		MaxIdleConnsPerHost:   maxIdleConnsPerHost,
 		MaxConnsPerHost:       opts.MaxConnsPerHost, // 0 表示无限制
@@ -144,7 +194,7 @@ func buildTransport(opts Options) (*http.Transport, error) {
 }
 
 func buildClientKey(opts Options) string {
-	return fmt.Sprintf("%s|%s|%s|%t|%t|%t|%d|%d|%d",
+	return fmt.Sprintf("%s|%s|%s|%t|%t|%t|%d|%d|%d|%s|%t",
 		strings.TrimSpace(opts.ProxyURL),
 		opts.Timeout.String(),
 		opts.ResponseHeaderTimeout.String(),
@@ -154,6 +204,8 @@ func buildClientKey(opts Options) string {
 		opts.MaxIdleConns,
 		opts.MaxIdleConnsPerHost,
 		opts.MaxConnsPerHost,
+		strings.TrimSpace(opts.IsolationKey),
+		opts.ForceAttemptHTTP2,
 	)
 }
 

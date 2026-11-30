@@ -2023,8 +2023,8 @@ func TestFetchCodexModelsManifestAPIKeyCustomUpstream(t *testing.T) {
 	if gotRequest.Header.Get("Originator") != openai.CodexDefaultOriginator {
 		t.Errorf("originator header: got %q", gotRequest.Header.Get("Originator"))
 	}
-	if gotRequest.Header.Get("Version") != "0.144.0" {
-		t.Errorf("version header must match the client_version query param: got %q", gotRequest.Header.Get("Version"))
+	if gotRequest.Header.Get("Version") != CodexCanonicalClientVersion() {
+		t.Errorf("version header must stay aligned with User-Agent canonical version: got %q", gotRequest.Header.Get("Version"))
 	}
 	if gotRequest.Header.Get("User-Agent") != CodexCanonicalUserAgent() {
 		t.Errorf("user-agent header: got %q", gotRequest.Header.Get("User-Agent"))

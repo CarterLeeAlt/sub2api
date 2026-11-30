@@ -12,12 +12,13 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/proxyutil"
 	openaiwsv2 "github.com/Wei-Shaw/sub2api/internal/service/openai_ws_v2"
 	coderws "github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
 )
 
-const openAIWSMessageReadLimitBytes int64 = 16 * 1024 * 1024
+const openAIWSMessageReadLimitBytes int64 = 64 * 1024 * 1024
 const (
 	openAIWSProxyTransportMaxIdleConns        = 128
 	openAIWSProxyTransportMaxIdleConnsPerHost = 64
@@ -112,6 +113,23 @@ type openAIWSProxyClientEntry struct {
 	lastUsedUnixNano int64
 }
 
+type openAIWSAccountScopeContextKey struct{}
+
+func withOpenAIWSAccountScope(ctx context.Context, accountID int64) context.Context {
+	if ctx == nil || accountID <= 0 {
+		return ctx
+	}
+	return context.WithValue(ctx, openAIWSAccountScopeContextKey{}, fmt.Sprintf("acct:%d", accountID))
+}
+
+func openAIWSAccountScopeFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	scope, _ := ctx.Value(openAIWSAccountScopeContextKey{}).(string)
+	return strings.TrimSpace(scope)
+}
+
 func (d *coderOpenAIWSClientDialer) Dial(
 	ctx context.Context,
 	wsURL string,
@@ -133,7 +151,11 @@ func (d *coderOpenAIWSClientDialer) Dial(
 		},
 	}
 	if proxy := strings.TrimSpace(proxyURL); proxy != "" {
-		proxyClient, err := d.proxyHTTPClient(proxy)
+		accountScope := openAIWSAccountScopeFromContext(ctx)
+		if accountScope == "" {
+			accountScope = strings.TrimSpace(headers.Get("chatgpt-account-id"))
+		}
+		proxyClient, err := d.proxyHTTPClientForAccount(proxy, accountScope)
 		if err != nil {
 			return nil, 0, nil, err
 		}
@@ -167,6 +189,10 @@ func (d *coderOpenAIWSClientDialer) Dial(
 }
 
 func (d *coderOpenAIWSClientDialer) proxyHTTPClient(proxy string) (*http.Client, error) {
+	return d.proxyHTTPClientForAccount(proxy, "")
+}
+
+func (d *coderOpenAIWSClientDialer) proxyHTTPClientForAccount(proxy, accountScope string) (*http.Client, error) {
 	if d == nil {
 		return nil, errors.New("openai ws dialer is nil")
 	}
@@ -178,26 +204,32 @@ func (d *coderOpenAIWSClientDialer) proxyHTTPClient(proxy string) (*http.Client,
 	if err != nil {
 		return nil, fmt.Errorf("invalid proxy url: %w", err)
 	}
+	cacheKey := normalizedProxy
+	if trimmedScope := strings.TrimSpace(accountScope); trimmedScope != "" {
+		cacheKey = normalizedProxy + "|acct:" + trimmedScope
+	}
 	now := time.Now().UnixNano()
 
 	d.proxyMu.Lock()
 	defer d.proxyMu.Unlock()
-	if entry, ok := d.proxyClients[normalizedProxy]; ok && entry != nil && entry.client != nil {
+	if entry, ok := d.proxyClients[cacheKey]; ok && entry != nil && entry.client != nil {
 		entry.lastUsedUnixNano = now
 		d.proxyHits.Add(1)
 		return entry.client, nil
 	}
 	d.cleanupProxyClientsLocked(now)
 	transport := &http.Transport{
-		Proxy:               http.ProxyURL(parsedProxyURL),
 		MaxIdleConns:        openAIWSProxyTransportMaxIdleConns,
 		MaxIdleConnsPerHost: openAIWSProxyTransportMaxIdleConnsPerHost,
 		IdleConnTimeout:     openAIWSProxyTransportIdleConnTimeout,
 		TLSHandshakeTimeout: 10 * time.Second,
 		ForceAttemptHTTP2:   true,
 	}
+	if err := proxyutil.ConfigureTransportProxy(transport, parsedProxyURL); err != nil {
+		return nil, fmt.Errorf("configure ws proxy transport: %w", err)
+	}
 	client := &http.Client{Transport: transport}
-	d.proxyClients[normalizedProxy] = &openAIWSProxyClientEntry{
+	d.proxyClients[cacheKey] = &openAIWSProxyClientEntry{
 		client:           client,
 		lastUsedUnixNano: now,
 	}

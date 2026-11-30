@@ -14,6 +14,21 @@ import (
 // Injected from repository layer to avoid import cycles.
 type PrivacyClientFactory func(proxyURL string) (*req.Client, error)
 
+// ScopedPrivacyClientFactory creates an isolated HTTP client for privacy/web
+// API calls scoped to an account ("acct:<id>") or ephemeral login session
+// ("ephemeral:<uuid>").
+type ScopedPrivacyClientFactory func(scope, proxyURL string) (*req.Client, error)
+
+func privacyFactoryForScope(scoped ScopedPrivacyClientFactory, fallback PrivacyClientFactory, scope string) PrivacyClientFactory {
+	if scoped != nil && strings.TrimSpace(scope) != "" {
+		s := strings.TrimSpace(scope)
+		return func(proxyURL string) (*req.Client, error) {
+			return scoped(s, proxyURL)
+		}
+	}
+	return fallback
+}
+
 const (
 	openAISettingsURL = "https://chatgpt.com/backend-api/settings/account_user_setting"
 

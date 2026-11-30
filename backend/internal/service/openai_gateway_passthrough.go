@@ -156,7 +156,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 	}
 
 	if account != nil && account.UsesOpenAICodexProtocol() {
-		if isOpenAICodexModel(reqModel) && !gjson.GetBytes(body, "instructions").Exists() {
+		if !gjson.GetBytes(body, "instructions").Exists() {
 			nextBody, setErr := sjson.SetBytes(body, "instructions", defaultCodexSynthInstructions(reqModel))
 			if setErr != nil {
 				return nil, fmt.Errorf("set passthrough codex instructions: %w", setErr)
@@ -673,17 +673,28 @@ func (s *OpenAIGatewayService) buildUpstreamRequestOpenAIPassthrough(
 			req.Header.Set("originator", resolveCodexOutboundIdentity("").originator)
 		}
 		// 用隔离后的 session 标识符覆盖客户端透传值，防止跨用户会话碰撞。
-		if clientSessionID == "" {
-			clientSessionID = promptCacheKey
-		}
-		if clientConversationID == "" {
-			clientConversationID = promptCacheKey
-		}
+		// body 中的 prompt_cache_key 若已按账号 namespace 隔离（forwardOpenAIPassthrough
+		// 提前执行了 applyCodexAccountIdentityClientMetadataRaw），直接复用该值，
+		// 避免二次哈希导致 session_id 头与 body prompt_cache_key 失配。
+		identitySource := codexAccountIdentitySource(c, account)
+		bodyPromptCacheAlreadyScoped := promptCacheKey != "" && codexAccountIdentityNamespace(identitySource) != ""
 		if clientSessionID != "" {
-			req.Header.Set("session_id", isolateOpenAIUpstreamSessionID(apiKeyID, codexAccountIdentitySource(c, account), clientSessionID))
+			req.Header.Set("session_id", isolateOpenAIUpstreamSessionID(apiKeyID, identitySource, clientSessionID))
+		} else if promptCacheKey != "" {
+			if bodyPromptCacheAlreadyScoped {
+				req.Header.Set("session_id", promptCacheKey)
+			} else {
+				req.Header.Set("session_id", isolateOpenAIUpstreamSessionID(apiKeyID, identitySource, promptCacheKey))
+			}
 		}
 		if clientConversationID != "" {
-			req.Header.Set("conversation_id", isolateOpenAIUpstreamSessionID(apiKeyID, codexAccountIdentitySource(c, account), clientConversationID))
+			req.Header.Set("conversation_id", isolateOpenAIUpstreamSessionID(apiKeyID, identitySource, clientConversationID))
+		} else if promptCacheKey != "" {
+			if bodyPromptCacheAlreadyScoped {
+				req.Header.Set("conversation_id", promptCacheKey)
+			} else {
+				req.Header.Set("conversation_id", isolateOpenAIUpstreamSessionID(apiKeyID, identitySource, promptCacheKey))
+			}
 		}
 	} else if isOpenAIResponsesCompactPath(c) {
 		// 透传白名单会放行客户端的 Accept: text/event-stream；compact 上游是

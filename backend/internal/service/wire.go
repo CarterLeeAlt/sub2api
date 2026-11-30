@@ -108,12 +108,14 @@ func ProvideOpenAIOAuthService(
 	proxyRepo ProxyRepository,
 	oauthClient OpenAIOAuthClient,
 	privacyClientFactory PrivacyClientFactory,
+	scopedPrivacyClientFactory ScopedPrivacyClientFactory,
 	accountRepo AccountRepository,
 	invalidator TokenCacheInvalidator,
 ) *OpenAIOAuthService {
 	svc := NewOpenAIOAuthService(proxyRepo, oauthClient)
 	svc.accountRepo, svc.cacheInvalidator = accountRepo, invalidator
 	svc.SetPrivacyClientFactory(privacyClientFactory)
+	svc.SetScopedPrivacyClientFactory(scopedPrivacyClientFactory)
 	return svc
 }
 
@@ -129,6 +131,7 @@ func ProvideTokenRefreshService(
 	cfg *config.Config,
 	tempUnschedCache TempUnschedCache,
 	privacyClientFactory PrivacyClientFactory,
+	scopedPrivacyClientFactory ScopedPrivacyClientFactory,
 	proxyRepo ProxyRepository,
 	refreshAPI *OAuthRefreshAPI,
 	runtimeBlocker AccountRuntimeBlocker,
@@ -136,12 +139,57 @@ func ProvideTokenRefreshService(
 	svc := NewTokenRefreshService(accountRepo, oauthService, openaiOAuthService, antigravityOAuthService, cacheInvalidator, schedulerCache, cfg, tempUnschedCache, grokOAuthService)
 	// 注入 OpenAI privacy opt-out 依赖
 	svc.SetPrivacyDeps(privacyClientFactory, proxyRepo)
+	svc.SetScopedPrivacyClientFactory(scopedPrivacyClientFactory)
 	// 注入统一 OAuth 刷新 API（消除 TokenRefreshService 与 TokenProvider 之间的竞争条件）
 	svc.SetRefreshAPI(refreshAPI)
 	// 调用侧显式注入后台刷新策略，避免策略漂移
 	svc.SetRefreshPolicy(DefaultBackgroundRefreshPolicy())
 	svc.SetAccountRuntimeBlocker(runtimeBlocker)
 	svc.Start()
+	return svc
+}
+
+// ProvideAdminService constructs AdminService with per-account scoped OpenAI
+// privacy client wiring while keeping NewAdminService backward-compatible for tests.
+func ProvideAdminService(
+	cfg *config.Config,
+	userRepo UserRepository,
+	groupRepo AdminGroupRepository,
+	accountRepo AdminAccountRepository,
+	proxyRepo ProxyRepository,
+	apiKeyRepo APIKeyRepository,
+	redeemCodeRepo RedeemCodeRepository,
+	userGroupRateRepo UserGroupRateRepository,
+	userRPMCache UserRPMCache,
+	billingCacheService *BillingCacheService,
+	proxyProber ProxyExitInfoProber,
+	proxyLatencyCache ProxyLatencyCache,
+	authCacheInvalidator APIKeyAuthCacheInvalidator,
+	entClient *dbent.Client,
+	settingService *SettingService,
+	thresholdReconciler *RateLimitService,
+	defaultSubAssigner DefaultSubscriptionAssigner,
+	userSubRepo UserSubscriptionRepository,
+	privacyClientFactory PrivacyClientFactory,
+	scopedPrivacyClientFactory ScopedPrivacyClientFactory,
+	runtimeBlocker AccountRuntimeBlocker,
+	affiliateService *AffiliateService,
+	compositeRouteRepo CompositeModelRouteRepository,
+	compositeResolver *CompositeRouteResolver,
+	channelCacheInvalidator ChannelCacheInvalidator,
+	userPlatformQuotaRepo UserPlatformQuotaRepository,
+) AdminService {
+	svc := NewAdminService(
+		cfg, userRepo, groupRepo, accountRepo, proxyRepo, apiKeyRepo,
+		redeemCodeRepo, userGroupRateRepo, userRPMCache, billingCacheService,
+		proxyProber, proxyLatencyCache, authCacheInvalidator, entClient,
+		settingService, thresholdReconciler, defaultSubAssigner, userSubRepo,
+		privacyClientFactory, runtimeBlocker, affiliateService, compositeRouteRepo,
+		compositeResolver, channelCacheInvalidator, userPlatformQuotaRepo,
+	)
+	if impl, ok := svc.(*adminServiceImpl); ok {
+		impl.scopedPrivacyClientFactory = scopedPrivacyClientFactory
+	}
 	return svc
 }
 
@@ -188,6 +236,7 @@ func ProvideOpenAIQuotaService(
 	proxyRepo ProxyRepository,
 	tokenProvider *OpenAITokenProvider,
 	privacyClientFactory PrivacyClientFactory,
+	quotaClientFactory OpenAIQuotaClientFactory,
 	referralClient OpenAIReferralClient,
 	openAIGatewayService *OpenAIGatewayService,
 	settingService *SettingService,
@@ -195,6 +244,7 @@ func ProvideOpenAIQuotaService(
 	locks LeaderLockCache,
 ) *OpenAIQuotaService {
 	service := NewOpenAIQuotaService(accountRepo, proxyRepo, tokenProvider, privacyClientFactory, referralClient)
+	service.SetQuotaClientFactory(quotaClientFactory)
 	service.ConfigureRedemption(idem, locks)
 	service.agentIdentityWS = openAIGatewayService
 	if settingService != nil {
@@ -896,7 +946,7 @@ var ProviderSet = wire.NewSet(
 	NewBillingService,
 	ProvideBillingCacheService,
 	NewAnnouncementService,
-	NewAdminService,
+	ProvideAdminService,
 	NewGatewayService,
 	NewOpenAIGatewayService,
 	ProvideImageStorageSettingService,

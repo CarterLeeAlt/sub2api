@@ -1561,7 +1561,11 @@ func (s *OpenAIGatewayService) buildUpstreamRequest(ctx context.Context, c *gin.
 			req.Header.Set("accept", "text/event-stream")
 		}
 		if promptCacheKey != "" {
-			isolated := isolateOpenAIUpstreamSessionID(apiKeyID, codexAccountIdentitySource(c, account), promptCacheKey)
+			identitySource := codexAccountIdentitySource(c, account)
+			isolated := isolateOpenAIUpstreamSessionID(apiKeyID, identitySource, promptCacheKey)
+			if bodyPromptCacheKey := strings.TrimSpace(gjson.GetBytes(body, "prompt_cache_key").String()); bodyPromptCacheKey != "" && bodyPromptCacheKey != promptCacheKey && codexAccountIdentityNamespace(identitySource) != "" {
+				isolated = bodyPromptCacheKey
+			}
 			req.Header.Set("session_id", isolated)
 			if !compatMessagesBridge || clientConversationID != "" {
 				req.Header.Set("conversation_id", isolated)

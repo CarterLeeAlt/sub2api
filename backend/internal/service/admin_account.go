@@ -1916,7 +1916,7 @@ func (s *adminServiceImpl) EnsureOpenAIPrivacy(ctx context.Context, account *Acc
 	if account.Platform != PlatformOpenAI || account.Type != AccountTypeOAuth {
 		return ""
 	}
-	if s.privacyClientFactory == nil {
+	if s.privacyClientFactory == nil && s.scopedPrivacyClientFactory == nil {
 		return ""
 	}
 	if shouldSkipOpenAIPrivacyEnsure(account.Extra) {
@@ -1935,7 +1935,12 @@ func (s *adminServiceImpl) EnsureOpenAIPrivacy(ctx context.Context, account *Acc
 		}
 	}
 
-	mode := disableOpenAITraining(ctx, s.privacyClientFactory, token, proxyURL)
+	scope := ""
+	if account.ID > 0 {
+		scope = fmt.Sprintf("acct:%d", account.ID)
+	}
+	privacyFactory := privacyFactoryForScope(s.scopedPrivacyClientFactory, s.privacyClientFactory, scope)
+	mode := disableOpenAITraining(ctx, privacyFactory, token, proxyURL)
 	if mode == "" {
 		return ""
 	}
@@ -1960,7 +1965,7 @@ func (s *adminServiceImpl) ForceOpenAIPrivacy(ctx context.Context, account *Acco
 	if account.Platform != PlatformOpenAI || account.Type != AccountTypeOAuth {
 		return ""
 	}
-	if s.privacyClientFactory == nil {
+	if s.privacyClientFactory == nil && s.scopedPrivacyClientFactory == nil {
 		return ""
 	}
 
@@ -1976,7 +1981,12 @@ func (s *adminServiceImpl) ForceOpenAIPrivacy(ctx context.Context, account *Acco
 		}
 	}
 
-	mode := disableOpenAITraining(ctx, s.privacyClientFactory, token, proxyURL)
+	scope := ""
+	if account.ID > 0 {
+		scope = fmt.Sprintf("acct:%d", account.ID)
+	}
+	privacyFactory := privacyFactoryForScope(s.scopedPrivacyClientFactory, s.privacyClientFactory, scope)
+	mode := disableOpenAITraining(ctx, privacyFactory, token, proxyURL)
 	if mode == "" {
 		return ""
 	}

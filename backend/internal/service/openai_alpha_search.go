@@ -263,7 +263,6 @@ func (s *OpenAIGatewayService) buildOpenAIAlphaSearchResponsesWebSearchRequest(c
 
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "text/event-stream")
-	req.Header.Set("OpenAI-Beta", "responses=experimental")
 	if turnMetadata := openAIAlphaSearchInboundHeader(c, "X-Codex-Turn-Metadata"); turnMetadata != "" {
 		req.Header.Set("X-Codex-Turn-Metadata", turnMetadata)
 	}
@@ -315,9 +314,10 @@ func buildOpenAIAlphaSearchResponsesWebSearchBody(alphaBody []byte, model string
 		}
 	}
 	payload := map[string]any{
-		"model":  model,
-		"stream": true,
-		"store":  false,
+		"model":        model,
+		"instructions": "Execute the requested web search using the hosted web_search tool and return concise, source-backed results.",
+		"stream":       true,
+		"store":        false,
 		"input": []any{
 			map[string]any{
 				"role": "user",

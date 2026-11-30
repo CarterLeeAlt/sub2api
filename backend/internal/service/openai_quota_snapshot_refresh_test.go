@@ -314,15 +314,16 @@ func TestOpenAIQuotaSnapshotRefreshScansAllParentStatusesAndPaginates(t *testing
 
 	require.NoError(t, svc.RunOnce(context.Background()))
 	require.Equal(t, 2, repo.listCalls)
-	require.Len(t, quota.calls, 101)
-	require.Contains(t, quota.calls, int64(2), "schedulable=false inactive accounts must still refresh")
-	require.Contains(t, quota.calls, int64(3), "error accounts must still refresh")
+	require.Len(t, quota.calls, 99)
+	require.NotContains(t, quota.calls, int64(2), "disabled accounts must be skipped")
+	require.NotContains(t, quota.calls, int64(3), "error accounts must be skipped")
+	require.Contains(t, quota.calls, int64(4), "active schedulable=false accounts must still refresh")
 	require.NotContains(t, quota.calls, int64(102), "shadow rows must not query upstream")
 	require.NotContains(t, quota.calls, int64(103), "API-key rows must not query OAuth quota")
 }
 
 func TestOpenAIQuotaSnapshotRefreshDistributesParentSparkAndCountOnlySnapshot(t *testing.T) {
-	parent := quotaSnapshotParent(10, StatusDisabled, false)
+	parent := quotaSnapshotParent(10, StatusActive, false)
 	parentID := parent.ID
 	shadow := &Account{ID: 11, Platform: PlatformOpenAI, Type: AccountTypeOAuth, ParentAccountID: &parentID, QuotaDimension: QuotaDimensionSpark}
 	repo := &quotaSnapshotRefreshRepoStub{

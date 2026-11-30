@@ -2,6 +2,7 @@ package httpclient
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -112,4 +113,28 @@ func TestValidatedTransport_ValidationErrorStopsRoundTrip(t *testing.T) {
 	_, err = transport.RoundTrip(req)
 	require.ErrorIs(t, err, expectedErr)
 	require.Equal(t, int32(0), atomic.LoadInt32(&baseCalls))
+}
+
+func TestGetClient_BoundedCapacityAndIsolation(t *testing.T) {
+	sharedClientsMu.Lock()
+	sharedClients = make(map[string]*sharedClientEntry)
+	sharedClientsMu.Unlock()
+
+	c1, err := GetClient(Options{IsolationKey: "acct:1", ForceAttemptHTTP2: true})
+	require.NoError(t, err)
+	c1Again, err := GetClient(Options{IsolationKey: "acct:1", ForceAttemptHTTP2: true})
+	require.NoError(t, err)
+	c2, err := GetClient(Options{IsolationKey: "acct:2", ForceAttemptHTTP2: true})
+	require.NoError(t, err)
+	require.Same(t, c1, c1Again)
+	require.NotSame(t, c1, c2)
+
+	for i := 0; i < maxSharedClients+25; i++ {
+		_, err := GetClient(Options{IsolationKey: fmt.Sprintf("acct:churn:%d", i), ForceAttemptHTTP2: true})
+		require.NoError(t, err)
+	}
+	sharedClientsMu.Lock()
+	size := len(sharedClients)
+	sharedClientsMu.Unlock()
+	require.LessOrEqual(t, size, maxSharedClients, "sharedClients pool must enforce bounded capacity")
 }

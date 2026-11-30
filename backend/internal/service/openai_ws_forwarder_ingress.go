@@ -350,11 +350,13 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			return openAIWSClientPayload{}, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, OpenAIContinuationHistoryUnavailable, nil)
 		}
 		if turnMetadata := strings.TrimSpace(c.GetHeader(openAIWSTurnMetadataHeader)); turnMetadata != "" {
-			next, setErr := applyPayloadMutation(normalized, "client_metadata."+openAIWSTurnMetadataHeader, turnMetadata)
-			if setErr != nil {
-				return openAIWSClientPayload{}, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "invalid websocket request payload", setErr)
+			if strings.TrimSpace(gjson.GetBytes(normalized, "client_metadata."+openAIWSTurnMetadataHeader).String()) == "" {
+				next, setErr := applyPayloadMutation(normalized, "client_metadata."+openAIWSTurnMetadataHeader, turnMetadata)
+				if setErr != nil {
+					return openAIWSClientPayload{}, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "invalid websocket request payload", setErr)
+				}
+				normalized = next
 			}
-			normalized = next
 		}
 		accountIdentitySourceRaw := append([]byte(nil), normalized...)
 		accountScopedPayload, accountScoped, scopeErr := applyCodexAccountIdentityClientMetadataRaw(normalized, codexAccountIdentitySource(c, account), getAPIKeyIDFromContext(c), codexClientSessionID(c))
@@ -363,6 +365,20 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		}
 		if accountScoped {
 			normalized = accountScopedPayload
+		}
+		if fpIDs := stagedCodexFingerprintIDs(c, account); fpIDs != nil {
+			turnFPIDs := fpIDs
+			if turn > 1 {
+				turnFPIDs = fpIDs.forNextTurn(time.Now())
+				stageCodexFingerprintIDs(c, turnFPIDs)
+			}
+			fpPayload, fpChanged, fpErr := applyCodexFingerprintClientMetadataRaw(normalized, turnFPIDs)
+			if fpErr != nil {
+				return openAIWSClientPayload{}, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "invalid websocket fingerprint metadata", fpErr)
+			}
+			if fpChanged {
+				normalized = fpPayload
+			}
 		}
 		if responsesLite {
 			litePayload, _, liteErr := normalizeOpenAIResponsesLitePayloadForAccount(normalized, account)
@@ -851,7 +867,15 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 	if c != nil && c.Request != nil {
 		fingerprintClientHeaders = c.Request.Header
 	}
-	stageCodexFingerprintIDs(c, resolveCodexFingerprintIDsFromRequest(account, fingerprintClientHeaders))
+	fpIDs := resolveCodexFingerprintIDsFromRequest(account, fingerprintClientHeaders)
+	stageCodexFingerprintIDs(c, fpIDs)
+	if fpIDs != nil {
+		if fpFirst, fpChanged, fpErr := applyCodexFingerprintClientMetadataRaw(firstPayload.payloadRaw, fpIDs); fpErr != nil {
+			return NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "invalid websocket fingerprint metadata", fpErr)
+		} else if fpChanged {
+			firstPayload.payloadRaw = fpFirst
+		}
+	}
 	wsHeaders, _, buildHdrErr := s.buildOpenAIWSHeaders(
 		ctx,
 		c,
@@ -1705,8 +1729,10 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				lastTurnReplayInput, _ = stripOpenAIInvalidEncryptedContentFromReplayItems(lastTurnReplayInput, invalidDigests)
 			}
 		}
-		boundaryPayload, contextWindowBoundary, boundaryErr := normalizeOpenAIWSContextWindowBoundary(
+		currentClientWindowID := openAIWSPayloadCodexWindowID(currentAccountIdentitySourceRaw)
+		boundaryPayload, contextWindowBoundary, boundaryErr := normalizeOpenAIWSContextWindowBoundaryWithWindowID(
 			currentPayload,
+			currentClientWindowID,
 			lastTurnWindowID,
 		)
 		if boundaryErr != nil {

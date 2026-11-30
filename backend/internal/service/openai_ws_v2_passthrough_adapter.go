@@ -792,6 +792,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 			firstClientMessage = aliasedBody
 		}
 	}
+	lastClientWindowID := openAIWSPayloadCodexWindowID(firstClientMessage)
 	accountScopedFirst, accountScoped, scopeErr := applyCodexAccountIdentityClientMetadataRaw(firstClientMessage, codexAccountIdentitySource(c, account), getAPIKeyIDFromContext(c), codexClientSessionID(c))
 	if scopeErr != nil {
 		return NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "invalid websocket identity metadata", scopeErr)
@@ -888,7 +889,15 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 	if c != nil && c.Request != nil {
 		fingerprintClientHeaders = c.Request.Header
 	}
-	stageCodexFingerprintIDs(c, resolveCodexFingerprintIDsFromRequest(account, fingerprintClientHeaders))
+	fpIDs := resolveCodexFingerprintIDsFromRequest(account, fingerprintClientHeaders)
+	stageCodexFingerprintIDs(c, fpIDs)
+	if fpIDs != nil {
+		if fpFirst, fpChanged, fpErr := applyCodexFingerprintClientMetadataRaw(firstClientMessage, fpIDs); fpErr != nil {
+			return NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "invalid websocket fingerprint metadata", fpErr)
+		} else if fpChanged {
+			firstClientMessage = fpFirst
+		}
+	}
 	headers, _, buildHdrErr := s.buildOpenAIWSHeaders(
 		ctx,
 		c,
@@ -924,7 +933,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 		if err != nil {
 			return fmt.Errorf("refresh ws authentication headers: %w", err)
 		}
-		dialCtx, cancelDial := context.WithTimeout(ctx, s.openAIWSDialTimeout())
+		dialCtx, cancelDial := context.WithTimeout(withOpenAIWSAccountScope(ctx, account.ID), s.openAIWSDialTimeout())
 		upstreamConn, statusCode, handshakeHeaders, err = dialer.Dial(dialCtx, wsURL, headers, proxyURL)
 		cancelDial()
 		if err == nil {
@@ -1058,6 +1067,17 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 				} else if compatibilityChanged {
 					payload = normalized
 				}
+				currentClientWindowID := openAIWSPayloadCodexWindowID(payload)
+				if boundaryPayload, boundary, boundaryErr := normalizeOpenAIWSContextWindowBoundaryWithWindowID(payload, currentClientWindowID, lastClientWindowID); boundaryErr != nil {
+					return payload, nil, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "invalid websocket context window metadata", boundaryErr)
+				} else {
+					if boundary.Changed {
+						payload = boundaryPayload
+					}
+					if boundary.WindowID != "" {
+						lastClientWindowID = boundary.WindowID
+					}
+				}
 				// 归属校验（首包已在 handler 校验，此处覆盖后续 turn 的续链帧）：
 				// 不归属的父轮无法安全重放。
 				if prevID := strings.TrimSpace(gjson.GetBytes(payload, "previous_response_id").String()); prevID != "" && s.stripOpenAIWSUnownedPreviousResponseID(ctx, c, prevID) {
@@ -1081,6 +1101,16 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 				}
 				if accountScoped {
 					payload = accountScopedPayload
+				}
+				if fpIDs != nil {
+					turnFPIDs := fpIDs.forNextTurn(time.Now())
+					fpPayload, fpChanged, fpErr := applyCodexFingerprintClientMetadataRaw(payload, turnFPIDs)
+					if fpErr != nil {
+						return payload, nil, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "invalid websocket fingerprint metadata", fpErr)
+					}
+					if fpChanged {
+						payload = fpPayload
+					}
 				}
 			}
 			if isResponseCreate {

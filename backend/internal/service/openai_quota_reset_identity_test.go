@@ -160,7 +160,7 @@ func TestOpenAIQuotaResetCreditsCacheCarriesIdentity(t *testing.T) {
 					if entry == "spark" {
 						id++
 					}
-					err = refresh.persistResetCreditSnapshot(t.Context(), id, usage.queryIdentity, usage.RateLimitResetCredits, time.Now())
+					err = refresh.persistResetCreditSnapshot(t.Context(), id, usage.queryIdentity, usage.RateLimitResetCredits, time.Now(), false)
 				}
 				if rejected && (entry == "active" || entry == "post_reset") {
 					require.ErrorIs(t, err, errOpenAIQuotaSnapshotRejected)

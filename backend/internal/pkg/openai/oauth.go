@@ -1,6 +1,7 @@
 package openai
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -38,6 +39,32 @@ const (
 	// OAuthPlatformOpenAI uses OpenAI Codex-compatible OAuth client.
 	OAuthPlatformOpenAI = "openai"
 )
+
+type oauthClientScopeContextKey struct{}
+
+// WithOAuthClientScope attaches an upstream HTTP client isolation scope (e.g.
+// "acct:<id>" or "ephemeral:<uuid>") to ctx so OAuth token exchange/refresh
+// requests do not share HTTP/2 connections across distinct accounts.
+func WithOAuthClientScope(ctx context.Context, scope string) context.Context {
+	if ctx == nil {
+		return nil
+	}
+	scope = strings.TrimSpace(scope)
+	if scope == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, oauthClientScopeContextKey{}, scope)
+}
+
+// OAuthClientScopeFromContext extracts the upstream HTTP client isolation scope
+// from ctx, returning empty string when unset.
+func OAuthClientScopeFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	scope, _ := ctx.Value(oauthClientScopeContextKey{}).(string)
+	return strings.TrimSpace(scope)
+}
 
 // OAuthSession stores OAuth flow state for OpenAI
 type OAuthSession struct {

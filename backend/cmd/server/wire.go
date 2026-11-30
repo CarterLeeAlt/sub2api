@@ -50,6 +50,8 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 
 		// Privacy client factory for OpenAI training opt-out
 		providePrivacyClientFactory,
+		provideScopedPrivacyClientFactory,
+		provideOpenAIQuotaClientFactory,
 
 		// BuildInfo provider
 		provideServiceBuildInfo,
@@ -66,6 +68,14 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 
 func providePrivacyClientFactory() service.PrivacyClientFactory {
 	return repository.CreatePrivacyReqClient
+}
+
+func provideScopedPrivacyClientFactory() service.ScopedPrivacyClientFactory {
+	return repository.CreatePrivacyReqClientForScope
+}
+
+func provideOpenAIQuotaClientFactory() service.OpenAIQuotaClientFactory {
+	return repository.CreateOpenAICodexQuotaReqClient
 }
 
 func provideServiceBuildInfo(buildInfo handler.BuildInfo) service.BuildInfo {

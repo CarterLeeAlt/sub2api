@@ -289,6 +289,20 @@ func (s *OpenAIGatewayService) forwardAsChatCompletions(
 			reqBody["prompt_cache_key"] = promptCacheKey
 		}
 		applyCodexAccountIdentityClientMetadataMap(reqBody, codexAccountIdentitySource(c, account), getAPIKeyIDFromContext(c), codexClientSessionID(c))
+		stageCodexFingerprintIDs(c, nil)
+		var clientHeaders http.Header
+		if c != nil && c.Request != nil {
+			clientHeaders = c.Request.Header
+		}
+		if fpIDs := resolveCodexFingerprintIDsFromRequest(account, clientHeaders); fpIDs != nil {
+			applyCodexFingerprintClientMetadata(reqBody, fpIDs)
+			if fpIDs.mode != codexFingerprintDevice && fpIDs.sessionID != "" {
+				if existingKey, ok := reqBody["prompt_cache_key"].(string); ok && strings.TrimSpace(existingKey) != "" {
+					reqBody["prompt_cache_key"] = fpIDs.sessionID
+				}
+			}
+			stageCodexFingerprintIDs(c, fpIDs)
+		}
 		responsesBody, err = json.Marshal(reqBody)
 		if err != nil {
 			return nil, fmt.Errorf("remarshal after codex transform: %w", err)
@@ -351,13 +365,23 @@ func (s *OpenAIGatewayService) forwardAsChatCompletions(
 		return nil, fmt.Errorf("build upstream request: %w", err)
 	}
 
-	if promptCacheKey != "" {
+	fpIDs := stagedCodexFingerprintIDs(c, account)
+	if promptCacheKey != "" && (fpIDs == nil || fpIDs.mode == codexFingerprintDevice) {
 		apiKeyID := getAPIKeyIDFromContext(c)
-		sessionKey := promptCacheKey
-		if !compatPromptCacheTenantIsolated {
-			sessionKey = isolateOpenAIUpstreamSessionID(apiKeyID, codexAccountIdentitySource(c, account), promptCacheKey)
+		identitySource := codexAccountIdentitySource(c, account)
+		if account.UsesOpenAICodexProtocol() && codexAccountIdentityNamespace(identitySource) != "" {
+			if bodyPromptCacheKey := strings.TrimSpace(gjson.GetBytes(responsesBody, "prompt_cache_key").String()); bodyPromptCacheKey != "" {
+				upstreamReq.Header.Set("session_id", bodyPromptCacheKey)
+			} else {
+				upstreamReq.Header.Set("session_id", isolateOpenAIUpstreamSessionID(apiKeyID, identitySource, promptCacheKey))
+			}
+		} else {
+			sessionKey := promptCacheKey
+			if !compatPromptCacheTenantIsolated {
+				sessionKey = isolateOpenAIUpstreamSessionID(apiKeyID, identitySource, promptCacheKey)
+			}
+			upstreamReq.Header.Set("session_id", generateSessionUUID(sessionKey))
 		}
-		upstreamReq.Header.Set("session_id", generateSessionUUID(sessionKey))
 	}
 
 	// 7. Send request

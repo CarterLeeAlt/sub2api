@@ -84,8 +84,9 @@ func codexAccountIdentityNamespace(account *Account) string {
 }
 
 // isolateOpenAIUpstreamSessionID preserves the existing API-key isolation while
-// adding the selected OAuth credential namespace. A scheduler failover therefore
-// cannot send the same session/conversation identity through two upstream accounts.
+// adding the selected OAuth credential namespace. For OAuth/Codex accounts it
+// derives the same 36-char UUIDv4 format as prompt_cache_key and
+// client_metadata.session_id so request headers and body stay aligned.
 func isolateOpenAIUpstreamSessionID(apiKeyID int64, account *Account, raw string) string {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -95,8 +96,7 @@ func isolateOpenAIUpstreamSessionID(apiKeyID int64, account *Account, raw string
 	if namespace == "" {
 		return isolateOpenAISessionID(apiKeyID, raw)
 	}
-	sum := sha256.Sum256([]byte(fmt.Sprintf("u%d:a%s:%s", apiKeyID, namespace, raw)))
-	return fmt.Sprintf("%x", sum[:8])
+	return scopeCodexAccountIdentityValue(account, apiKeyID, "session", raw)
 }
 
 func scopeCodexAccountIdentityValue(account *Account, apiKeyID int64, kind, raw string) string {
@@ -104,6 +104,26 @@ func scopeCodexAccountIdentityValue(account *Account, apiKeyID int64, kind, raw 
 	namespace := codexAccountIdentityNamespace(account)
 	if raw == "" || namespace == "" {
 		return raw
+	}
+	// Official Codex CLI formats x-codex-window-id / window_id as
+	// "<thread_id>:<generation>" (e.g. "<uuid>:0"). Preserve the generation
+	// suffix and derive the prefix in the "thread" namespace so window_id stays
+	// aligned with thread_id / thread-id.
+	if kind == "window" {
+		if idx := strings.LastIndexByte(raw, ':'); idx > 0 && idx < len(raw)-1 {
+			prefix := strings.TrimSpace(raw[:idx])
+			gen := strings.TrimSpace(raw[idx+1:])
+			if prefix != "" && gen != "" {
+				return deriveStableUUIDv4(fmt.Sprintf(
+					"sub2api:codex-account-identity:%s:user:%d:account:%s:kind:%s:value:%s",
+					codexAccountIdentityNamespaceVersion,
+					apiKeyID,
+					namespace,
+					"thread",
+					prefix,
+				)) + ":" + gen
+			}
+		}
 	}
 	return deriveStableUUIDv4(fmt.Sprintf(
 		"sub2api:codex-account-identity:%s:user:%d:account:%s:kind:%s:value:%s",
@@ -129,7 +149,9 @@ var codexAccountIdentityFields = []struct {
 	{name: "turn-id", kind: "turn"},
 	{name: "window_id", kind: "window"},
 	{name: "x-codex-window-id", kind: "window"},
-	{name: "x-client-request-id", kind: "request"},
+	// Official Codex sets x-client-request-id to thread_id; derive both in the
+	// same "thread" namespace so off/device modes preserve that invariant.
+	{name: "x-client-request-id", kind: "thread"},
 }
 
 func applyCodexAccountIdentityFields(values map[string]any, account *Account, apiKeyID int64) bool {
@@ -177,8 +199,17 @@ func applyCodexAccountIdentityEmbeddedMetadata(values map[string]any, account *A
 // client_metadata.session_id except on an ephemeral fork such as thread/sample:
 // the fork names itself in the metadata but keeps its parent's header and key.
 func codexPromptCacheKeyKind(promptCacheKey, bodySessionID, clientSessionID string) string {
-	for _, sessionID := range []string{bodySessionID, clientSessionID} {
-		if strings.TrimSpace(sessionID) != "" && promptCacheKey == sessionID {
+	trimmedBody := strings.TrimSpace(bodySessionID)
+	trimmedClient := strings.TrimSpace(clientSessionID)
+	if trimmedBody == "" && trimmedClient == "" {
+		// When the client supplies only prompt_cache_key without a session header
+		// or client_metadata.session_id, HTTP/WS builders use prompt_cache_key as
+		// the session_id fallback; scope it in the "session" namespace so headers
+		// and body stay aligned across native HTTP, passthrough, and WebSocket.
+		return "session"
+	}
+	for _, sessionID := range []string{trimmedBody, trimmedClient} {
+		if sessionID != "" && promptCacheKey == sessionID {
 			return "session"
 		}
 	}

@@ -1978,6 +1978,19 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesOAuth(
 	if err != nil {
 		return nil, err
 	}
+	stageCodexFingerprintIDs(c, nil)
+	if !direct && account.UsesOpenAICodexProtocol() {
+		var clientHeaders http.Header
+		if c != nil && c.Request != nil {
+			clientHeaders = c.Request.Header
+		}
+		if fpIDs := resolveCodexFingerprintIDsFromRequest(account, clientHeaders); fpIDs != nil {
+			if fpBody, fpChanged, fpErr := applyCodexFingerprintClientMetadataRaw(responsesBody, fpIDs); fpErr == nil && fpChanged {
+				responsesBody = fpBody
+			}
+			stageCodexFingerprintIDs(c, fpIDs)
+		}
+	}
 	upstreamCtx = withOpenAIImagesSelfBuiltRequest(upstreamCtx)
 	upstreamReq, err := s.buildUpstreamRequest(upstreamCtx, c, account, responsesBody, token, true, parsed.StickySessionSeed(), false)
 	if err != nil {
@@ -1996,7 +2009,7 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesOAuth(
 			upstreamReq.Header.Set("Accept", "application/json")
 		}
 	} else {
-		upstreamReq.Header.Set("OpenAI-Beta", "responses=experimental")
+		stripOpenAILegacyResponsesBeta(upstreamReq.Header)
 	}
 
 	proxyURL := ""

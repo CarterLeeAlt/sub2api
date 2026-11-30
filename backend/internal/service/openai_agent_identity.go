@@ -189,6 +189,8 @@ func registerAgentIdentityTask(ctx context.Context, account *Account) (string, e
 		ProxyURL:              proxyURL,
 		Timeout:               agentIdentityTaskRegistrationTimeout,
 		ResponseHeaderTimeout: 15 * time.Second,
+		IsolationKey:          fmt.Sprintf("openai-agent:%d", account.ID),
+		ForceAttemptHTTP2:     true,
 	})
 	if err != nil {
 		return "", errors.New("invalid proxy configuration for agent task registration")
@@ -207,6 +209,7 @@ func registerAgentIdentityTask(ctx context.Context, account *Account) (string, e
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
+	ApplyCodexCanonicalAuthIdentity(req.Header)
 	resp, err := client.Do(req)
 	if err != nil {
 		return "", errors.New("agent task registration request failed")

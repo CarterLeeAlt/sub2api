@@ -383,7 +383,18 @@ func (s *OpenAIGatewayService) ForwardAsAnthropic(
 	}
 
 	// 6. Build upstream request
+	stageCodexFingerprintIDs(c, nil)
 	if account.UsesOpenAICodexProtocol() && account.Platform != PlatformGrok {
+		var clientHeaders http.Header
+		if c != nil && c.Request != nil {
+			clientHeaders = c.Request.Header
+		}
+		if fpIDs := resolveCodexFingerprintIDsFromRequest(account, clientHeaders); fpIDs != nil {
+			if fpBody, fpChanged, fpErr := applyCodexFingerprintClientMetadataRaw(responsesBody, fpIDs); fpErr == nil && fpChanged {
+				responsesBody = fpBody
+			}
+			stageCodexFingerprintIDs(c, fpIDs)
+		}
 		// Messages 兼容桥即使 body 未带 todo-guard/prompt_cache_key 标记（如映射到非
 		// gpt-5/codex 模型），也必须让 buildUpstreamRequest 走 bridge 分支，以保留
 		// 既有 body/session/conversation 行为。身份头在 post-build 阶段统一恢复。
@@ -401,10 +412,23 @@ func (s *OpenAIGatewayService) ForwardAsAnthropic(
 		return nil, fmt.Errorf("build upstream request: %w", err)
 	}
 
-	// Override session_id with a deterministic UUID derived from the isolated
-	// session key, ensuring different API keys produce different upstream sessions.
-	if account.Platform != PlatformGrok && promptCacheKey != "" {
-		isolatedSessionID := generateSessionUUID(isolateOpenAIUpstreamSessionID(apiKeyID, codexAccountIdentitySource(c, account), promptCacheKey))
+	// Align session_id with the account-scoped 36-char UUIDv4 used in body
+	// prompt_cache_key for Codex OAuth accounts, avoiding double-hashing.
+	// When session/full fingerprint convergence is active, buildUpstreamRequest
+	// already converged session_id / session-id / conversation_id.
+	fpIDs := stagedCodexFingerprintIDs(c, account)
+	if account.Platform != PlatformGrok && promptCacheKey != "" && (fpIDs == nil || fpIDs.mode == codexFingerprintDevice) {
+		identitySource := codexAccountIdentitySource(c, account)
+		var isolatedSessionID string
+		if account.UsesOpenAICodexProtocol() && codexAccountIdentityNamespace(identitySource) != "" {
+			if bodyPromptCacheKey := strings.TrimSpace(gjson.GetBytes(responsesBody, "prompt_cache_key").String()); bodyPromptCacheKey != "" {
+				isolatedSessionID = bodyPromptCacheKey
+			} else {
+				isolatedSessionID = isolateOpenAIUpstreamSessionID(apiKeyID, identitySource, promptCacheKey)
+			}
+		} else {
+			isolatedSessionID = generateSessionUUID(isolateOpenAIUpstreamSessionID(apiKeyID, identitySource, promptCacheKey))
+		}
 		upstreamReq.Header.Set("session_id", isolatedSessionID)
 		if upstreamReq.Header.Get("conversation_id") != "" {
 			upstreamReq.Header.Set("conversation_id", isolatedSessionID)

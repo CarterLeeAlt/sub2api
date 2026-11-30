@@ -129,9 +129,9 @@ func (r *OpenAITokenRefresher) Refresh(ctx context.Context, account *Account) (m
 		return nil, err
 	}
 
-	// 使用服务提供的方法构建新凭证，并保留原有字段
+	// 使用服务提供的方法构建新凭证，并保留原有字段；套餐或账号变更后若未取到新到期时间，清除旧到期时间避免串号。
 	newCredentials := r.openaiOAuthService.BuildAccountCredentials(tokenInfo)
-	newCredentials = MergeCredentials(account.Credentials, newCredentials)
+	newCredentials = mergeOpenAIRefreshCredentials(account.Credentials, tokenInfo, newCredentials)
 	newCredentials = NormalizeOpenAIPersonalAccessTokenCredentials(account, tokenInfo, newCredentials)
 
 	return newCredentials, nil

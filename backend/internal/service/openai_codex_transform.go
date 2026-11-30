@@ -2013,44 +2013,47 @@ func normalizeCodexTools(reqBody map[string]any) bool {
 			continue
 		}
 
-		// OpenAI Responses-style tools use top-level name/parameters.
-		if name, ok := toolMap["name"].(string); ok && strings.TrimSpace(name) != "" {
-			validTools = append(validTools, toolMap)
-			continue
-		}
-
-		// ChatCompletions-style tools use {type:"function", function:{...}}.
 		functionValue, hasFunction := toolMap["function"]
-		function, ok := functionValue.(map[string]any)
-		if !hasFunction || functionValue == nil || !ok || function == nil {
-			// Drop invalid function tools.
+
+		// OpenAI Responses-style tools use top-level name/parameters without a
+		// nested ChatCompletions "function" object.
+		if !hasFunction {
+			if name, ok := toolMap["name"].(string); ok && strings.TrimSpace(name) != "" {
+				validTools = append(validTools, toolMap)
+				continue
+			}
+			// Drop invalid function tools without top-level name or function object.
 			modified = true
 			continue
 		}
 
-		if _, ok := toolMap["name"]; !ok {
-			if name, ok := function["name"].(string); ok && strings.TrimSpace(name) != "" {
-				toolMap["name"] = name
-				modified = true
+		// ChatCompletions-style or hybrid tools carry {type:"function", function:{...}}.
+		if function, ok := functionValue.(map[string]any); ok && function != nil {
+			if name, ok := toolMap["name"].(string); !ok || strings.TrimSpace(name) == "" {
+				if fnName, ok := function["name"].(string); ok && strings.TrimSpace(fnName) != "" {
+					toolMap["name"] = fnName
+				}
+			}
+			if _, ok := toolMap["description"]; !ok {
+				if desc, ok := function["description"].(string); ok && strings.TrimSpace(desc) != "" {
+					toolMap["description"] = desc
+				}
+			}
+			if _, ok := toolMap["parameters"]; !ok {
+				if params, ok := function["parameters"]; ok {
+					toolMap["parameters"] = params
+				}
+			}
+			if _, ok := toolMap["strict"]; !ok {
+				if strict, ok := function["strict"]; ok {
+					toolMap["strict"] = strict
+				}
 			}
 		}
-		if _, ok := toolMap["description"]; !ok {
-			if desc, ok := function["description"].(string); ok && strings.TrimSpace(desc) != "" {
-				toolMap["description"] = desc
-				modified = true
-			}
-		}
-		if _, ok := toolMap["parameters"]; !ok {
-			if params, ok := function["parameters"]; ok {
-				toolMap["parameters"] = params
-				modified = true
-			}
-		}
-		if _, ok := toolMap["strict"]; !ok {
-			if strict, ok := function["strict"]; ok {
-				toolMap["strict"] = strict
-				modified = true
-			}
+		delete(toolMap, "function")
+		modified = true
+		if name, ok := toolMap["name"].(string); !ok || strings.TrimSpace(name) == "" {
+			continue
 		}
 
 		validTools = append(validTools, toolMap)

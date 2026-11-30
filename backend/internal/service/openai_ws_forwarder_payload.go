@@ -408,7 +408,18 @@ func normalizeOpenAIWSContextWindowBoundary(
 	payload []byte,
 	previousWindowID string,
 ) ([]byte, openAIWSContextWindowBoundary, error) {
-	currentWindowID := openAIWSPayloadCodexWindowID(payload)
+	return normalizeOpenAIWSContextWindowBoundaryWithWindowID(payload, openAIWSPayloadCodexWindowID(payload), previousWindowID)
+}
+
+func normalizeOpenAIWSContextWindowBoundaryWithWindowID(
+	payload []byte,
+	currentWindowID string,
+	previousWindowID string,
+) ([]byte, openAIWSContextWindowBoundary, error) {
+	currentWindowID = strings.TrimSpace(currentWindowID)
+	if currentWindowID == "" {
+		currentWindowID = openAIWSPayloadCodexWindowID(payload)
+	}
 	boundary := openAIWSContextWindowBoundary{WindowID: currentWindowID}
 	if previousWindowID == "" || currentWindowID == "" || currentWindowID == previousWindowID {
 		return payload, boundary, nil

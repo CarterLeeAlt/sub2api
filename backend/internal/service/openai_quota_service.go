@@ -2,6 +2,8 @@ package service
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -13,6 +15,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/imroc/req/v3"
+	"golang.org/x/sync/singleflight"
 )
 
 // ErrSparkShadowResetNotSupported is returned when ResetCredit is called on a
@@ -28,19 +31,44 @@ var ErrOpenAIPATResetCreditsDisabled = infraerrors.New(http.StatusForbidden, "OP
 
 // Endpoints used by the OpenAI/ChatGPT/Codex quota query and reset feature.
 const (
-	chatGPTUsageURL             = "https://chatgpt.com/backend-api/wham/usage"
-	chatGPTRateLimitCreditsURL  = "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits"
-	chatGPTRateLimitResetURL    = "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits/consume"
-	openaiQuotaUpstreamTimeout  = 20 * time.Second
-	openaiQuotaCodexBeta        = "codex-1"
-	openaiQuotaCodexOriginator  = "Codex Desktop"
-	openaiQuotaCodexLanguageTag = "zh-CN"
-	openaiQuotaSecFetchSite     = "none"
-	openaiQuotaSecFetchMode     = "no-cors"
-	openaiQuotaSecFetchDest     = "empty"
-	openaiQuotaResetCreditsKey  = "codex_reset_credit_snapshot"
-	openaiQuotaCreditsKey       = "codex_credits_snapshot"
+	chatGPTUsageURL                   = "https://chatgpt.com/backend-api/wham/usage"
+	chatGPTRateLimitCreditsURL        = "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits"
+	chatGPTRateLimitResetURL          = "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits/consume"
+	openaiQuotaUpstreamTimeout        = 20 * time.Second
+	openaiQuotaSharedFetchTimeout     = 2*openaiQuotaUpstreamTimeout + 5*time.Second
+	openaiQuotaCoalesceTTL            = 15 * time.Second
+	openaiQuotaCacheMaxEntries        = 1024
+	openaiQuotaResetCreditReuseWindow = 10 * time.Minute
+	openaiQuotaResetCreditsKey        = "codex_reset_credit_snapshot"
+	openaiQuotaCreditsKey             = "codex_credits_snapshot"
 )
+
+// OpenAIQuotaClientFactory builds a per-account isolated standard Go TLS HTTP/2
+// client for ChatGPT/Codex WHAM quota endpoints (without browser impersonation
+// or shared cookies).
+type OpenAIQuotaClientFactory func(accountID int64, proxyURL string) (*req.Client, error)
+
+type cachedOpenAIQuotaWindows struct {
+	usage      *OpenAIQuotaUsage
+	tokenHash  string
+	resetGen   uint64
+	observedAt time.Time
+	fetchedAt  time.Time
+}
+
+type cachedOpenAIResetCreditDetails struct {
+	details    *openAIRateLimitResetCreditDetails
+	tokenHash  string
+	resetGen   uint64
+	observedAt time.Time
+	fetchedAt  time.Time
+}
+
+type resetCreditDetailsFetchResult struct {
+	details    *openAIRateLimitResetCreditDetails
+	observedAt time.Time
+	err        error
+}
 
 // OpenAIRateLimitWindow describes a single rate-limit window returned by
 // /wham/usage. The upstream returns an explicit `null` window when the slot
@@ -82,10 +110,13 @@ type OpenAIRateLimitResetCredits struct {
 
 // OpenAIResetCreditSnapshot is persisted in accounts.extra. FetchedAt is an
 // RFC3339Nano response-completion timestamp used as the independent CAS token.
+// Incomplete marks count-only fallback snapshots written when the detail
+// endpoint failed so background sweeps do not reuse them as verified details.
 type OpenAIResetCreditSnapshot struct {
 	AvailableCount int                                `json:"available_count"`
 	Credits        []OpenAIRateLimitResetCreditDetail `json:"credits,omitempty"`
 	FetchedAt      string                             `json:"fetched_at"`
+	Incomplete     bool                               `json:"incomplete,omitempty"`
 }
 
 // OpenAICredits is the spendable Codex credit balance from /wham/usage.
@@ -107,25 +138,30 @@ type openAICreditsSnapshot struct {
 // Fields not relevant to the quota card are intentionally omitted to keep the
 // surface narrow; full upstream payload preservation is unnecessary.
 type OpenAIQuotaUsage struct {
-	queryIdentity         *Account
-	windowsObservedAt     time.Time
-	windowsQueryStartedAt time.Time
-	creditRedeemedAt      string
-	creditWindowsReset    int
-	weeklyIdentity        string
-	workspaceMatched      *bool
-	memberMatched         *bool
-	Warning               *OpenAIUpstreamHealth        `json:"warning,omitempty"`
-	UserID                string                       `json:"user_id,omitempty"`
-	AccountID             string                       `json:"account_id,omitempty"`
-	Email                 string                       `json:"email,omitempty"`
-	PlanType              string                       `json:"plan_type,omitempty"`
-	RateLimit             *OpenAIRateLimit             `json:"rate_limit,omitempty"`
-	RateLimitPresent      bool                         `json:"-"`
-	AdditionalRateLimits  []OpenAIAdditionalRateLimit  `json:"additional_rate_limits,omitempty"`
-	RateLimitResetCredits *OpenAIRateLimitResetCredits `json:"rate_limit_reset_credits,omitempty"`
-	Credits               *OpenAICredits               `json:"credits,omitempty"`
-	FetchedAt             int64                        `json:"fetched_at"`
+	queryIdentity          *Account
+	windowsObservedAt      time.Time
+	windowsQueryStartedAt  time.Time
+	creditRedeemedAt       string
+	creditWindowsReset     int
+	weeklyIdentity         string
+	cacheIdentity          string
+	workspaceMatched       *bool
+	memberMatched          *bool
+	resetGen               uint64
+	resetCreditsReused     bool
+	resetCreditsIncomplete bool
+	resetCreditsObservedAt time.Time
+	Warning                *OpenAIUpstreamHealth        `json:"warning,omitempty"`
+	UserID                 string                       `json:"user_id,omitempty"`
+	AccountID              string                       `json:"account_id,omitempty"`
+	Email                  string                       `json:"email,omitempty"`
+	PlanType               string                       `json:"plan_type,omitempty"`
+	RateLimit              *OpenAIRateLimit             `json:"rate_limit,omitempty"`
+	RateLimitPresent       bool                         `json:"-"`
+	AdditionalRateLimits   []OpenAIAdditionalRateLimit  `json:"additional_rate_limits,omitempty"`
+	RateLimitResetCredits  *OpenAIRateLimitResetCredits `json:"rate_limit_reset_credits,omitempty"`
+	Credits                *OpenAICredits               `json:"credits,omitempty"`
+	FetchedAt              int64                        `json:"fetched_at"`
 }
 
 // openAIQuotaUsageWire keeps upstream field-presence decoding private to the
@@ -176,13 +212,14 @@ type OpenAIQuotaResetResult struct {
 }
 
 // OpenAIQuotaService queries and consumes ChatGPT/Codex rate-limit reset credits
-// for OpenAI OAuth accounts. It reuses the privacy client factory so all calls
-// flow through the impersonated HTTP client (Cloudflare-friendly TLS fingerprint).
+// for OpenAI OAuth accounts. Production injects a per-account Go TLS HTTP/2
+// quotaClientFactory aligned with the main Codex CLI inference transport.
 type OpenAIQuotaService struct {
 	accountRepo          AccountRepository
 	proxyRepo            ProxyRepository
 	tokenProvider        *OpenAITokenProvider
 	privacyClientFactory PrivacyClientFactory
+	quotaClientFactory   OpenAIQuotaClientFactory
 	referralClient       OpenAIReferralClient
 	agentIdentityTaskMu  sync.Mutex
 	agentIdentityWS      agentIdentityWSConnectionInvalidator
@@ -190,6 +227,14 @@ type OpenAIQuotaService struct {
 	codexPATResetCreditsEnabled func(context.Context) bool
 	resetIdempotency            *IdempotencyCoordinator
 	resetLocks                  LeaderLockCache
+	windowsFetchGroup           singleflight.Group
+	creditsFetchGroup           singleflight.Group
+	usageCacheMu                sync.Mutex
+	windowsCache                map[string]cachedOpenAIQuotaWindows
+	creditsCache                map[string]cachedOpenAIResetCreditDetails
+	nextResetGen                uint64
+	resetGen                    map[string]uint64
+	lastResetAt                 map[string]time.Time
 }
 
 // NewOpenAIQuotaService constructs a quota service. token provider is required —
@@ -211,6 +256,25 @@ func NewOpenAIQuotaService(
 	}
 }
 
+// SetQuotaClientFactory injects the per-account Go TLS HTTP/2 client factory
+// used for /wham/* quota endpoints. When unset (e.g. unit tests), calls fall
+// back to privacyClientFactory.
+func (s *OpenAIQuotaService) SetQuotaClientFactory(factory OpenAIQuotaClientFactory) {
+	if s != nil {
+		s.quotaClientFactory = factory
+	}
+}
+
+func (s *OpenAIQuotaService) buildQuotaHTTPClient(accountID int64, proxyURL string) (*req.Client, error) {
+	if s.quotaClientFactory != nil {
+		return s.quotaClientFactory(accountID, proxyURL)
+	}
+	if s.privacyClientFactory == nil {
+		return nil, infraerrors.New(http.StatusInternalServerError, "OPENAI_QUOTA_NOT_CONFIGURED", "openai quota service is not configured")
+	}
+	return s.privacyClientFactory(proxyURL)
+}
+
 // SetCodexPATResetCreditsEnabled injects the global PAT reset-credit capability
 // reader. A nil reader keeps the feature disabled for PAT accounts.
 func (s *OpenAIQuotaService) SetCodexPATResetCreditsEnabled(reader func(context.Context) bool) {
@@ -219,21 +283,430 @@ func (s *OpenAIQuotaService) SetCodexPATResetCreditsEnabled(reader func(context.
 	}
 }
 
-// QueryUsage fetches the latest rate-limit/usage snapshot for the given OpenAI
-// OAuth account. Returns infraerrors so the handler layer can map them to
-// stable error codes / HTTP statuses.
+// QueryUsage fetches the latest rate-limit/usage snapshot (including fresh
+// reset-credit details) for the given OpenAI OAuth account, bypassing short-TTL
+// coalescing so manual refreshes and post-reset reads always see live state.
 func (s *OpenAIQuotaService) QueryUsage(ctx context.Context, accountID int64) (*OpenAIQuotaUsage, error) {
-	return s.queryUsage(ctx, accountID, true)
+	return s.queryUsageWithOptions(ctx, accountID, true, true, false)
+}
+
+// QueryUsageBackground fetches the latest WHAM usage windows for automated
+// background sweeps: it coalesces concurrent/sub-15s reads and reuses the
+// persisted reset-credit snapshot when refreshed within the last 10 minutes.
+func (s *OpenAIQuotaService) QueryUsageBackground(ctx context.Context, accountID int64) (*OpenAIQuotaUsage, error) {
+	return s.queryUsageWithOptions(ctx, accountID, true, false, true)
 }
 
 // QueryUsageWindows fetches the authoritative Codex usage windows without the
 // additional reset-credit request. Account usage refreshes call this lighter
 // variant because they only need window presence and utilization.
 func (s *OpenAIQuotaService) QueryUsageWindows(ctx context.Context, accountID int64) (*OpenAIQuotaUsage, error) {
-	return s.queryUsage(ctx, accountID, false)
+	return s.queryUsageWithOptions(ctx, accountID, false, false, false)
 }
 
-func (s *OpenAIQuotaService) queryUsage(ctx context.Context, accountID int64, includeResetCreditDetails bool) (*OpenAIQuotaUsage, error) {
+func cloneOpenAIRateLimit(src *OpenAIRateLimit) *OpenAIRateLimit {
+	if src == nil {
+		return nil
+	}
+	cp := *src
+	if src.PrimaryWindow != nil {
+		w := *src.PrimaryWindow
+		cp.PrimaryWindow = &w
+	}
+	if src.SecondaryWindow != nil {
+		w := *src.SecondaryWindow
+		cp.SecondaryWindow = &w
+	}
+	return &cp
+}
+
+func cloneOpenAIQuotaUsage(src *OpenAIQuotaUsage) *OpenAIQuotaUsage {
+	if src == nil {
+		return nil
+	}
+	cp := *src
+	if src.workspaceMatched != nil {
+		v := *src.workspaceMatched
+		cp.workspaceMatched = &v
+	}
+	if src.memberMatched != nil {
+		v := *src.memberMatched
+		cp.memberMatched = &v
+	}
+	if src.Warning != nil {
+		w := *src.Warning
+		cp.Warning = &w
+	}
+	cp.RateLimit = cloneOpenAIRateLimit(src.RateLimit)
+	if len(src.AdditionalRateLimits) > 0 {
+		cp.AdditionalRateLimits = make([]OpenAIAdditionalRateLimit, len(src.AdditionalRateLimits))
+		for i, item := range src.AdditionalRateLimits {
+			item.RateLimit = cloneOpenAIRateLimit(item.RateLimit)
+			cp.AdditionalRateLimits[i] = item
+		}
+	}
+	if src.RateLimitResetCredits != nil {
+		rc := *src.RateLimitResetCredits
+		if len(src.RateLimitResetCredits.Credits) > 0 {
+			rc.Credits = append([]OpenAIRateLimitResetCreditDetail(nil), src.RateLimitResetCredits.Credits...)
+		}
+		cp.RateLimitResetCredits = &rc
+	}
+	if src.Credits != nil {
+		c := *src.Credits
+		if src.Credits.Balance != nil {
+			b := *src.Credits.Balance
+			c.Balance = &b
+		}
+		cp.Credits = &c
+	}
+	return &cp
+}
+
+func cloneOpenAIQuotaUsageForCache(src *OpenAIQuotaUsage) *OpenAIQuotaUsage {
+	cp := cloneOpenAIQuotaUsage(src)
+	if cp != nil {
+		cp.queryIdentity = nil
+		cp.creditRedeemedAt = ""
+		cp.creditWindowsReset = 0
+	}
+	return cp
+}
+
+func cloneOpenAIRateLimitResetCreditDetails(src *openAIRateLimitResetCreditDetails) *openAIRateLimitResetCreditDetails {
+	if src == nil {
+		return nil
+	}
+	cp := *src
+	if src.AvailableCount != nil {
+		v := *src.AvailableCount
+		cp.AvailableCount = &v
+	}
+	if len(src.Credits) > 0 {
+		cp.Credits = append([]OpenAIRateLimitResetCreditDetail(nil), src.Credits...)
+	}
+	return &cp
+}
+
+func quotaCacheIdentity(identity *Account, chatGPTAccountID string) string {
+	if member := weeklyQuotaIdentity(identity, chatGPTAccountID); member != "" {
+		return member
+	}
+	if identity != nil && identity.ID > 0 {
+		return fmt.Sprintf("acct:%d", identity.ID)
+	}
+	return ""
+}
+
+func hashOpenAIQuotaAccessToken(accessToken string) string {
+	sum := sha256.Sum256([]byte(accessToken))
+	return hex.EncodeToString(sum[:16])
+}
+
+func (s *OpenAIQuotaService) currentResetGen(member string) uint64 {
+	if member == "" {
+		return 0
+	}
+	s.usageCacheMu.Lock()
+	defer s.usageCacheMu.Unlock()
+	return s.resetGen[member]
+}
+
+func (s *OpenAIQuotaService) bumpResetGenAndInvalidate(member string) {
+	if member == "" {
+		return
+	}
+	s.usageCacheMu.Lock()
+	defer s.usageCacheMu.Unlock()
+	if s.resetGen == nil {
+		s.resetGen = make(map[string]uint64)
+	}
+	if s.lastResetAt == nil {
+		s.lastResetAt = make(map[string]time.Time)
+	}
+	now := time.Now().UTC()
+	s.nextResetGen++
+	s.resetGen[member] = s.nextResetGen
+	s.lastResetAt[member] = now
+	delete(s.windowsCache, member)
+	delete(s.creditsCache, member)
+	// Prune old reset state only after the reuse window (10m >> 45s max fetch
+	// timeout) so no in-flight pre-reset request can collide with pruned keys.
+	if len(s.resetGen) > openaiQuotaCacheMaxEntries {
+		for k, ts := range s.lastResetAt {
+			if k != member && now.Sub(ts) > openaiQuotaResetCreditReuseWindow {
+				delete(s.resetGen, k)
+				delete(s.lastResetAt, k)
+			}
+		}
+	}
+}
+
+// IsResetGenerationCurrent reports whether a quota usage observation was
+// captured under the current reset generation for its member identity.
+// Callers persisting snapshots to the database check this before writing so
+// pre-reset observations cannot overwrite post-reset DB rows.
+func (s *OpenAIQuotaService) IsResetGenerationCurrent(usage *OpenAIQuotaUsage) bool {
+	if s == nil || usage == nil {
+		return true
+	}
+	key := usage.cacheIdentity
+	if key == "" {
+		key = usage.weeklyIdentity
+	}
+	if key == "" {
+		return true
+	}
+	s.usageCacheMu.Lock()
+	defer s.usageCacheMu.Unlock()
+	return s.resetGen[key] == usage.resetGen
+}
+
+func (s *OpenAIQuotaService) lastResetTime(member string) time.Time {
+	if member == "" {
+		return time.Time{}
+	}
+	s.usageCacheMu.Lock()
+	defer s.usageCacheMu.Unlock()
+	return s.lastResetAt[member]
+}
+
+func (s *OpenAIQuotaService) loadCachedQuotaWindows(member, tokenHash string, expectedGen uint64, now time.Time) *OpenAIQuotaUsage {
+	if member == "" {
+		return nil
+	}
+	s.usageCacheMu.Lock()
+	defer s.usageCacheMu.Unlock()
+	if s.windowsCache == nil {
+		return nil
+	}
+	entry, ok := s.windowsCache[member]
+	if !ok {
+		return nil
+	}
+	if now.Sub(entry.fetchedAt) > openaiQuotaCoalesceTTL {
+		delete(s.windowsCache, member)
+		return nil
+	}
+	if entry.resetGen != expectedGen || entry.tokenHash != tokenHash || entry.usage == nil {
+		return nil
+	}
+	return cloneOpenAIQuotaUsage(entry.usage)
+}
+
+func (s *OpenAIQuotaService) storeCachedQuotaWindows(member, tokenHash string, capturedGen uint64, usage *OpenAIQuotaUsage, now time.Time) {
+	if member == "" || usage == nil {
+		return
+	}
+	s.usageCacheMu.Lock()
+	defer s.usageCacheMu.Unlock()
+	if s.resetGen[member] != capturedGen {
+		return
+	}
+	if s.windowsCache == nil {
+		s.windowsCache = make(map[string]cachedOpenAIQuotaWindows)
+	}
+	if existing, ok := s.windowsCache[member]; ok &&
+		existing.resetGen == capturedGen &&
+		existing.tokenHash == tokenHash &&
+		now.Sub(existing.fetchedAt) <= openaiQuotaCoalesceTTL &&
+		!usage.windowsObservedAt.After(existing.observedAt) {
+		return
+	}
+	if len(s.windowsCache) >= openaiQuotaCacheMaxEntries {
+		for k, entry := range s.windowsCache {
+			if now.Sub(entry.fetchedAt) > openaiQuotaCoalesceTTL {
+				delete(s.windowsCache, k)
+			}
+		}
+		if _, exists := s.windowsCache[member]; !exists && len(s.windowsCache) >= openaiQuotaCacheMaxEntries {
+			var oldestKey string
+			var oldestTime time.Time
+			for k, entry := range s.windowsCache {
+				if oldestKey == "" || entry.fetchedAt.Before(oldestTime) {
+					oldestKey = k
+					oldestTime = entry.fetchedAt
+				}
+			}
+			if oldestKey != "" {
+				delete(s.windowsCache, oldestKey)
+			}
+		}
+	}
+	s.windowsCache[member] = cachedOpenAIQuotaWindows{
+		usage:      cloneOpenAIQuotaUsageForCache(usage),
+		tokenHash:  tokenHash,
+		resetGen:   capturedGen,
+		observedAt: usage.windowsObservedAt,
+		fetchedAt:  now,
+	}
+}
+
+func hasExpiredResetCredit(credits []OpenAIRateLimitResetCreditDetail, now time.Time) bool {
+	for _, credit := range credits {
+		expStr := strings.TrimSpace(credit.ExpiresAt)
+		if expStr == "" {
+			continue
+		}
+		expAt, expErr := parseOpenAIResetCreditTimestamp(expStr)
+		if expErr != nil || !expAt.After(now) {
+			return true
+		}
+	}
+	return false
+}
+
+func resetCreditDetailsEffectiveCount(details *openAIRateLimitResetCreditDetails) (int, bool) {
+	if details == nil {
+		return 0, false
+	}
+	if details.AvailableCount != nil {
+		return *details.AvailableCount, true
+	}
+	if details.CreditListPresent {
+		return details.AvailableCreditCount, true
+	}
+	return 0, false
+}
+
+func (s *OpenAIQuotaService) loadCachedResetCreditDetails(member, tokenHash string, expectedGen uint64, expectedCount *int, now time.Time) (*openAIRateLimitResetCreditDetails, time.Time, bool) {
+	if member == "" {
+		return nil, time.Time{}, false
+	}
+	s.usageCacheMu.Lock()
+	defer s.usageCacheMu.Unlock()
+	if s.creditsCache == nil {
+		return nil, time.Time{}, false
+	}
+	entry, ok := s.creditsCache[member]
+	if !ok {
+		return nil, time.Time{}, false
+	}
+	if now.Sub(entry.fetchedAt) > openaiQuotaCoalesceTTL {
+		delete(s.creditsCache, member)
+		return nil, time.Time{}, false
+	}
+	if entry.resetGen != expectedGen || entry.tokenHash != tokenHash || entry.details == nil {
+		return nil, time.Time{}, false
+	}
+	if hasExpiredResetCredit(entry.details.Credits, now) {
+		delete(s.creditsCache, member)
+		return nil, time.Time{}, false
+	}
+	if expectedCount != nil {
+		if cachedCount, hasCount := resetCreditDetailsEffectiveCount(entry.details); hasCount && cachedCount != *expectedCount {
+			delete(s.creditsCache, member)
+			return nil, time.Time{}, false
+		}
+	}
+	return cloneOpenAIRateLimitResetCreditDetails(entry.details), entry.observedAt, true
+}
+
+func (s *OpenAIQuotaService) storeCachedResetCreditDetails(member, tokenHash string, capturedGen uint64, details *openAIRateLimitResetCreditDetails, observedAt, now time.Time) {
+	if member == "" || details == nil {
+		return
+	}
+	s.usageCacheMu.Lock()
+	defer s.usageCacheMu.Unlock()
+	if s.resetGen[member] != capturedGen {
+		return
+	}
+	if s.creditsCache == nil {
+		s.creditsCache = make(map[string]cachedOpenAIResetCreditDetails)
+	}
+	if existing, ok := s.creditsCache[member]; ok &&
+		existing.resetGen == capturedGen &&
+		existing.tokenHash == tokenHash &&
+		now.Sub(existing.fetchedAt) <= openaiQuotaCoalesceTTL &&
+		!observedAt.After(existing.observedAt) {
+		return
+	}
+	if len(s.creditsCache) >= openaiQuotaCacheMaxEntries {
+		for k, entry := range s.creditsCache {
+			if now.Sub(entry.fetchedAt) > openaiQuotaCoalesceTTL {
+				delete(s.creditsCache, k)
+			}
+		}
+		if _, exists := s.creditsCache[member]; !exists && len(s.creditsCache) >= openaiQuotaCacheMaxEntries {
+			var oldestKey string
+			var oldestTime time.Time
+			for k, entry := range s.creditsCache {
+				if oldestKey == "" || entry.fetchedAt.Before(oldestTime) {
+					oldestKey = k
+					oldestTime = entry.fetchedAt
+				}
+			}
+			if oldestKey != "" {
+				delete(s.creditsCache, oldestKey)
+			}
+		}
+	}
+	s.creditsCache[member] = cachedOpenAIResetCreditDetails{
+		details:    cloneOpenAIRateLimitResetCreditDetails(details),
+		tokenHash:  tokenHash,
+		resetGen:   capturedGen,
+		observedAt: observedAt,
+		fetchedAt:  now,
+	}
+}
+
+func parseOpenAIResetCreditTimestamp(raw string) (time.Time, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return time.Time{}, fmt.Errorf("empty timestamp")
+	}
+	if ts, err := time.Parse(time.RFC3339Nano, trimmed); err == nil {
+		return ts.UTC(), nil
+	}
+	ts, err := time.Parse(time.RFC3339, trimmed)
+	if err != nil {
+		return time.Time{}, err
+	}
+	return ts.UTC(), nil
+}
+
+func parseFreshCachedResetCredits(extra map[string]any, now time.Time) (*OpenAIRateLimitResetCredits, time.Time, bool) {
+	if extra == nil {
+		return nil, time.Time{}, false
+	}
+	raw, ok := extra[openaiQuotaResetCreditsKey]
+	if !ok || raw == nil {
+		return nil, time.Time{}, false
+	}
+	encoded, err := json.Marshal(raw)
+	if err != nil {
+		return nil, time.Time{}, false
+	}
+	var snap OpenAIResetCreditSnapshot
+	if err := json.Unmarshal(encoded, &snap); err != nil {
+		return nil, time.Time{}, false
+	}
+	if snap.Incomplete {
+		return nil, time.Time{}, false
+	}
+	fetchedAt, err := parseOpenAIResetCreditTimestamp(snap.FetchedAt)
+	if err != nil {
+		return nil, time.Time{}, false
+	}
+	if now.Before(fetchedAt) || now.Sub(fetchedAt) >= openaiQuotaResetCreditReuseWindow {
+		return nil, time.Time{}, false
+	}
+	if hasExpiredResetCredit(snap.Credits, now) {
+		return nil, time.Time{}, false
+	}
+	return &OpenAIRateLimitResetCredits{
+		AvailableCount: snap.AvailableCount,
+		Credits:        append([]OpenAIRateLimitResetCreditDetail(nil), snap.Credits...),
+	}, fetchedAt, true
+}
+
+func (s *OpenAIQuotaService) queryUsageWithOptions(
+	ctx context.Context,
+	accountID int64,
+	includeResetCreditDetails bool,
+	bypassCoalesce bool,
+	reuseRecentResetCredits bool,
+) (*OpenAIQuotaUsage, error) {
 	accessToken, chatGPTAccountID, proxyURL, fedRAMP, err := s.prepareUpstreamCall(ctx, accountID)
 	if err != nil {
 		return nil, err
@@ -243,7 +716,215 @@ func (s *OpenAIQuotaService) queryUsage(ctx context.Context, accountID int64, in
 		return nil, err
 	}
 
-	client, err := s.privacyClientFactory(proxyURL)
+	member := quotaCacheIdentity(identity, chatGPTAccountID)
+	tokenHash := hashOpenAIQuotaAccessToken(accessToken)
+
+	for attempt := 0; attempt < 2; attempt++ {
+		capturedGen := s.currentResetGen(member)
+
+		payload, fetchErr := s.fetchQuotaWindows(ctx, accountID, identity, member, tokenHash, capturedGen, accessToken, chatGPTAccountID, proxyURL, fedRAMP, bypassCoalesce)
+		if fetchErr != nil {
+			return nil, fetchErr
+		}
+		// If a reset completed while the /wham/usage fetch was in flight, never
+		// return the pre-reset sample to callers (which could overwrite post-reset
+		// DB snapshots). Retry once under the new generation so callers receive
+		// the post-reset state (hitting cache if already refreshed).
+		if member != "" && s.currentResetGen(member) != capturedGen {
+			if attempt == 0 {
+				continue
+			}
+			return nil, errOpenAIQuotaSnapshotRejected
+		}
+		payload.queryIdentity = identity
+		payload.cacheIdentity = member
+		payload.resetGen = capturedGen
+		payload.creditRedeemedAt, payload.creditWindowsReset, err = s.latestQuotaRedemption(ctx, accountID, openAIResetIdentity(fedRAMP, chatGPTAccountID), payload.weeklyIdentity)
+		if err != nil {
+			return nil, fmt.Errorf("read confirmed quota redemption: %w", err)
+		}
+		if !includeResetCreditDetails || !s.canUseResetCredits(ctx, accountID) {
+			return payload, nil
+		}
+		if reuseRecentResetCredits {
+			if cachedCredits, cachedObservedAt, fresh := parseFreshCachedResetCredits(identity.Extra, time.Now().UTC()); fresh {
+				lastReset := s.lastResetTime(member)
+				notSupersededByReset := lastReset.IsZero() || cachedObservedAt.After(lastReset)
+				countMatches := payload.RateLimitResetCredits == nil ||
+					payload.RateLimitResetCredits.AvailableCount == cachedCredits.AvailableCount
+				if notSupersededByReset && countMatches {
+					payload.RateLimitResetCredits = cachedCredits
+					payload.resetCreditsObservedAt = cachedObservedAt
+					payload.resetCreditsReused = true
+					payload.resetCreditsIncomplete = false
+					return payload, nil
+				}
+			}
+		}
+
+		var expectedCount *int
+		if payload.RateLimitResetCredits != nil {
+			c := payload.RateLimitResetCredits.AvailableCount
+			expectedCount = &c
+		}
+		details, detailsObservedAt, detailsErr := s.fetchResetCreditDetails(ctx, accountID, identity, member, tokenHash, capturedGen, expectedCount, accessToken, chatGPTAccountID, proxyURL, fedRAMP, bypassCoalesce)
+		if member != "" && s.currentResetGen(member) != capturedGen {
+			if attempt == 0 {
+				continue
+			}
+			return nil, errOpenAIQuotaSnapshotRejected
+		}
+		if detailsErr != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			kind := openAIHealthErrorKind(detailsErr)
+			if kind == "auth_invalid" || kind == "auth_refresh_required" {
+				return nil, detailsErr
+			}
+			payload.Warning = &OpenAIUpstreamHealth{Kind: kind, Source: "reset_credits", Message: detailsErr.Error()}
+			payload.resetCreditsIncomplete = true
+			if details == nil && payload.RateLimitResetCredits != nil {
+				payload.resetCreditsObservedAt = payload.windowsObservedAt
+			}
+		}
+		if details != nil {
+			hasDetailCount := details.AvailableCount != nil
+			if payload.RateLimitResetCredits == nil {
+				payload.RateLimitResetCredits = &OpenAIRateLimitResetCredits{}
+			}
+			if details.CreditListPresent {
+				payload.RateLimitResetCredits.Credits = details.Credits
+			}
+			switch {
+			case hasDetailCount:
+				payload.RateLimitResetCredits.AvailableCount = *details.AvailableCount
+			case details.CreditListPresent:
+				payload.RateLimitResetCredits.AvailableCount = details.AvailableCreditCount
+			}
+			payload.resetCreditsObservedAt = detailsObservedAt
+			payload.resetCreditsReused = false
+		}
+		return payload, nil
+	}
+	return nil, errOpenAIQuotaSnapshotRejected
+}
+
+func (s *OpenAIQuotaService) fetchQuotaWindows(
+	ctx context.Context,
+	accountID int64,
+	identity *Account,
+	member, tokenHash string,
+	capturedGen uint64,
+	accessToken, chatGPTAccountID, proxyURL string,
+	fedRAMP, bypassCoalesce bool,
+) (*OpenAIQuotaUsage, error) {
+	if !bypassCoalesce && member != "" {
+		if cached := s.loadCachedQuotaWindows(member, tokenHash, capturedGen, time.Now().UTC()); cached != nil {
+			return cached, nil
+		}
+	}
+
+	runFetch := func(callCtx context.Context) (*OpenAIQuotaUsage, error) {
+		usage, fetchErr := s.executeQuotaWindowsFetch(callCtx, accountID, identity, accessToken, chatGPTAccountID, proxyURL, fedRAMP)
+		if fetchErr != nil {
+			return nil, fetchErr
+		}
+		if usage != nil && member != "" {
+			s.storeCachedQuotaWindows(member, tokenHash, capturedGen, usage, time.Now().UTC())
+		}
+		return usage, nil
+	}
+
+	if bypassCoalesce || member == "" {
+		return runFetch(ctx)
+	}
+
+	sfKey := fmt.Sprintf("%s|%s|%d", member, tokenHash, capturedGen)
+	ch := s.windowsFetchGroup.DoChan(sfKey, func() (any, error) {
+		sharedCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), openaiQuotaSharedFetchTimeout)
+		defer cancel()
+		return runFetch(sharedCtx)
+	})
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case res := <-ch:
+		if res.Err != nil {
+			return nil, res.Err
+		}
+		usage, _ := res.Val.(*OpenAIQuotaUsage)
+		return cloneOpenAIQuotaUsage(usage), nil
+	}
+}
+
+func (s *OpenAIQuotaService) fetchResetCreditDetails(
+	ctx context.Context,
+	accountID int64,
+	identity *Account,
+	member, tokenHash string,
+	capturedGen uint64,
+	expectedCount *int,
+	accessToken, chatGPTAccountID, proxyURL string,
+	fedRAMP, bypassCoalesce bool,
+) (*openAIRateLimitResetCreditDetails, time.Time, error) {
+	if !bypassCoalesce && member != "" {
+		if cached, observedAt, ok := s.loadCachedResetCreditDetails(member, tokenHash, capturedGen, expectedCount, time.Now().UTC()); ok {
+			return cached, observedAt, nil
+		}
+	}
+
+	runFetch := func(callCtx context.Context) resetCreditDetailsFetchResult {
+		client, err := s.buildQuotaHTTPClient(identity.ID, proxyURL)
+		if err != nil {
+			return resetCreditDetailsFetchResult{
+				err: infraerrors.Newf(http.StatusBadGateway, "OPENAI_QUOTA_CLIENT_ERROR", "failed to build upstream client: %v", err),
+			}
+		}
+		details, detailsErr := s.queryResetCreditDetails(callCtx, client, accessToken, chatGPTAccountID, fedRAMP, accountID, identity)
+		observedAt := time.Now().UTC()
+		if detailsErr == nil && details != nil && member != "" {
+			s.storeCachedResetCreditDetails(member, tokenHash, capturedGen, details, observedAt, observedAt)
+		}
+		return resetCreditDetailsFetchResult{
+			details:    details,
+			observedAt: observedAt,
+			err:        detailsErr,
+		}
+	}
+
+	if bypassCoalesce || member == "" {
+		res := runFetch(ctx)
+		return res.details, res.observedAt, res.err
+	}
+
+	countSuffix := ""
+	if expectedCount != nil {
+		countSuffix = fmt.Sprintf("|%d", *expectedCount)
+	}
+	sfKey := fmt.Sprintf("%s|%s|%d%s", member, tokenHash, capturedGen, countSuffix)
+	ch := s.creditsFetchGroup.DoChan(sfKey, func() (any, error) {
+		sharedCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), openaiQuotaSharedFetchTimeout)
+		defer cancel()
+		return runFetch(sharedCtx), nil
+	})
+	select {
+	case <-ctx.Done():
+		return nil, time.Time{}, ctx.Err()
+	case res := <-ch:
+		fetchRes, _ := res.Val.(resetCreditDetailsFetchResult)
+		return cloneOpenAIRateLimitResetCreditDetails(fetchRes.details), fetchRes.observedAt, fetchRes.err
+	}
+}
+
+func (s *OpenAIQuotaService) executeQuotaWindowsFetch(
+	ctx context.Context,
+	accountID int64,
+	identity *Account,
+	accessToken, chatGPTAccountID, proxyURL string,
+	fedRAMP bool,
+) (*OpenAIQuotaUsage, error) {
+	client, err := s.buildQuotaHTTPClient(identity.ID, proxyURL)
 	if err != nil {
 		return nil, infraerrors.Newf(http.StatusBadGateway, "OPENAI_QUOTA_CLIENT_ERROR", "failed to build upstream client: %v", err)
 	}
@@ -296,42 +977,6 @@ func (s *OpenAIQuotaService) queryUsage(ctx context.Context, accountID int64, in
 	_ = observeOpenAIUpstreamResponse(ctx, s.accountRepo, identity, "quota", http.StatusOK, nil)
 
 	payload.FetchedAt = payload.windowsObservedAt.Unix()
-	payload.creditRedeemedAt, payload.creditWindowsReset, err = s.latestQuotaRedemption(ctx, accountID, openAIResetIdentity(fedRAMP, chatGPTAccountID), payload.weeklyIdentity)
-	if err != nil {
-		return nil, fmt.Errorf("read confirmed quota redemption: %w", err)
-	}
-	if !includeResetCreditDetails {
-		return &payload, nil
-	}
-	if !s.canUseResetCredits(ctx, accountID) {
-		return &payload, nil
-	}
-	details, detailsErr := s.queryResetCreditDetails(ctx, client, accessToken, chatGPTAccountID, fedRAMP, accountID, identity)
-	if detailsErr != nil {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		kind := openAIHealthErrorKind(detailsErr)
-		if kind == "auth_invalid" || kind == "auth_refresh_required" {
-			return nil, detailsErr
-		}
-		payload.Warning = &OpenAIUpstreamHealth{Kind: kind, Source: "reset_credits", Message: detailsErr.Error()}
-	}
-	if details != nil {
-		hasDetailCount := details.AvailableCount != nil
-		if payload.RateLimitResetCredits == nil {
-			payload.RateLimitResetCredits = &OpenAIRateLimitResetCredits{}
-		}
-		if details.CreditListPresent {
-			payload.RateLimitResetCredits.Credits = details.Credits
-		}
-		switch {
-		case hasDetailCount:
-			payload.RateLimitResetCredits.AvailableCount = *details.AvailableCount
-		case details.CreditListPresent:
-			payload.RateLimitResetCredits.AvailableCount = details.AvailableCreditCount
-		}
-	}
 	return &payload, nil
 }
 
@@ -361,7 +1006,17 @@ func (s *OpenAIQuotaService) CacheResetCreditsSnapshot(ctx context.Context, acco
 	if usage == nil {
 		return infraerrors.New(http.StatusBadGateway, "OPENAI_QUOTA_EMPTY_USAGE", "openai quota query returned an empty result")
 	}
-	return s.cacheResetCreditsSnapshotAt(ctx, accountID, usage.queryIdentity, usage.RateLimitResetCredits, time.Now())
+	if !s.IsResetGenerationCurrent(usage) {
+		return errOpenAIQuotaSnapshotRejected
+	}
+	observedAt := usage.resetCreditsObservedAt
+	if observedAt.IsZero() && usage.resetCreditsIncomplete && !usage.windowsObservedAt.IsZero() {
+		observedAt = usage.windowsObservedAt
+	}
+	if observedAt.IsZero() {
+		observedAt = time.Now().UTC()
+	}
+	return s.cacheResetCreditsSnapshotAt(ctx, accountID, usage.queryIdentity, usage.RateLimitResetCredits, observedAt, usage.resetCreditsIncomplete)
 }
 
 // CacheCreditsSnapshot stores the queried row's display snapshot independently
@@ -390,6 +1045,9 @@ func (s *OpenAIQuotaService) CachePostResetSnapshot(ctx context.Context, account
 		return err
 	}
 	if usage != nil {
+		if !s.IsResetGenerationCurrent(usage) {
+			return errOpenAIQuotaSnapshotRejected
+		}
 		if usage.RateLimitPresent && !usage.windowsObservedAt.IsZero() {
 			writer, ok := s.accountRepo.(OpenAICodexWhamSnapshotRepository)
 			if !ok {
@@ -410,7 +1068,7 @@ func (s *OpenAIQuotaService) CachePostResetSnapshot(ctx context.Context, account
 
 var errOpenAIQuotaSnapshotRejected = infraerrors.Conflict("OPENAI_QUOTA_SNAPSHOT_REJECTED", "Account identity or quota snapshot changed; refresh quota again")
 
-func (s *OpenAIQuotaService) cacheResetCreditsSnapshotAt(ctx context.Context, accountID int64, identity *Account, credits *OpenAIRateLimitResetCredits, observedAt time.Time) error {
+func (s *OpenAIQuotaService) cacheResetCreditsSnapshotAt(ctx context.Context, accountID int64, identity *Account, credits *OpenAIRateLimitResetCredits, observedAt time.Time, incomplete bool) error {
 	if err := scopedAccountIDAccess(ctx, s.accountRepo, accountID, scopedAccountOperation(ctx, "openai.quota.read"), true); err != nil {
 		return err
 	}
@@ -434,6 +1092,7 @@ func (s *OpenAIQuotaService) cacheResetCreditsSnapshotAt(ctx context.Context, ac
 		AvailableCount: credits.AvailableCount,
 		Credits:        append([]OpenAIRateLimitResetCreditDetail(nil), credits.Credits...),
 		FetchedAt:      fetchedAt,
+		Incomplete:     incomplete,
 	}
 	applied, err := writer.UpdateOpenAIResetCreditSnapshotIfNewer(ctx, accountID, identity, fetchedAt, snapshot)
 	if err != nil {
@@ -519,7 +1178,7 @@ func (s *OpenAIQuotaService) resetCredit(ctx context.Context, accountID int64, r
 		return nil, err
 	}
 
-	client, err := s.privacyClientFactory(proxyURL)
+	client, err := s.buildQuotaHTTPClient(identity.ID, proxyURL)
 	if err != nil {
 		return nil, infraerrors.Newf(http.StatusBadGateway, "OPENAI_QUOTA_CLIENT_ERROR", "failed to build upstream client: %v", err)
 	}
@@ -584,6 +1243,7 @@ func (s *OpenAIQuotaService) resetCredit(ctx context.Context, accountID int64, r
 	)
 	payload.memberIdentity = weeklyQuotaIdentity(identity, chatGPTAccountID)
 	payload.requestIdentity = identity
+	s.bumpResetGenAndInvalidate(quotaCacheIdentity(identity, chatGPTAccountID))
 	return &payload, nil
 }
 
@@ -616,7 +1276,7 @@ func (s *OpenAIQuotaService) isCodexPATResetCreditsEnabled(ctx context.Context) 
 // token via the shared TokenProvider, and resolves the chatgpt-account-id and
 // proxy URL. Centralized so QueryUsage / ResetCredit share validation.
 func (s *OpenAIQuotaService) prepareUpstreamCall(ctx context.Context, accountID int64) (accessToken, chatGPTAccountID, proxyURL string, fedRAMP bool, err error) {
-	if s == nil || s.accountRepo == nil || s.privacyClientFactory == nil {
+	if s == nil || s.accountRepo == nil || (s.quotaClientFactory == nil && s.privacyClientFactory == nil) {
 		return "", "", "", false, infraerrors.New(http.StatusInternalServerError, "OPENAI_QUOTA_NOT_CONFIGURED", "openai quota service is not configured")
 	}
 
@@ -741,7 +1401,7 @@ func (s *OpenAIQuotaService) isAgentIdentityAccount(ctx context.Context, account
 }
 
 func (s *OpenAIQuotaService) buildCodexQuotaHeaders(ctx context.Context, accountID int64, accessToken, chatGPTAccountID string, fedRAMP bool) (map[string]string, string, error) {
-	headers := buildCodexCommonHeaders(accessToken, chatGPTAccountID, fedRAMP)
+	headers := buildCodexCommonHeaders(accessToken, chatGPTAccountID, fedRAMP, "")
 	if s == nil || s.accountRepo == nil {
 		if adminaccess.RestrictedFromContext(ctx) != nil {
 			return nil, "", infraerrors.NotFound("SCOPED_ACCOUNT_NOT_FOUND", "账户不存在")
@@ -778,7 +1438,11 @@ func (s *OpenAIQuotaService) buildCodexQuotaHeaders(ctx context.Context, account
 
 // Sign with the same credential snapshot carried by the quota response.
 func (s *OpenAIQuotaService) buildCodexQuotaIdentityHeaders(ctx context.Context, account *Account, accessToken, chatGPTAccountID string, fedRAMP bool) (map[string]string, string, error) {
-	headers := buildCodexCommonHeaders(accessToken, chatGPTAccountID, fedRAMP)
+	overrideUA := ""
+	if account != nil {
+		overrideUA = account.GetOpenAIUserAgent()
+	}
+	headers := buildCodexCommonHeaders(accessToken, chatGPTAccountID, fedRAMP, overrideUA)
 	if !account.IsOpenAIAgentIdentity() {
 		return headers, "", nil
 	}
@@ -811,20 +1475,17 @@ func (s *OpenAIQuotaService) redactQuotaErrorBody(ctx context.Context, accountID
 	return string(redactAgentIdentitySensitiveBodyForAccount(ctx, s.accountRepo, account, []byte(body)))
 }
 
-// buildCodexCommonHeaders sets the request headers expected by the chatgpt.com
-// backend so calls succeed past Cloudflare/WASM checks.
-func buildCodexCommonHeaders(accessToken, chatGPTAccountID string, fedRAMP bool) map[string]string {
+// buildCodexCommonHeaders sets canonical Codex CLI headers for /wham/* quota
+// endpoints, keeping identity consistent with main /codex/responses traffic
+// (no browser UA, sec-fetch-*, Codex Desktop, or zh-CN mixing).
+func buildCodexCommonHeaders(accessToken, chatGPTAccountID string, fedRAMP bool, overrideUA string) map[string]string {
+	identity := resolveCodexOutboundIdentity(overrideUA)
 	headers := map[string]string{
 		"authorization":      "Bearer " + accessToken,
 		"chatgpt-account-id": chatGPTAccountID,
-		"openai-beta":        openaiQuotaCodexBeta,
-		"oai-language":       openaiQuotaCodexLanguageTag,
-		"originator":         openaiQuotaCodexOriginator,
+		"user-agent":         identity.userAgent,
+		"originator":         identity.originator,
 		"accept":             "application/json",
-		"sec-fetch-site":     openaiQuotaSecFetchSite,
-		"sec-fetch-mode":     openaiQuotaSecFetchMode,
-		"sec-fetch-dest":     openaiQuotaSecFetchDest,
-		"priority":           "u=4, i",
 	}
 	if fedRAMP {
 		headers["x-openai-fedramp"] = "true"

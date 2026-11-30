@@ -274,6 +274,27 @@ type codexFingerprintIDs struct {
 	originalBodySessionIDCaptured bool
 }
 
+// forNextTurn clones connection-level fingerprint identities (installation,
+// session, thread, window) for a subsequent WebSocket turn while minting a
+// fresh turn_id, turn_started_at_unix_ms, and resetting originalBodySessionID
+// capture so each turn carries its own turn identity.
+func (ids *codexFingerprintIDs) forNextTurn(now time.Time) *codexFingerprintIDs {
+	if ids == nil {
+		return nil
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	next := *ids
+	next.turnStartedAtUnixMs = now.UnixMilli()
+	next.originalBodySessionID = ""
+	next.originalBodySessionIDCaptured = false
+	if next.mode == codexFingerprintSession || next.mode == codexFingerprintFull {
+		next.turnID = uuid.Must(uuid.NewV7()).String()
+	}
+	return &next
+}
+
 // resolveCodexFingerprintIDs 按收敛模式计算出站 ID 集合。
 // clientSessionID 是客户端原始的 session-id 头值（连字符形式），用于 session 模式下
 // 的 thread_id 派生——每个真实 Codex 会话得到一个独立线程。
@@ -352,6 +373,29 @@ func resolveCodexFingerprintIDsFromRequest(account *Account, clientHeaders http.
 	return resolveCodexFingerprintIDs(account, clientSessionID, mode)
 }
 
+// resolveConvergedWindowID preserves a client window generation suffix
+// (e.g. "<raw_thread>:1" -> "<converged_thread>:1") while keeping the
+// converged thread prefix, falling back to baseWindowID ("<thread>:0").
+func resolveConvergedWindowID(threadID, baseWindowID, rawWindowID string) string {
+	rawWindowID = strings.TrimSpace(rawWindowID)
+	if threadID != "" && rawWindowID != "" {
+		if idx := strings.LastIndexByte(rawWindowID, ':'); idx > 0 && idx < len(rawWindowID)-1 {
+			if gen := strings.TrimSpace(rawWindowID[idx+1:]); gen != "" {
+				return threadID + ":" + gen
+			}
+		}
+	}
+	return baseWindowID
+}
+
+func extractEmbeddedTurnMetadataWindowID(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	return strings.TrimSpace(gjson.Get(raw, "window_id").String())
+}
+
 // applyCodexFingerprintHeaders 按预计算的收敛 ID 改写出站 HTTP 头中的设备指纹。
 // 在 buildUpstreamRequest 的白名单透传之后、enforceCodexIdentityHeaders 之前调用。
 func applyCodexFingerprintHeaders(h http.Header, ids *codexFingerprintIDs) {
@@ -369,20 +413,32 @@ func applyCodexFingerprintHeaders(h http.Header, ids *codexFingerprintIDs) {
 		return
 	}
 
+	rawWindowID := strings.TrimSpace(h.Get("x-codex-window-id"))
+	if rawWindowID == "" {
+		rawWindowID = extractEmbeddedTurnMetadataWindowID(h.Get("x-codex-turn-metadata"))
+	}
+	windowID := resolveConvergedWindowID(ids.threadID, ids.windowID, rawWindowID)
+
 	// session / full 模式：改写所有相关头
-	h.Set("x-codex-window-id", ids.windowID)
+	h.Set("x-codex-window-id", windowID)
 	h.Set("x-client-request-id", ids.threadID)
 	// 连字符形式和下划线形式都改写，保证一致
 	h.Set("session-id", ids.sessionID)
 	h.Set("session_id", ids.sessionID)
+	if strings.TrimSpace(h.Get("conversation_id")) != "" {
+		h.Set("conversation_id", ids.sessionID)
+	}
 	h.Set("thread-id", ids.threadID)
+	if strings.TrimSpace(h.Get("turn-id")) != "" {
+		h.Set("turn-id", ids.turnID)
+	}
 
 	rewriteCodexTurnMetadataFields(h, map[string]any{
 		"installation_id":         ids.installationID,
 		"session_id":              ids.sessionID,
 		"thread_id":               ids.threadID,
 		"turn_id":                 ids.turnID,
-		"window_id":               ids.windowID,
+		"window_id":               windowID,
 		"turn_started_at_unix_ms": ids.turnStartedAtUnixMs,
 	})
 }
@@ -455,18 +511,26 @@ func applyCodexFingerprintToClientMetadataMap(existing map[string]any, ids *code
 		return modified
 	}
 
+	rawWindowID, _ := existing["x-codex-window-id"].(string)
+	if strings.TrimSpace(rawWindowID) == "" {
+		if rawTM, ok := existing["x-codex-turn-metadata"].(string); ok {
+			rawWindowID = extractEmbeddedTurnMetadataWindowID(rawTM)
+		}
+	}
+	windowID := resolveConvergedWindowID(ids.threadID, ids.windowID, rawWindowID)
+
 	// session / full 模式
 	existing["session_id"] = ids.sessionID
 	existing["thread_id"] = ids.threadID
 	existing["turn_id"] = ids.turnID
-	existing["x-codex-window-id"] = ids.windowID
+	existing["x-codex-window-id"] = windowID
 
 	rewriteClientMetadataEmbeddedTurnMetadata(existing, map[string]any{
 		"installation_id":         ids.installationID,
 		"session_id":              ids.sessionID,
 		"thread_id":               ids.threadID,
 		"turn_id":                 ids.turnID,
-		"window_id":               ids.windowID,
+		"window_id":               windowID,
 		"turn_started_at_unix_ms": ids.turnStartedAtUnixMs,
 	})
 	return true

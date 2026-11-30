@@ -643,7 +643,7 @@ func TestQueryUsageIncludesResetCreditExpirations_EndToEnd(t *testing.T) {
 	require.False(t, usage.windowsObservedAt.IsZero())
 	require.False(t, usage.windowsObservedAt.After(detailStarted))
 	require.Equal(t, usage.windowsObservedAt.Unix(), usage.FetchedAt)
-	require.Equal(t, openaiQuotaCodexBeta, capturedBeta)
+	require.Empty(t, capturedBeta)
 	require.Equal(t, []OpenAIRateLimitResetCreditDetail{
 		{ExpiresAt: "2026-07-03T04:05:06Z"},
 		{ExpiresAt: "2026-07-04T04:05:06Z"},

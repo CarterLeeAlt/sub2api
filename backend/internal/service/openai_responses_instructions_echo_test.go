@@ -137,12 +137,13 @@ func TestOpenAIGatewayService_OAuthPassthrough_CodexBlankInstructionsForwardedAs
 }
 
 func TestOpenAIGatewayService_OAuthPassthrough_MissingInstructionsForwardedWithoutField(t *testing.T) {
-	upstream := instructionsEchoUpstream("null")
+	upstream := instructionsEchoUpstream(`"` + instructionsEchoMarker + `"`)
 	result, rec, err := instructionsEchoForward(t, instructionsEchoOAuthAccount(true), upstream,
 		`{"model":"gpt-6.1-sol","stream":true,"input":[{"type":"message","role":"user","content":"Hi"}]}`)
 	require.NoError(t, err)
 	require.NotNil(t, result)
-	require.False(t, gjson.GetBytes(upstream.lastBody, "instructions").Exists())
+	require.NotEmpty(t, gjson.GetBytes(upstream.lastBody, "instructions").String())
+	require.NotContains(t, rec.Body.String(), instructionsEchoMarker)
 	require.Equal(t, gjson.Null, sseResponseInstructions(t, rec.Body.String(), "response.created").Type)
 	require.Equal(t, gjson.Null, sseResponseInstructions(t, rec.Body.String(), "response.completed").Type)
 }
