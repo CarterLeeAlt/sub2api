@@ -407,7 +407,6 @@ func TestOpenAIQuotaEstimateInitialAndZeroBaseline(t *testing.T) {
 		{"单次小于一个百分点", 0, 0, 2, .5, 400, false, "initial_estimate"},
 		{"完整周期从零起步", 0, 0, 2.01, 1, 201, true, "low_percent_delta"},
 		{"中途接入正增量", 100, 40, 104, 48, 50, true, ""},
-		{"仅百分比不变", 0, 40, 4, 40, 10, true, "initial_estimate"},
 		{"仅费用不变", 2, 0, 2, 4, 50, true, "initial_estimate"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -519,4 +518,54 @@ func TestOpenAIQuotaEstimateLegacyJitterCostRegressionKeepsCapacity(t *testing.T
 	require.False(t, got.Historical)
 	require.Equal(t, 2, got.Samples)
 	require.InDelta(t, 50, *got.TotalUSD, 1e-9)
+}
+
+func TestOpenAIQuotaEstimatePreexistingQuotaWaitsForPositivePercentDelta(t *testing.T) {
+	readings := quotaEstimateReadings()
+	readings[0].CostUSD, readings[0].UsedPercent = 0, 45
+	readings[0].Workloads = map[string]float64{}
+	readings[1].CostUSD, readings[1].UsedPercent = 0.41, 45
+	readings[1].Workloads = map[string]float64{"gpt-6-astra": 0.41}
+	readings[2].CostUSD, readings[2].UsedPercent = 0.68, 46
+	readings[2].Workloads = map[string]float64{"gpt-6-astra": 0.68}
+
+	// Pre-existing 45% quota with $0 recorded must NOT produce a bogus $0.41/45% = $0.91 T.
+	waiting := EstimateOpenAIQuota(readings[:2], readings[1].QueryEnded)
+	require.Equal(t, "collecting", waiting.Status)
+	require.Equal(t, "no_growth", waiting.Reason)
+	require.Nil(t, waiting.TotalUSD)
+
+	// Immediately displays real incremental capacity on the very first +1% tick.
+	ready := EstimateOpenAIQuota(readings, readings[2].QueryEnded)
+	require.Equal(t, "ready", ready.Status)
+	require.NotNil(t, ready.TotalUSD)
+	require.InDelta(t, 68, *ready.TotalUSD, 1e-9)
+}
+
+func TestOpenAIQuotaEstimateBoundaryOverlapSmoothlyUpdatesLargeSpan(t *testing.T) {
+	readings := quotaEstimateReadings()
+	// Base at 45%/$0, clean sample at 52%/$4.90 ($70), then busy boundary_overlap at 55%/$6.60 ($66).
+	readings[0].UsedPercent, readings[0].CostUSD = 45, 0
+	readings[0].Workloads = map[string]float64{}
+	readings[1].UsedPercent, readings[1].CostUSD = 52, 4.9
+	readings[1].Workloads = map[string]float64{"gpt-6-astra": 4.9}
+	readings[2].UsedPercent, readings[2].CostUSD = 55, 6.6
+	readings[2].Workloads = map[string]float64{"gpt-6-astra": 6.6}
+	readings[2].Boundary = 1
+
+	got := EstimateOpenAIQuota(readings, readings[2].QueryEnded)
+	require.Equal(t, "ready", got.Status)
+	require.Equal(t, "boundary_overlap", got.Reason)
+	require.False(t, got.Historical)
+	require.NotNil(t, got.TotalUSD)
+	require.InDelta(t, 66, *got.TotalUSD, 1e-9)
+}
+
+func TestCodexWindowStatsStartResetJitterBuffer(t *testing.T) {
+	now := time.Date(2026, 11, 30, 17, 0, 0, 0, time.UTC)
+	reset := now.Add(4 * time.Hour)
+	idle := codexWindowStatsStart(&UsageProgress{Utilization: 0, ResetsAt: &reset}, 5*time.Hour, now)
+	require.Equal(t, reset.Add(-5*time.Hour), idle)
+	active := codexWindowStatsStart(&UsageProgress{Utilization: 12, ResetsAt: &reset}, 5*time.Hour, now)
+	require.Equal(t, reset.Add(-5*time.Hour-OpenAIQuotaObservationResetJitter), active)
 }

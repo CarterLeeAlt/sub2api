@@ -59,7 +59,7 @@ func TestAccountUsageOfficialQuotaUsesMemberPoolAndRetainedLedger(t *testing.T) 
 			now := time.Now().UTC().Truncate(time.Second)
 			fiveHourPresent := scenario != "no_five_hour" && scenario != "no_windows"
 			sevenDayPresent := scenario != "no_windows"
-			fiveHourStart := now.Add(-4 * time.Hour)
+			fiveHourStart := now.Add(-4*time.Hour - OpenAIQuotaObservationResetJitter)
 			sevenDayStart := now.Add(-6 * 24 * time.Hour)
 			parent := Account{ID: 11, Platform: PlatformOpenAI, Type: AccountTypeOAuth, Credentials: map[string]any{"chatgpt_account_id": "workspace", "chatgpt_user_id": "member"}}
 			account := parent

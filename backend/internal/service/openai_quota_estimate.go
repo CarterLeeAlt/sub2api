@@ -105,6 +105,7 @@ func EstimateOpenAIQuota(observations []OpenAIQuotaObservation, now time.Time) *
 	var base, previous, reliable, bandBase *OpenAIQuotaObservation
 	var historical *OpenAIQuotaEstimate
 	samples := 0
+	hasPreexistingUsage := false
 	type capacityBand struct{ lower, upper float64 }
 	var bands []capacityBand
 	// 不修改调用方的切片；同一查询起点只接受最新返回的一份观测。
@@ -127,6 +128,7 @@ func EstimateOpenAIQuota(observations []OpenAIQuotaObservation, now time.Time) *
 			}
 			base, reliable, samples = nil, nil, 0
 			bandBase, bands = nil, nil
+			hasPreexistingUsage = false
 			result.Reason = "window_changed"
 		}
 		previous = &current
@@ -156,8 +158,20 @@ func EstimateOpenAIQuota(observations []OpenAIQuotaObservation, now time.Time) *
 			if reason != "pending_usage" && reason != "boundary_overlap" {
 				base, reliable, samples = nil, nil, 0
 				bandBase, bands = nil, nil
-			} else if historical == nil && setOpenAIQuotaCapacity(result, current.CostUSD, current.UsedPercent) {
-				// 边界不确定的观测不参与配对，但已核实累计仍可给出带提示的初估。
+				hasPreexistingUsage = false
+			} else if reason == "boundary_overlap" && base != nil &&
+				current.Incomplete == base.Incomplete &&
+				current.CostUSD >= base.CostUSD && current.Requests >= base.Requests {
+				// 持续并发流量下已有干净基线且累计百分比增量 >= 3% 时，允许用当前增量动态刷新，
+				// 不覆写 base/reliable/bands，待下一次 boundary==0 干净采样自动精确校准。
+				percent, cost := current.UsedPercent-base.UsedPercent, current.CostUSD-base.CostUSD
+				if percent >= 3 && cost > 0 && setOpenAIQuotaCapacity(result, cost, percent) {
+					result.Reason = reason
+					result.Samples = samples + 1
+					result.SampleFrom, result.SampleTo = &base.QueryEnded, &current.QueryEnded
+				}
+			} else if historical == nil && !hasPreexistingUsage && setOpenAIQuotaCapacity(result, current.CostUSD, current.UsedPercent) {
+				// 边界不确定的观测不参与配对，但无已知存量缺口时仍可给出带提示的初估。
 				result.Reason = reason
 				result.SampleFrom, result.SampleTo = &current.QueryEnded, &current.QueryEnded
 				copy := *result
@@ -180,9 +194,12 @@ func EstimateOpenAIQuota(observations []OpenAIQuotaObservation, now time.Time) *
 			base, reliable = &copy, &copy
 			bandBase, bands = &copy, nil
 			samples = 1
+			if current.UsedPercent > 0 && current.CostUSD == 0 {
+				hasPreexistingUsage = true
+			}
 			result.Samples = samples
 			result.SampleFrom, result.SampleTo = &base.QueryEnded, &current.QueryEnded
-			if historical == nil && result.Reason != "incomplete_usage" && setOpenAIQuotaCapacity(result, current.CostUSD, current.UsedPercent) {
+			if historical == nil && !hasPreexistingUsage && result.Reason != "incomplete_usage" && setOpenAIQuotaCapacity(result, current.CostUSD, current.UsedPercent) {
 				result.Reason = "initial_estimate"
 				copy := *result
 				historical = &copy
@@ -203,7 +220,7 @@ func EstimateOpenAIQuota(observations []OpenAIQuotaObservation, now time.Time) *
 		}
 		if percent <= 0 || cost <= 0 {
 			result.Reason = "no_growth"
-			if historical == nil && setOpenAIQuotaCapacity(result, current.CostUSD, current.UsedPercent) {
+			if historical == nil && !hasPreexistingUsage && setOpenAIQuotaCapacity(result, current.CostUSD, current.UsedPercent) {
 				result.Reason = "initial_estimate"
 				result.SampleFrom = &current.QueryEnded
 				copy := *result

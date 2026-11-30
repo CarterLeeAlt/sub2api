@@ -17,7 +17,7 @@ import (
 	"github.com/tidwall/gjson"
 )
 
-func TestOpenAIImageToolMissingCacheKeepsKnownOutput(t *testing.T) {
+func TestOpenAIImageToolMissingCacheBillsKnownInputsAndOutput(t *testing.T) {
 	billing, ctx := consumptionPriceFixture(t)
 	gateway := &OpenAIGatewayService{billingService: billing}
 	usage, ok := extractOpenAIUsageFromJSONBytes([]byte(`{"usage":{"input_tokens":2720,"output_tokens":369},"tool_usage":{"image_gen":{"input_tokens":289,"input_tokens_details":{"text_tokens":289,"image_tokens":0},"output_tokens":515,"output_tokens_details":{"text_tokens":0,"image_tokens":515}}}}`))
@@ -25,13 +25,14 @@ func TestOpenAIImageToolMissingCacheKeepsKnownOutput(t *testing.T) {
 	result := &OpenAIForwardResult{Model: "gpt-6-astra", ImageToolModel: "gpt-image-2.5-sunburst", Usage: usage, UsageCompletedAt: time.Now(), UsageMemberIdentity: "member", ImageCount: 1}
 	entry := gateway.prepareOpenAIConsumption(ctx, result)
 	require.Len(t, entry.Parts, 2)
-	require.Equal(t, "incomplete", entry.Status)
-	require.InDelta(t, 515*30.0/1e6, entry.Parts[1].CostUSD, 1e-8, "known image output remains billable when cache input is unknown")
+	require.Equal(t, "complete", entry.Status)
+	wantToolCost := 289*5.0/1e6 + 515*30.0/1e6
+	require.InDelta(t, wantToolCost, entry.Parts[1].CostUSD, 1e-8, "omitted cached_tokens defaults to zero cache and bills known text input + image output")
 	main, err := billing.CalculateCostUnified(CostInput{Ctx: ctx, Model: result.Model, Tokens: usage.billingUsageTokens(), RateMultiplier: 1})
 	require.NoError(t, err)
 	sale, err := gateway.calculateOpenAIRecordUsageCost(ctx, result, &APIKey{}, []string{result.Model}, 1, 1, 1, 1, usage.billingUsageTokens(), "", nil, false, time.Now(), OpenAIImageBillingModeToken)
 	require.NoError(t, err)
-	require.InDelta(t, main.TotalCost+515*30.0/1e6, sale.TotalCost, 1e-8)
+	require.InDelta(t, main.TotalCost+wantToolCost, sale.TotalCost, 1e-8)
 }
 
 func TestOpenAIImageToolPartialUsageThroughHTTPForward(t *testing.T) {
@@ -60,8 +61,8 @@ func TestOpenAIImageToolPartialUsageThroughHTTPForward(t *testing.T) {
 				require.Equal(t, "missing", result.Usage.ImageTool.Fields["cached_tokens"])
 				require.Equal(t, 1, result.ImageCount)
 				entry := gateway.prepareOpenAIConsumption(ctx, result)
-				require.Equal(t, "incomplete", entry.Status)
-				require.InDelta(t, .01545, entry.Parts[1].CostUSD, 1e-8)
+				require.Equal(t, "complete", entry.Status)
+				require.InDelta(t, 289*5.0/1e6+515*30.0/1e6, entry.Parts[1].CostUSD, 1e-8)
 				cost, err := gateway.calculateOpenAIRecordUsageCost(ctx, result, &APIKey{}, []string{result.Model}, 1, 1, 1, 1, result.Usage.billingUsageTokens(), "", nil, false, time.Now(), OpenAIImageBillingModeToken)
 				require.NoError(t, err)
 				require.InDelta(t, .01545, cost.ImageOutputCost, 1e-8)
@@ -118,12 +119,12 @@ func TestOpenAIImageToolCostComponents(t *testing.T) {
 		complete            bool
 	}{
 		{"full", `,"cached_tokens":500,"cached_tokens_details":{"cached_text_tokens":100,"cached_image_tokens":400}`, `"output_tokens":600,"output_tokens_details":{"text_tokens":0,"image_tokens":600}`, .0226, true},
-		{"no_cache", "", `"output_tokens":600,"output_tokens_details":{"text_tokens":0,"image_tokens":600}`, .018, false},
+		{"no_cache", "", `"output_tokens":600,"output_tokens_details":{"text_tokens":0,"image_tokens":600}`, .0254, true},
 		{"zero_cache", `,"cached_tokens":0`, `"output_tokens":600,"output_tokens_details":{"text_tokens":0,"image_tokens":600}`, .0254, true},
 		{"partial_cache_detail", `,"cached_tokens_details":{"cached_text_tokens":100}`, `"output_tokens":600,"output_tokens_details":{"text_tokens":0,"image_tokens":600}`, .0186, false},
 		{"no_output_split", `,"cached_tokens":0`, `"output_tokens":600`, .0074, false},
 		{"derived_output_split", `,"cached_tokens":0`, `"output_tokens":600,"output_tokens_details":{"image_tokens":600}`, .0254, true},
-		{"text_and_image_output", "", `"output_tokens":650,"output_tokens_details":{"text_tokens":50,"image_tokens":600}`, .019, false},
+		{"text_and_image_output", "", `"output_tokens":650,"output_tokens_details":{"text_tokens":50,"image_tokens":600}`, .0264, true},
 		{"invalid_cache", `,"cached_tokens":-2`, `"output_tokens":600,"output_tokens_details":{"text_tokens":0,"image_tokens":600}`, .018, false},
 		{"conflicting_cache", `,"cached_tokens":900,"cached_tokens_details":{"cached_text_tokens":300,"cached_image_tokens":600}`, `"output_tokens":600,"output_tokens_details":{"text_tokens":0,"image_tokens":600}`, .018, false},
 		{"conflicting_output", `,"cached_tokens":0`, `"output_tokens":600,"output_tokens_details":{"text_tokens":1,"image_tokens":600}`, .0074, false},
@@ -239,7 +240,7 @@ func TestOpenAIImageToolFrozenEvidence(t *testing.T) {
 	require.NoError(t, json.Unmarshal(encoded, &restored))
 	require.Equal(t, "missing", restored.Parts[1].ToolUsage.Fields["cached_tokens"])
 	require.Equal(t, "derived", restored.Parts[1].ToolUsage.Fields["output_tokens_details.text_tokens"])
-	require.InDelta(t, .01545, restored.Parts[1].CostUSD, 1e-8)
+	require.InDelta(t, 289*5.0/1e6+515*30.0/1e6, restored.Parts[1].CostUSD, 1e-8)
 }
 
 func TestOpenAIImageToolSalesAndOfficialPricingTimes(t *testing.T) {

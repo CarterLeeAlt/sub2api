@@ -93,18 +93,24 @@ func (s *BillingService) calculateOpenAIImageToolCost(input CostInput, tool *ope
 		}
 		return true
 	}
+	// Upstream OpenAI image tool payloads omit cached_tokens and cached_tokens_details
+	// when prompt caching did not occur. Treat an all-missing cache block as 0 cached
+	// tokens while continuing to reject partial, invalid, or conflicting cache fields.
+	cacheOmitted := tool.Fields["cached_tokens"] == "missing" &&
+		tool.Fields["cached_tokens_details.cached_text_tokens"] == "missing" &&
+		tool.Fields["cached_tokens_details.cached_image_tokens"] == "missing"
 	components := []struct {
 		kind   string
 		count  int
 		known  bool
 		tokens UsageTokens
 	}{
-		{"text_input", tool.TextInputTokens - tool.CachedTextTokens, known("input_tokens", "input_tokens_details.text_tokens", "cached_tokens_details.cached_text_tokens"), UsageTokens{InputTokens: tool.TextInputTokens - tool.CachedTextTokens}},
-		{"image_input", tool.ImageInputTokens - tool.CachedImageTokens, known("input_tokens", "input_tokens_details.image_tokens", "cached_tokens_details.cached_image_tokens"), UsageTokens{InputTokens: tool.ImageInputTokens - tool.CachedImageTokens, ImageInputTokens: tool.ImageInputTokens - tool.CachedImageTokens}},
+		{"text_input", tool.TextInputTokens - tool.CachedTextTokens, known("input_tokens", "input_tokens_details.text_tokens") && (cacheOmitted || known("cached_tokens_details.cached_text_tokens")), UsageTokens{InputTokens: tool.TextInputTokens - tool.CachedTextTokens}},
+		{"image_input", tool.ImageInputTokens - tool.CachedImageTokens, known("input_tokens", "input_tokens_details.image_tokens") && (cacheOmitted || known("cached_tokens_details.cached_image_tokens")), UsageTokens{InputTokens: tool.ImageInputTokens - tool.CachedImageTokens, ImageInputTokens: tool.ImageInputTokens - tool.CachedImageTokens}},
 		{"text_output", tool.TextOutputTokens, known("output_tokens", "output_tokens_details.text_tokens"), UsageTokens{OutputTokens: tool.TextOutputTokens}},
 		{"image_output", tool.ImageOutputTokens, known("output_tokens", "output_tokens_details.image_tokens"), UsageTokens{OutputTokens: tool.ImageOutputTokens, ImageOutputTokens: tool.ImageOutputTokens}},
-		{"text_cache", tool.CachedTextTokens, known("input_tokens", "input_tokens_details.text_tokens", "cached_tokens_details.cached_text_tokens"), UsageTokens{CacheReadTokens: tool.CachedTextTokens}},
-		{"image_cache", tool.CachedImageTokens, known("input_tokens", "input_tokens_details.image_tokens", "cached_tokens_details.cached_image_tokens"), UsageTokens{CacheReadTokens: tool.CachedImageTokens, ImageCacheReadTokens: tool.CachedImageTokens}},
+		{"text_cache", tool.CachedTextTokens, known("input_tokens", "input_tokens_details.text_tokens") && (cacheOmitted || known("cached_tokens_details.cached_text_tokens")), UsageTokens{CacheReadTokens: tool.CachedTextTokens}},
+		{"image_cache", tool.CachedImageTokens, known("input_tokens", "input_tokens_details.image_tokens") && (cacheOmitted || known("cached_tokens_details.cached_image_tokens")), UsageTokens{CacheReadTokens: tool.CachedImageTokens, ImageCacheReadTokens: tool.CachedImageTokens}},
 	}
 	total := &CostBreakdown{BillingMode: string(BillingModeToken)}
 	details := make([]OpenAIConsumptionComponent, 0, len(components))

@@ -159,7 +159,7 @@
           :window-stats="usageInfo.seven_day.window_stats"
           :official-quota="usageInfo.seven_day.official_quota"
           :official-consumption="usageInfo.openai_consumption"
-          :estimated-total-cost="usageInfo.seven_day.official_quota?.total_usd ?? estimateWindowTotalCost(usageInfo.seven_day)"
+          :estimated-total-cost="openAISevenDayEstimatedTotalCost"
           :show-now-when-idle="true"
           :display-remaining="true"
           color="emerald"
@@ -738,6 +738,25 @@ const hasOpenAIUsageFallback = computed(() => {
 const hasOpenAIQuotaObservation = computed(() => {
   const windows = [usageInfo.value?.five_hour, usageInfo.value?.seven_day]
   return windows.some(window => window && !window.utilization_unknown)
+})
+
+const openAISevenDayEstimatedTotalCost = computed(() => {
+  const sevenDay = usageInfo.value?.seven_day
+  if (!sevenDay) return null
+  const official = sevenDay.official_quota
+  if (official?.total_usd != null) return official.total_usd
+  // 当官方独立账本已建立周期观测、只是等待存量百分比首次正增量（或存在未结边界）时，
+  // 不回退到 window_stats.cost / utilization，避免清理日志或存量账号闪出极低假 T。
+  if (
+    official &&
+    (official.reason === 'no_growth' ||
+      official.reason === 'incomplete_usage' ||
+      official.reason === 'pending_usage' ||
+      official.reason === 'boundary_overlap')
+  ) {
+    return null
+  }
+  return estimateWindowTotalCost(sevenDay)
 })
 
 function estimateWindowTotalCost(window?: AccountUsageInfo['seven_day']) {

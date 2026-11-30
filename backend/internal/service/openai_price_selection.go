@@ -356,6 +356,7 @@ func (s *OpenAIGatewayService) captureOpenAIUsage(ctx context.Context, c *gin.Co
 	}
 	if c != nil {
 		c.Set(openAIUsageCompletedAtKey, time.Time{})
+		clearOpenAIUpstreamRejectedWithoutUsage(c)
 	}
 	credential, err := resolveCredentialAccount(ctx, s.accountRepo, account)
 	if err != nil {
@@ -375,7 +376,8 @@ func (s *OpenAIGatewayService) captureOpenAIUsage(ctx context.Context, c *gin.Co
 	return ctx, func(result *OpenAIForwardResult) {
 		defer release()
 		defer func() {
-			s.finishOpenAIConsumption(invocationID, result, GetActualOpenAIUpstreamEndpoint(c) != "", credential)
+			attempted := GetActualOpenAIUpstreamEndpoint(c) != "" && !isOpenAIUpstreamRejectedWithoutUsage(c)
+			s.finishOpenAIConsumption(invocationID, result, attempted, credential)
 		}()
 		if result == nil {
 			return

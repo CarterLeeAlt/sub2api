@@ -190,6 +190,39 @@ func TestOpenAIConsumptionLifecycleOwnerLossReachesHTTP(t *testing.T) {
 	require.Equal(t, "unmetered", repo.finished[repo.started[0]])
 }
 
+func TestOpenAIConsumptionLifecycleHTTPRejectionWithoutUsageIsIgnored(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		passthrough bool
+		status      int
+		body        string
+	}{
+		{"normal_429_rate_limit", false, http.StatusTooManyRequests, `{"error":{"type":"rate_limit_error","message":"usage limit reached"}}`},
+		{"passthrough_429_rate_limit", true, http.StatusTooManyRequests, `{"error":{"type":"rate_limit_error","message":"usage limit reached"}}`},
+		{"normal_400_bad_request", false, http.StatusBadRequest, `{"error":{"type":"invalid_request_error","message":"bad input"}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := &consumptionLifecycleStub{}
+			upstream := &httpUpstreamRecorder{onRequest: func(req *http.Request) (*http.Response, error) {
+				return &http.Response{
+					StatusCode: tc.status,
+					Header:     http.Header{"Content-Type": {"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(tc.body)),
+				}, nil
+			}}
+			gateway := newOpenAIImageGenerationControlTestService(upstream)
+			gateway.usageLogRepo = repo
+			account := newOpenAIImageGenerationControlTestAccount()
+			account.Extra = map[string]any{"openai_passthrough": tc.passthrough}
+			c, _ := newOpenAIImageGenerationControlTestContext(true, tc.name)
+			_, err := gateway.Forward(t.Context(), c, account, []byte(`{"model":"gpt-5.4","input":"hello"}`))
+			require.Error(t, err)
+			require.Len(t, repo.started, 1)
+			require.Equal(t, "ignored", repo.finished[repo.started[0]], "upstream zero-usage HTTP rejection must not pollute unmetered/incomplete quota observations")
+		})
+	}
+}
+
 func TestOpenAIConsumptionLifecycleOwnerLossReachesWS(t *testing.T) {
 	for _, mode := range []string{"http_ws", "ingress_pool", "ingress_passthrough"} {
 		t.Run(mode, func(t *testing.T) {

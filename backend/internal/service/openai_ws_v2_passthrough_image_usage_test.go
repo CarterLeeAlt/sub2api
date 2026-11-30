@@ -107,8 +107,8 @@ func TestOpenAIWSPassthroughTurnResultCarriesImageUsage(t *testing.T) {
 		price := NewBillingService(cfg, nil)
 		entry := (&OpenAIGatewayService{billingService: price}).prepareOpenAIConsumption(withUpstreamPriceContext(t.Context(), PlatformOpenAI, "/v1/responses", time.Now(), price.OpenAIPriceSnapshot()), result)
 		require.NotNil(t, entry)
-		require.InDelta(t, 55*30.0/1e6, entry.Parts[1].CostUSD, 1e-8)
-		require.Equal(t, "tool_usage_incomplete", entry.Parts[1].Status)
+		require.InDelta(t, 100*5.0/1e6+900*8.0/1e6+55*30.0/1e6, entry.Parts[1].CostUSD, 1e-8)
+		require.Equal(t, "complete", entry.Parts[1].Status)
 	case <-time.After(5 * time.Second):
 		t.Fatal("passthrough turn result was not reported")
 	}

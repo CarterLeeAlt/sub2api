@@ -189,9 +189,19 @@ func TestOpenAIConsumptionMixedToolsAndMissingUsage(t *testing.T) {
 	require.Positive(t, entry.Parts[0].CostUSD)
 	require.Positive(t, entry.Parts[1].CostUSD)
 	require.InDelta(t, entry.Parts[0].CostUSD+entry.Parts[1].CostUSD, entry.CostUSD, 1e-10)
-	missing, ok := extractOpenAIUsageFromJSONBytes([]byte(strings.Replace(string(body), `,"cached_tokens":500,"cached_tokens_details":{"cached_image_tokens":400,"cached_text_tokens":100}`, "", 1)))
+	// Omitting the entire cache block (normal OpenAI zero-cache payload) is complete and bills all known inputs + outputs.
+	omittedCache, ok := extractOpenAIUsageFromJSONBytes([]byte(strings.Replace(string(body), `,"cached_tokens":500,"cached_tokens_details":{"cached_image_tokens":400,"cached_text_tokens":100}`, "", 1)))
 	require.True(t, ok)
-	result.Usage.ImageTool = missing.ImageTool
+	result.Usage.ImageTool = omittedCache.ImageTool
+	noCacheEntry := gateway.prepareOpenAIConsumption(ctx, result)
+	require.Equal(t, "complete", noCacheEntry.Status)
+	require.Equal(t, "complete", noCacheEntry.Parts[1].Status)
+	require.Greater(t, noCacheEntry.Parts[1].CostUSD, entry.Parts[1].CostUSD, "uncached inputs cost more than cached inputs")
+
+	// Partial cache (cached_tokens without details split) remains incomplete while still billing known output tokens.
+	partialCache, ok := extractOpenAIUsageFromJSONBytes([]byte(strings.Replace(string(body), `,"cached_tokens_details":{"cached_image_tokens":400,"cached_text_tokens":100}`, "", 1)))
+	require.True(t, ok)
+	result.Usage.ImageTool = partialCache.ImageTool
 	unknown := gateway.prepareOpenAIConsumption(ctx, result)
 	require.Equal(t, "incomplete", unknown.Status)
 	require.Equal(t, "tool_usage_incomplete", unknown.Parts[1].Status)

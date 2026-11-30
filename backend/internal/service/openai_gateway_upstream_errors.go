@@ -602,6 +602,9 @@ func (s *OpenAIGatewayService) handleErrorResponse(
 	requestedModel ...string,
 ) (*OpenAIForwardResult, error) {
 	body := s.readUpstreamErrorBody(resp, c)
+	if resp != nil && resp.StatusCode >= 400 && meteredOpenAIHTTPFailure(account, resp, body, "") == nil {
+		markOpenAIUpstreamRejectedWithoutUsage(c)
+	}
 	body = s.redactAgentIdentitySensitiveBody(ctx, account, body)
 
 	// cyber_policy 硬阻断：透传上游原始错误体给客户端（不重包成通用 502），不冷却账号。
@@ -862,6 +865,9 @@ func (s *OpenAIGatewayService) handleCompatErrorResponse(
 				forwardResult.UsageCompletedAt = completedAt
 				forwardResult.UsageCompletionUnknown = completedAt.IsZero()
 			}
+		}
+		if forwardResult == nil && forwardErr != nil && resp != nil && resp.StatusCode >= 400 {
+			markOpenAIUpstreamRejectedWithoutUsage(c)
 		}
 	}()
 	body = s.redactAgentIdentitySensitiveBody(context.Background(), account, body)

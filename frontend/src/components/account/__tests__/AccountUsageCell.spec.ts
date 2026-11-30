@@ -988,6 +988,37 @@ describe('AccountUsageCell', () => {
     }
   )
 
+  it.each(['no_growth', 'incomplete_usage', 'pending_usage', 'boundary_overlap'])(
+    'OpenAI 存量周期尚无增量（%s）时不回退为偏低累计假 T',
+    async (reason) => {
+      getUsage.mockResolvedValue({
+        seven_day: {
+          utilization: 45,
+          resets_at: null,
+          remaining_seconds: 0,
+          window_stats: { requests: 3, tokens: 1000, cost: 0.41, user_cost: 0.41 },
+          official_quota: {
+            status: 'collecting',
+            reason,
+            samples: 2,
+            percent_delta: 0,
+            cost_delta_usd: 0.41,
+            window_cost_usd: 0.41,
+            window_requests: 3,
+            incomplete_requests: 0
+          }
+        }
+      })
+      const wrapper = mount(AccountUsageCell, {
+        props: { account: makeAccount({ id: 6792, platform: 'openai', type: 'oauth' }) }
+      })
+      await flushPromises()
+      expect(wrapper.findComponent(UsageProgressBar).props('estimatedTotalCost')).toBeNull()
+      expect(wrapper.find('[data-test="estimated-total-cost"]').exists()).toBe(false)
+      wrapper.unmount()
+    }
+  )
+
   it.each([
     { id: 6801, utilization: 0, cost: 12 },
     { id: 6802, utilization: -1, cost: 12 },

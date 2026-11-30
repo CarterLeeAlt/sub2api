@@ -711,6 +711,7 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
 			_, responseErr := s.handleOpenAIImagesErrorResponse(upstreamCtx, resp, c, account, upstreamModel)
 			return failed, responseErr
 		}
+		markOpenAIUpstreamRejectedWithoutUsage(c)
 		upstreamMsg := strings.TrimSpace(extractUpstreamErrorMessage(respBody))
 		upstreamMsg = sanitizeUpstreamErrorMessage(upstreamMsg)
 		if isOpenAIImagesInsufficientBalance(respBody) {

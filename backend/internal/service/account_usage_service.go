@@ -1837,7 +1837,11 @@ func buildCodexUsageProgressFromExtra(extra map[string]any, window string, now t
 
 func codexWindowStatsStart(progress *UsageProgress, fallbackWindow time.Duration, now time.Time) time.Time {
 	if progress != nil && progress.ResetsAt != nil && now.Before(*progress.ResetsAt) {
-		return progress.ResetsAt.Add(-fallbackWindow)
+		start := progress.ResetsAt.Add(-fallbackWindow)
+		if fallbackWindow == 5*time.Hour && progress.Utilization > 0 {
+			start = start.Add(-OpenAIQuotaObservationResetJitter)
+		}
+		return start
 	}
 	return now.Add(-fallbackWindow)
 }
