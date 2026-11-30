@@ -746,18 +746,8 @@ const openAISevenDayEstimatedTotalCost = computed(() => {
   const sevenDay = usageInfo.value?.seven_day
   if (!sevenDay) return null
   const official = sevenDay.official_quota
-  if (official?.total_usd != null) return official.total_usd
-  // 当官方独立账本已建立周期观测、只是等待存量百分比首次正增量（或存在未结边界）时，
-  // 不回退到 window_stats.cost / utilization，避免清理日志或存量账号闪出极低假 T。
-  if (
-    official &&
-    (official.reason === 'no_growth' ||
-      official.reason === 'incomplete_usage' ||
-      official.reason === 'pending_usage' ||
-      official.reason === 'boundary_overlap')
-  ) {
-    return null
-  }
+  // 官方独立账本负责估算；缺少金额表示仍在采样，不能由日志费用推算。
+  if (official) return official.total_usd ?? null
   return estimateWindowTotalCost(sevenDay)
 })
 

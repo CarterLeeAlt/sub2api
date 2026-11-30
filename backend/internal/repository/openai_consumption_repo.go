@@ -190,9 +190,12 @@ func pruneOpenAIConsumption(ctx context.Context, db *sql.DB) error {
 
 // 候选读取不取行锁；先按成员排序取得事务锁，再锁住并重验候选。
 // invocation 与明细共用这一路径，避免与结算的成员→行锁顺序形成循环等待。
+// 明细先归档时，账本金额转存至 invocation.consumption；调用先归档时，
+// 边界证据已由 invocation 写入观测，关联明细（invocation_id 非空）不再重复计入边界。
 func archiveOpenAIConsumptionBatch(ctx context.Context, db *sql.DB, invocations bool) (int64, error) {
-	selectSQL := `SELECT request_id,api_key_id,member_identity FROM openai_consumption
+	selectSQL := `SELECT request_id,api_key_id,member_identity FROM openai_consumption c
 	 WHERE recorded_at < now()-interval '90 days' AND completed_at < now()-interval '90 days'
+	 AND NOT EXISTS(SELECT 1 FROM openai_consumption_invocations i WHERE i.id=c.invocation_id AND i.status IN ('pending','awaiting','unmetered'))
 	 ORDER BY recorded_at,request_id,api_key_id LIMIT 1000`
 	if invocations {
 		selectSQL = `SELECT id,0::bigint,member_identity FROM openai_consumption_invocations
@@ -246,32 +249,51 @@ func archiveOpenAIConsumptionBatch(ctx context.Context, db *sql.DB, invocations 
 	 SELECT c.* FROM openai_consumption c JOIN unnest($1::text[],$2::bigint[],$3::text[]) AS wanted(id,api_key_id,member_identity)
 	 ON c.request_id=wanted.id AND c.api_key_id=wanted.api_key_id AND c.member_identity=wanted.member_identity
 	 WHERE c.recorded_at < now()-interval '90 days' AND c.completed_at < now()-interval '90 days'
+	 AND NOT EXISTS(SELECT 1 FROM openai_consumption_invocations i WHERE i.id=c.invocation_id AND i.status IN ('pending','awaiting','unmetered'))
 	 ORDER BY c.request_id,c.api_key_id FOR UPDATE OF c
+	), transferred AS (
+	 UPDATE openai_consumption_invocations i SET consumption=COALESCE(i.consumption,'{}'::jsonb) ||
+	 jsonb_build_object('quota_boundary_cost_usd',c.cost_usd,'quota_boundary_cost_unknown',c.status<>'complete')
+	 FROM expired c WHERE i.id=c.invocation_id AND i.member_identity=c.member_identity AND i.pool=c.pool AND i.status='settled'
+	 RETURNING i.id
 	), effects AS (
 	 SELECT o.member_identity,o.pool,o.window_kind,o.generation,
 	 COUNT(*) FILTER(WHERE (c.detail->>'pricing_at')::timestamptz <= o.query_ended AND c.completed_at >= o.query_started) AS boundary,
+	 COALESCE(SUM(c.cost_usd) FILTER(WHERE (c.detail->>'pricing_at')::timestamptz <= o.query_ended AND c.completed_at >= o.query_started),0) AS boundary_cost_usd,
+	 COALESCE(BOOL_OR(c.status<>'complete') FILTER(WHERE (c.detail->>'pricing_at')::timestamptz <= o.query_ended AND c.completed_at >= o.query_started),FALSE) AS boundary_cost_unknown,
 	 BOOL_OR(c.detail->>'pricing_at' IS NULL OR (c.detail->>'pricing_at')::timestamptz > c.completed_at) AS unverified
 	 FROM expired c JOIN openai_quota_observations o ON o.member_identity=c.member_identity AND o.pool=c.pool
-	 WHERE c.invocation_id IS NULL AND c.completed_at >= LEAST(o.period_start,o.query_started)
+	 WHERE c.invocation_id IS NULL
+	 AND c.completed_at >= LEAST(o.period_start,o.query_started)
 	 AND (c.detail->>'pricing_at' IS NULL OR (c.detail->>'pricing_at')::timestamptz <= o.query_ended)
 	 GROUP BY o.member_identity,o.pool,o.window_kind,o.generation
 	), preserved AS (
-	 UPDATE openai_quota_observations o SET reading=jsonb_set(
-	 jsonb_set(o.reading,'{boundary}',to_jsonb(COALESCE((o.reading->>'boundary')::bigint,0)+e.boundary)),
-	 '{verified}',CASE WHEN e.unverified THEN 'false'::jsonb ELSE o.reading->'verified' END)
+	 UPDATE openai_quota_observations o SET reading=o.reading || jsonb_build_object(
+	 'boundary',COALESCE((o.reading->>'boundary')::bigint,0)+e.boundary,
+	 'boundary_cost_usd',COALESCE((o.reading->>'boundary_cost_usd')::numeric,0)+e.boundary_cost_usd,
+	 'boundary_cost_unknown',COALESCE((o.reading->>'boundary_cost_unknown')::boolean,FALSE) OR e.boundary_cost_unknown
+	 OR (COALESCE((o.reading->>'boundary')::bigint,0)>0 AND o.reading->>'boundary_cost_usd' IS NULL),
+	 'verified',CASE WHEN e.unverified THEN 'false'::jsonb ELSE o.reading->'verified' END)
 	 FROM effects e WHERE (o.member_identity,o.pool,o.window_kind,o.generation)=(e.member_identity,e.pool,e.window_kind,e.generation)
 	 RETURNING o.generation
 	) DELETE FROM openai_consumption c USING expired e WHERE c.request_id=e.request_id AND c.api_key_id=e.api_key_id`
 	if invocations {
 		archiveSQL = `WITH expired AS MATERIALIZED (
-		 SELECT i.* FROM openai_consumption_invocations i JOIN unnest($1::text[],$2::bigint[],$3::text[]) AS wanted(id,api_key_id,member_identity)
+		 SELECT i.*,
+		 CASE WHEN c.request_id IS NOT NULL THEN c.cost_usd ELSE (i.consumption->>'quota_boundary_cost_usd')::numeric END AS boundary_cost_usd,
+		 i.status<>'settled' OR CASE WHEN c.request_id IS NOT NULL THEN c.status<>'complete'
+		 ELSE i.consumption->>'quota_boundary_cost_usd' IS NULL OR COALESCE((i.consumption->>'quota_boundary_cost_unknown')::boolean,TRUE) END AS boundary_cost_unknown
+		 FROM openai_consumption_invocations i JOIN unnest($1::text[],$2::bigint[],$3::text[]) AS wanted(id,api_key_id,member_identity)
 		 ON i.id=wanted.id AND i.member_identity=wanted.member_identity
+		 LEFT JOIN openai_consumption c ON c.invocation_id=i.id AND c.member_identity=i.member_identity AND c.pool=i.pool
 		 WHERE i.started_at < now()-interval '90 days' AND (i.finished_at IS NULL OR i.finished_at < now()-interval '90 days')
 		 AND i.status NOT IN ('pending','awaiting') AND NOT(i.status='unmetered' AND i.consumption IS NOT NULL)
 		 ORDER BY i.id FOR UPDATE OF i
 		), effects AS (
 		 SELECT o.member_identity,o.pool,o.window_kind,o.generation,
 		 COUNT(*) FILTER(WHERE i.status IN ('settled','unmetered') AND i.finished_at >= o.query_started) AS boundary,
+		 COALESCE(SUM(i.boundary_cost_usd) FILTER(WHERE i.status IN ('settled','unmetered') AND i.finished_at >= o.query_started),0) AS boundary_cost_usd,
+		 COALESCE(BOOL_OR(i.boundary_cost_unknown) FILTER(WHERE i.status IN ('settled','unmetered') AND i.finished_at >= o.query_started),FALSE) AS boundary_cost_unknown,
 		 COUNT(*) FILTER(WHERE i.status IN ('pending','awaiting')) AS pending,
 		 COUNT(*) FILTER(WHERE i.status='unmetered' AND i.finished_at >= o.period_start AND i.finished_at <= o.query_started) AS incomplete,
 		 BOOL_OR(i.status IN ('pending','awaiting') OR i.finished_at IS NULL OR i.finished_at < i.started_at) AS unverified
@@ -282,10 +304,13 @@ func archiveOpenAIConsumptionBatch(ctx context.Context, db *sql.DB, invocations 
 		 GROUP BY o.member_identity,o.pool,o.window_kind,o.generation
 		), preserved AS (
 		 UPDATE openai_quota_observations o SET incomplete=o.incomplete+e.incomplete,
-		 reading=jsonb_set(jsonb_set(jsonb_set(o.reading,
-		 '{boundary}',to_jsonb(COALESCE((o.reading->>'boundary')::bigint,0)+e.boundary)),
-		 '{pending}',to_jsonb(COALESCE((o.reading->>'pending')::bigint,0)+e.pending)),
-		 '{verified}',CASE WHEN e.unverified THEN 'false'::jsonb ELSE o.reading->'verified' END)
+		 reading=o.reading || jsonb_build_object(
+		 'boundary',COALESCE((o.reading->>'boundary')::bigint,0)+e.boundary,
+		 'boundary_cost_usd',COALESCE((o.reading->>'boundary_cost_usd')::numeric,0)+e.boundary_cost_usd,
+		 'boundary_cost_unknown',COALESCE((o.reading->>'boundary_cost_unknown')::boolean,FALSE) OR e.boundary_cost_unknown
+		 OR (COALESCE((o.reading->>'boundary')::bigint,0)>0 AND o.reading->>'boundary_cost_usd' IS NULL),
+		 'pending',COALESCE((o.reading->>'pending')::bigint,0)+e.pending,
+		 'verified',CASE WHEN e.unverified THEN 'false'::jsonb ELSE o.reading->'verified' END)
 		 FROM effects e WHERE (o.member_identity,o.pool,o.window_kind,o.generation)=(e.member_identity,e.pool,e.window_kind,e.generation)
 		 RETURNING o.generation
 		) DELETE FROM openai_consumption_invocations i USING expired e WHERE i.id=e.id`

@@ -351,12 +351,13 @@ func TestOpenAIConsumptionArchiveHistoricalPeriodFallback(t *testing.T) {
 			idle, err := f.repo.GetOpenAIQuotaEstimates(t.Context(), f.member, "main", now)
 			require.NoError(t, err)
 			require.NotNil(t, idle["7d"], "空闲数月也应读取最近一个历史周期")
-			require.True(t, idle["7d"].Historical)
 			require.Equal(t, "observation_stale", idle["7d"].Reason)
-			require.NotNil(t, idle["7d"].TotalUSD)
 			if quality == "跨边界" || quality == "无法确定终态" {
-				require.InDelta(t, 4.0/48*100, *idle["7d"].TotalUSD, 1e-10)
+				require.False(t, idle["7d"].Historical)
+				require.Nil(t, idle["7d"].TotalUSD, "历史样本全部缺少可靠边界金额时不产生容量")
 			} else {
+				require.True(t, idle["7d"].Historical)
+				require.NotNil(t, idle["7d"].TotalUSD)
 				require.InDelta(t, 50, *idle["7d"].TotalUSD, 1e-10)
 			}
 			// 新周期仅有一个可靠样本，从可比历史中读取容量及原始样本跨度。
@@ -365,15 +366,20 @@ func TestOpenAIConsumptionArchiveHistoricalPeriodFallback(t *testing.T) {
 			got, err := f.repo.GetOpenAIQuotaEstimates(t.Context(), f.member, "main", at.Add(time.Second))
 			require.NoError(t, err)
 			if quality == "无法确定终态" {
-				require.True(t, got["7d"].Historical)
+				require.False(t, got["7d"].Historical)
 				require.Equal(t, "pending_usage", got["7d"].Reason)
-				require.Equal(t, idle["7d"].TotalUSD, got["7d"].TotalUSD)
+				require.Nil(t, got["7d"].TotalUSD)
 				return
 			}
-			require.True(t, got["7d"].Historical)
-			require.NotNil(t, got["7d"].TotalUSD)
-			require.Equal(t, idle["7d"].TotalUSD, got["7d"].TotalUSD)
-			require.Equal(t, idle["7d"].SampleTo, got["7d"].SampleTo)
+			if quality == "跨边界" {
+				require.False(t, got["7d"].Historical)
+				require.Nil(t, got["7d"].TotalUSD)
+			} else {
+				require.True(t, got["7d"].Historical)
+				require.NotNil(t, got["7d"].TotalUSD)
+				require.Equal(t, idle["7d"].TotalUSD, got["7d"].TotalUSD)
+				require.Equal(t, idle["7d"].SampleTo, got["7d"].SampleTo)
+			}
 			require.Zero(t, got["7d"].WindowCostUSD)
 			// 新周期两次正增量直接生成容量，不因另一模型重新等待样本。
 			cmd := consumptionCommand("current-other-model")

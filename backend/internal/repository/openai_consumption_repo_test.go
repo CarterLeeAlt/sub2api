@@ -262,9 +262,15 @@ func TestOpenAIQuotaObservationsAnchorJitterBeforeCountingConsumption(t *testing
 				require.True(t, reading.ResetAt.Equal(persistedReset))
 				before, err := repo.GetOpenAIQuotaEstimates(t.Context(), member, "main", at.Add(time.Second))
 				require.NoError(t, err)
-				require.Equal(t, "ready", before[window].Status)
 				require.Equal(t, i+1, before[window].Samples)
-				require.InDelta(t, 100.5, *before[window].TotalUSD, 1e-9)
+				if i == 0 {
+					require.Equal(t, "collecting", before[window].Status)
+					require.Equal(t, "insufficient_samples", before[window].Reason)
+					require.Nil(t, before[window].TotalUSD)
+				} else {
+					require.Equal(t, "ready", before[window].Status)
+					require.InDelta(t, 100.5, *before[window].TotalUSD, 1e-9)
+				}
 				_, err = db.Exec(`INSERT INTO usage_logs(request_id) VALUES('jitter-receipt'); DELETE FROM usage_logs`)
 				require.NoError(t, err)
 				after, err := repo.GetOpenAIQuotaEstimates(t.Context(), member, "main", at.Add(time.Second))

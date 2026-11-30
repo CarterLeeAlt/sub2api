@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/shopspring/decimal"
 )
 
 const openAIConsumptionMemberLockPrefix = "openai-consumption:"
@@ -72,7 +73,7 @@ func insertOpenAIQuotaObservations(ctx context.Context, exec sqlExecutor, identi
 		FROM openai_consumption c WHERE c.member_identity=$1 AND c.pool=$2 AND c.completed_at >= $7 AND c.completed_at <= $5
 		ON CONFLICT(member_identity,pool,window_kind,generation) DO UPDATE
 		SET reading=jsonb_set(o.reading,'{verified}','false'::jsonb)
-		WHERE (o.reading-'boundary'-'pending'-'verified') IS DISTINCT FROM (EXCLUDED.reading-'boundary'-'pending'-'verified')
+		WHERE (o.reading-'boundary'-'boundary_cost_usd'-'boundary_cost_unknown'-'pending'-'verified') IS DISTINCT FROM (EXCLUDED.reading-'boundary'-'boundary_cost_usd'-'boundary_cost_unknown'-'pending'-'verified')
 		 OR NOT COALESCE((EXCLUDED.reading->>'verified')::boolean,FALSE)`, observation.MemberIdentity, observation.Pool, observation.Window, observation.QueryEnded.UTC().Format(time.RFC3339Nano), observation.QueryStarted, observation.QueryEnded, observation.PeriodStart, observation.ResetAt, string(data))
 		if err != nil {
 			return err
@@ -299,6 +300,18 @@ func recoverOpenAIConsumption(ctx context.Context, db *sql.DB) error {
 }
 
 func (r *usageLogRepository) GetOpenAIQuotaEstimates(ctx context.Context, member, pool string, now time.Time) (map[string]*service.OpenAIQuotaEstimate, error) {
+	groups, err := r.getOpenAIQuotaObservations(ctx, member, pool, now)
+	if err != nil {
+		return nil, err
+	}
+	result := make(map[string]*service.OpenAIQuotaEstimate, len(groups))
+	for window, readings := range groups {
+		result[window] = service.EstimateOpenAIQuota(readings, now)
+	}
+	return result, nil
+}
+
+func (r *usageLogRepository) getOpenAIQuotaObservations(ctx context.Context, member, pool string, now time.Time) (map[string][]service.OpenAIQuotaObservation, error) {
 	// 单条 SQL 使累计与调用状态共享 MVCC 快照；排序时间数组避免逐观测扫描全部请求。
 	// 最近 30 天之外，每个窗口只补最近一个历史周期；启动更早但跨入范围的调用也须纳入。
 	rows, err := r.sql.QueryContext(ctx, `WITH history_anchor AS MATERIALIZED (
@@ -321,31 +334,50 @@ func (r *usageLogRepository) GetOpenAIQuotaEstimates(ctx context.Context, member
 	), bounds AS (
 	 SELECT MIN(LEAST(period_start,query_started)) AS started,MAX(query_ended) AS ended FROM observations
 	)
-	 SELECT 'observation',o.reading,o.cost_usd,o.requests,o.incomplete,o.workloads FROM observations o
-	 UNION ALL SELECT 'invocation',jsonb_build_object('started_at',i.started_at,'finished_at',i.finished_at,'status',i.status),0,0,0,'{}'::jsonb
+	 SELECT 'observation',o.reading,o.cost_usd,o.requests,o.incomplete,o.workloads,o.period_start,o.query_started,o.query_ended FROM observations o
+	 UNION ALL SELECT 'invocation',jsonb_build_object('started_at',i.started_at,'finished_at',i.finished_at,'status',i.status,
+	 'cost_usd',CASE WHEN c.request_id IS NOT NULL THEN c.cost_usd ELSE (i.consumption->>'quota_boundary_cost_usd')::numeric END,
+	 'cost_unknown',i.status<>'settled' OR CASE WHEN c.request_id IS NOT NULL THEN c.status<>'complete'
+	 ELSE COALESCE((i.consumption->>'quota_boundary_cost_unknown')::boolean,TRUE) END),0,0,0,'{}'::jsonb,NULL::timestamptz,NULL::timestamptz,NULL::timestamptz
 	 FROM openai_consumption_invocations i CROSS JOIN bounds b
+	 LEFT JOIN openai_consumption c ON c.invocation_id=i.id AND c.member_identity=i.member_identity AND c.pool=i.pool
 	 WHERE i.member_identity=$1 AND i.pool IN($2,'all') AND i.status<>'ignored' AND i.started_at <= b.ended AND (i.finished_at IS NULL OR i.finished_at >= b.started)
-	 UNION ALL SELECT 'invocation',jsonb_build_object('started_at',c.detail->>'pricing_at','finished_at',c.completed_at,'status','settled'),0,0,0,'{}'::jsonb
+	 UNION ALL SELECT 'invocation',jsonb_build_object('started_at',(c.detail->>'pricing_at')::timestamptz,'finished_at',c.completed_at,'status','settled',
+	 'cost_usd',c.cost_usd,'cost_unknown',c.status<>'complete'),0,0,0,'{}'::jsonb,NULL::timestamptz,NULL::timestamptz,NULL::timestamptz
 	 FROM openai_consumption c CROSS JOIN bounds b
 	 WHERE c.member_identity=$1 AND c.pool=$2 AND c.invocation_id IS NULL AND c.completed_at >= b.started AND (c.detail->>'pricing_at')::timestamptz <= b.ended`, member, pool, now.Add(-30*24*time.Hour), now, service.OpenAIQuotaObservationResetJitter.Seconds())
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
+	type observationBounds struct {
+		periodStart, queryStarted, queryEnded time.Time
+		archivedBoundaryCost                  decimal.Decimal
+	}
 	groups := map[string][]service.OpenAIQuotaObservation{}
-	var pending, pendingFinishes, starts, finishes, unknown []time.Time
+	groupBounds := map[string][]observationBounds{}
+	var pending, pendingFinishes, unknown []time.Time
+	type boundaryPoint struct {
+		at      time.Time
+		cost    decimal.Decimal
+		unknown int64
+	}
+	var starts, finishes []boundaryPoint
 	for rows.Next() {
 		var data, mix []byte
 		var kind string
 		var reading service.OpenAIQuotaObservation
-		if err := rows.Scan(&kind, &data, &reading.CostUSD, &reading.Requests, &reading.Incomplete, &mix); err != nil {
+		var periodStart, queryStarted, queryEnded sql.NullTime
+		if err := rows.Scan(&kind, &data, &reading.CostUSD, &reading.Requests, &reading.Incomplete, &mix, &periodStart, &queryStarted, &queryEnded); err != nil {
 			return nil, err
 		}
 		if kind == "invocation" {
 			var invocation struct {
-				StartedAt  time.Time  `json:"started_at"`
-				FinishedAt *time.Time `json:"finished_at"`
-				Status     string     `json:"status"`
+				StartedAt   time.Time        `json:"started_at"`
+				FinishedAt  *time.Time       `json:"finished_at"`
+				Status      string           `json:"status"`
+				CostUSD     *decimal.Decimal `json:"cost_usd"`
+				CostUnknown bool             `json:"cost_unknown"`
 			}
 			if err := json.Unmarshal(data, &invocation); err != nil {
 				return nil, err
@@ -359,30 +391,74 @@ func (r *usageLogRepository) GetOpenAIQuotaEstimates(ctx context.Context, member
 					pendingFinishes = append(pendingFinishes, *invocation.FinishedAt)
 				}
 			} else if invocation.FinishedAt != nil {
-				starts = append(starts, invocation.StartedAt)
-				finishes = append(finishes, *invocation.FinishedAt)
+				point := boundaryPoint{at: invocation.StartedAt}
+				if invocation.CostUSD != nil {
+					point.cost = *invocation.CostUSD
+				}
+				if invocation.Status == "unmetered" || invocation.CostUSD == nil || invocation.CostUnknown {
+					point.unknown = 1
+				}
+				starts = append(starts, point)
+				point.at = *invocation.FinishedAt
+				finishes = append(finishes, point)
 				if invocation.Status == "unmetered" {
 					unknown = append(unknown, *invocation.FinishedAt)
 				}
 			}
 			continue
 		}
-		var metadata service.OpenAIQuotaObservation
-		if err := json.Unmarshal(data, &metadata); err != nil {
+		var persisted struct {
+			service.OpenAIQuotaObservation
+			BoundaryCostUSD *decimal.Decimal `json:"boundary_cost_usd"`
+		}
+		if err := json.Unmarshal(data, &persisted); err != nil {
 			return nil, err
+		}
+		metadata := persisted.OpenAIQuotaObservation
+		var archivedBoundaryCost decimal.Decimal
+		if persisted.BoundaryCostUSD != nil {
+			archivedBoundaryCost = *persisted.BoundaryCostUSD
+		} else if metadata.Boundary > 0 {
+			// 旧归档只保留次数时，不能将缺失金额解释为已知的零金额。
+			metadata.BoundaryCostUnknown = true
 		}
 		metadata.CostUSD, metadata.Requests, metadata.Incomplete = reading.CostUSD, reading.Requests, reading.Incomplete
 		if err := json.Unmarshal(mix, &metadata.Workloads); err != nil {
 			return nil, err
 		}
 		groups[metadata.Window] = append(groups[metadata.Window], metadata)
+		// 区间判定统一采用 PostgreSQL 列里的微秒时间，与归档 SQL 保持完全一致。
+		bounds := observationBounds{
+			periodStart:          metadata.PeriodStart,
+			queryStarted:         metadata.QueryStarted,
+			queryEnded:           metadata.QueryEnded,
+			archivedBoundaryCost: archivedBoundaryCost,
+		}
+		if periodStart.Valid {
+			bounds.periodStart = periodStart.Time.UTC()
+		}
+		if queryStarted.Valid {
+			bounds.queryStarted = queryStarted.Time.UTC()
+		}
+		if queryEnded.Valid {
+			bounds.queryEnded = queryEnded.Time.UTC()
+		}
+		groupBounds[metadata.Window] = append(groupBounds[metadata.Window], bounds)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	result := map[string]*service.OpenAIQuotaEstimate{}
-	for _, times := range [][]time.Time{pending, pendingFinishes, starts, finishes, unknown} {
+	for _, times := range [][]time.Time{pending, pendingFinishes, unknown} {
 		sort.Slice(times, func(i, j int) bool { return times[i].Before(times[j]) })
+	}
+	// 起点与终点分别形成费用和未知次数的前缀和；每个观测只需二分查找。
+	// 金额沿用账本十进制精度，避免两项大额前缀相减吞掉微小边界费用。
+	for _, points := range [][]boundaryPoint{starts, finishes} {
+		sort.Slice(points, func(i, j int) bool { return points[i].at.Before(points[j].at) })
+		for i := 1; i < len(points); i++ {
+			points[i].cost = points[i].cost.Add(points[i-1].cost)
+			points[i].unknown += points[i-1].unknown
+		}
 	}
 	before := func(times []time.Time, at time.Time) int {
 		return sort.Search(len(times), func(i int) bool { return !times[i].Before(at) })
@@ -390,16 +466,28 @@ func (r *usageLogRepository) GetOpenAIQuotaEstimates(ctx context.Context, member
 	through := func(times []time.Time, at time.Time) int {
 		return sort.Search(len(times), func(i int) bool { return times[i].After(at) })
 	}
+	prefix := func(points []boundaryPoint, n int) boundaryPoint {
+		if n == 0 {
+			return boundaryPoint{}
+		}
+		return points[n-1]
+	}
 	for window, readings := range groups {
+		boundsList := groupBounds[window]
 		for i := range readings {
 			reading := &readings[i]
-			reading.Pending += int64(max(through(pending, reading.QueryEnded)-before(pendingFinishes, reading.PeriodStart), 0))
-			reading.Boundary += int64(max(through(starts, reading.QueryEnded)-before(finishes, reading.QueryStarted), 0))
-			reading.Incomplete += int64(max(through(unknown, reading.QueryStarted)-before(unknown, reading.PeriodStart), 0))
+			bounds := boundsList[i]
+			reading.Pending += int64(max(through(pending, bounds.queryEnded)-before(pendingFinishes, bounds.periodStart), 0))
+			started := sort.Search(len(starts), func(i int) bool { return starts[i].at.After(bounds.queryEnded) })
+			finished := sort.Search(len(finishes), func(i int) bool { return !finishes[i].at.Before(bounds.queryStarted) })
+			startPrefix, finishPrefix := prefix(starts, started), prefix(finishes, finished)
+			reading.Boundary += int64(max(started-finished, 0))
+			reading.BoundaryCostUSD = bounds.archivedBoundaryCost.Add(startPrefix.cost.Sub(finishPrefix.cost)).InexactFloat64()
+			reading.BoundaryCostUnknown = reading.BoundaryCostUnknown || startPrefix.unknown > finishPrefix.unknown
+			reading.Incomplete += int64(max(through(unknown, bounds.queryStarted)-before(unknown, bounds.periodStart), 0))
 		}
-		result[window] = service.EstimateOpenAIQuota(readings, now)
 	}
-	return result, nil
+	return groups, nil
 }
 
 func (r *accountRepository) HasRecentOpenAIConsumption(ctx context.Context, member string, since time.Time) (bool, error) {

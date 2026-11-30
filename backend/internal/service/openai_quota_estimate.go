@@ -13,25 +13,27 @@ const OpenAIQuotaObservationResetJitter = 5 * time.Second
 // OpenAIQuotaObservation 将 WHAM 观测与 QueryStarted 前完成的消耗配对，
 // QueryEnded 保留查询期间的不确定边界。
 type OpenAIQuotaObservation struct {
-	MemberIdentity string             `json:"member_identity"`
-	Pool           string             `json:"pool"`
-	Window         string             `json:"window"`
-	Present        bool               `json:"present"`
-	QueryStarted   time.Time          `json:"query_started"`
-	QueryEnded     time.Time          `json:"query_ended"`
-	ResetAt        time.Time          `json:"reset_at"`
-	PeriodStart    time.Time          `json:"period_start"`
-	WindowSeconds  int                `json:"window_seconds"`
-	Plan           string             `json:"plan"`
-	ResetMarker    string             `json:"reset_marker"`
-	UsedPercent    float64            `json:"used_percent"`
-	Verified       bool               `json:"verified"`
-	CostUSD        float64            `json:"cost_usd"`
-	Requests       int64              `json:"requests"`
-	Incomplete     int64              `json:"incomplete"`
-	Pending        int64              `json:"pending"`
-	Boundary       int64              `json:"boundary"`
-	Workloads      map[string]float64 `json:"workloads"`
+	MemberIdentity      string             `json:"member_identity"`
+	Pool                string             `json:"pool"`
+	Window              string             `json:"window"`
+	Present             bool               `json:"present"`
+	QueryStarted        time.Time          `json:"query_started"`
+	QueryEnded          time.Time          `json:"query_ended"`
+	ResetAt             time.Time          `json:"reset_at"`
+	PeriodStart         time.Time          `json:"period_start"`
+	WindowSeconds       int                `json:"window_seconds"`
+	Plan                string             `json:"plan"`
+	ResetMarker         string             `json:"reset_marker"`
+	UsedPercent         float64            `json:"used_percent"`
+	Verified            bool               `json:"verified"`
+	CostUSD             float64            `json:"cost_usd"`
+	Requests            int64              `json:"requests"`
+	Incomplete          int64              `json:"incomplete"`
+	Pending             int64              `json:"pending"`
+	Boundary            int64              `json:"boundary"`
+	BoundaryCostUSD     float64            `json:"boundary_cost_usd"`
+	BoundaryCostUnknown bool               `json:"boundary_cost_unknown"`
+	Workloads           map[string]float64 `json:"workloads"`
 }
 
 type OpenAIQuotaEstimate struct {
@@ -74,23 +76,31 @@ func quotaWorkloadDelta(a, b OpenAIQuotaObservation) (map[string]float64, bool) 
 	return mix, true
 }
 
-func setOpenAIQuotaCapacity(result *OpenAIQuotaEstimate, cost, percent float64) bool {
+func setOpenAIQuotaCapacity(result *OpenAIQuotaEstimate, cost, percent, boundaryFrom, boundaryTo float64) bool {
 	if cost <= 0 || percent <= 0 {
 		return false
 	}
-	total, lower := cost/percent*100, cost/(percent+1)*100
-	if !finiteQuotaNumber(total) || !finiteQuotaNumber(lower) {
+	total := cost / percent * 100
+	lower := math.Max(0, cost-boundaryFrom) / (percent + 1) * 100
+	upperCost := cost + boundaryTo
+	if !finiteQuotaNumber(total) || !finiteQuotaNumber(lower) || !finiteQuotaNumber(upperCost) {
 		result.Reason = "unverified_observation"
 		return false
 	}
-	result.Status, result.Reason = "ready", ""
-	result.TotalUSD, result.LowerUSD = &total, &lower
-	result.PercentDelta, result.CostDeltaUSD = percent, cost
+	var upper *float64
 	if percent > 1 {
-		upper := cost / (percent - 1) * 100
-		if finiteQuotaNumber(upper) {
-			result.UpperUSD = &upper
+		value := upperCost / (percent - 1) * 100
+		if !finiteQuotaNumber(value) {
+			result.Reason = "unverified_observation"
+			return false
 		}
+		upper = &value
+	}
+	result.Status, result.Reason = "ready", ""
+	result.TotalUSD, result.LowerUSD, result.UpperUSD = &total, &lower, upper
+	result.PercentDelta, result.CostDeltaUSD = percent, cost
+	if boundaryFrom > 0 || boundaryTo > 0 {
+		result.Reason = "boundary_overlap"
 	}
 	if result.UpperUSD == nil {
 		result.Reason = "low_percent_delta"
@@ -98,16 +108,15 @@ func setOpenAIQuotaCapacity(result *OpenAIQuotaEstimate, cost, percent float64) 
 	return true
 }
 
-// EstimateOpenAIQuota 优先用同段增量估算；只有累计时给出初估，随后用有效增量修正。
+// EstimateOpenAIQuota 只用同周期的真实观测增量估算，优先采用干净基线。
+// 已结算边界的金额分别扩展成本差的两端；历史容量只在无法更新时回退。
 // ±1 个百分点覆盖两次整数百分比之差的量化误差，不代表统计置信区间。
 func EstimateOpenAIQuota(observations []OpenAIQuotaObservation, now time.Time) *OpenAIQuotaEstimate {
 	result := &OpenAIQuotaEstimate{Status: "collecting", Reason: "insufficient_samples"}
-	var base, previous, reliable, bandBase *OpenAIQuotaObservation
+	var base, cleanBase, previous, reliable *OpenAIQuotaObservation
 	var historical *OpenAIQuotaEstimate
 	samples := 0
-	hasPreexistingUsage := false
-	type capacityBand struct{ lower, upper float64 }
-	var bands []capacityBand
+	cleanSamples := 0
 	// 不修改调用方的切片；同一查询起点只接受最新返回的一份观测。
 	observations = append([]OpenAIQuotaObservation(nil), observations...)
 	sort.SliceStable(observations, func(i, j int) bool {
@@ -126,9 +135,7 @@ func EstimateOpenAIQuota(observations []OpenAIQuotaObservation, now time.Time) *
 			if current.MemberIdentity != previous.MemberIdentity || current.Plan != previous.Plan || current.WindowSeconds != previous.WindowSeconds || current.Pool != previous.Pool || current.Window != previous.Window || !current.Present {
 				historical = nil
 			}
-			base, reliable, samples = nil, nil, 0
-			bandBase, bands = nil, nil
-			hasPreexistingUsage = false
+			base, cleanBase, reliable, samples, cleanSamples = nil, nil, nil, 0, 0
 			result.Reason = "window_changed"
 		}
 		previous = &current
@@ -141,11 +148,12 @@ func EstimateOpenAIQuota(observations []OpenAIQuotaObservation, now time.Time) *
 			current.QueryStarted.IsZero() || current.QueryEnded.Before(current.QueryStarted) || current.WindowSeconds <= 0 ||
 			current.ResetAt.IsZero() || !current.ResetAt.After(current.QueryEnded) || current.PeriodStart.IsZero() || current.PeriodStart.After(current.QueryStarted) ||
 			!finiteQuotaNumber(current.UsedPercent) || current.UsedPercent < 0 || current.UsedPercent > 100 ||
-			!finiteQuotaNumber(current.CostUSD) || current.CostUSD < 0 || current.Requests < 0 || current.Incomplete < 0 || current.Pending < 0 || current.Boundary < 0:
+			!finiteQuotaNumber(current.CostUSD) || current.CostUSD < 0 || current.Requests < 0 || current.Incomplete < 0 || current.Pending < 0 || current.Boundary < 0 ||
+			!finiteQuotaNumber(current.BoundaryCostUSD) || current.BoundaryCostUSD < 0:
 			reason = "unverified_observation"
 		case current.Pending > 0:
 			reason = "pending_usage"
-		case current.Boundary > 0:
+		case current.BoundaryCostUnknown:
 			reason = "boundary_overlap"
 		}
 		for _, cost := range current.Workloads {
@@ -156,26 +164,7 @@ func EstimateOpenAIQuota(observations []OpenAIQuotaObservation, now time.Time) *
 		if reason != "" {
 			result.Reason = reason
 			if reason != "pending_usage" && reason != "boundary_overlap" {
-				base, reliable, samples = nil, nil, 0
-				bandBase, bands = nil, nil
-				hasPreexistingUsage = false
-			} else if reason == "boundary_overlap" && base != nil &&
-				current.Incomplete == base.Incomplete &&
-				current.CostUSD >= base.CostUSD && current.Requests >= base.Requests {
-				// 持续并发流量下已有干净基线且累计百分比增量 >= 3% 时，允许用当前增量动态刷新，
-				// 不覆写 base/reliable/bands，待下一次 boundary==0 干净采样自动精确校准。
-				percent, cost := current.UsedPercent-base.UsedPercent, current.CostUSD-base.CostUSD
-				if percent >= 3 && cost > 0 && setOpenAIQuotaCapacity(result, cost, percent) {
-					result.Reason = reason
-					result.Samples = samples + 1
-					result.SampleFrom, result.SampleTo = &base.QueryEnded, &current.QueryEnded
-				}
-			} else if historical == nil && !hasPreexistingUsage && setOpenAIQuotaCapacity(result, current.CostUSD, current.UsedPercent) {
-				// 边界不确定的观测不参与配对，但无已知存量缺口时仍可给出带提示的初估。
-				result.Reason = reason
-				result.SampleFrom, result.SampleTo = &current.QueryEnded, &current.QueryEnded
-				copy := *result
-				historical = &copy
+				base, cleanBase, reliable, samples, cleanSamples = nil, nil, nil, 0, 0
 			}
 			continue
 		}
@@ -185,62 +174,46 @@ func EstimateOpenAIQuota(observations []OpenAIQuotaObservation, now time.Time) *
 			mix, mixValid = quotaWorkloadDelta(*reliable, current)
 		}
 		if reliable != nil && (current.Incomplete != reliable.Incomplete || current.CostUSD < reliable.CostUSD || current.Requests < reliable.Requests || !mixValid || current.CostUSD > reliable.CostUSD && len(mix) == 0) {
-			base, reliable, samples = nil, nil, 0
-			bandBase, bands = nil, nil
+			base, cleanBase, reliable, samples, cleanSamples = nil, nil, nil, 0, 0
 			result.Reason = "incomplete_usage"
 		}
 		if base == nil {
 			copy := current
 			base, reliable = &copy, &copy
-			bandBase, bands = &copy, nil
 			samples = 1
-			if current.UsedPercent > 0 && current.CostUSD == 0 {
-				hasPreexistingUsage = true
-			}
 			result.Samples = samples
 			result.SampleFrom, result.SampleTo = &base.QueryEnded, &current.QueryEnded
-			if historical == nil && !hasPreexistingUsage && result.Reason != "incomplete_usage" && setOpenAIQuotaCapacity(result, current.CostUSD, current.UsedPercent) {
-				result.Reason = "initial_estimate"
-				copy := *result
-				historical = &copy
-			}
 			continue
 		}
+		unchanged := current.CostUSD == reliable.CostUSD && current.UsedPercent == reliable.UsedPercent
 		reliable = &current
 		samples++
+		if cleanBase != nil {
+			cleanSamples++
+			// 仅当候选干净基线本身已能形成有效正增量配对时，再正式切换为主基线，
+			// 避免过早替换导致本可与原基线配对的新周期增量被吞掉、继续回退旧周期 T。
+			if current.UsedPercent > cleanBase.UsedPercent && current.CostUSD > cleanBase.CostUSD {
+				base, samples = cleanBase, cleanSamples
+				cleanBase, cleanSamples = nil, 0
+			}
+		} else if base.Boundary > 0 && current.Boundary == 0 {
+			copy := current
+			cleanBase, cleanSamples = &copy, 1
+		}
 		percent, cost := current.UsedPercent-base.UsedPercent, current.CostUSD-base.CostUSD
 		result.Samples, result.PercentDelta, result.CostDeltaUSD = samples, percent, cost
 		result.SampleFrom, result.SampleTo = &base.QueryEnded, &current.QueryEnded
-		if bandBase != nil {
-			bandPercent, bandCost := current.UsedPercent-bandBase.UsedPercent, current.CostUSD-bandBase.CostUSD
-			if bandPercent >= 5 && bandCost >= 0 {
-				bands = append(bands, capacityBand{bandCost * 100 / (bandPercent + 1), bandCost * 100 / (bandPercent - 1)})
-				bandBase = &current
-			}
-		}
-		if percent <= 0 || cost <= 0 {
+		boundaryFrom, boundaryTo := base.BoundaryCostUSD, current.BoundaryCostUSD
+		boundaryPair := base.Boundary > 0 || current.Boundary > 0
+		if unchanged || percent <= 0 || cost <= 0 {
 			result.Reason = "no_growth"
-			if historical == nil && !hasPreexistingUsage && setOpenAIQuotaCapacity(result, current.CostUSD, current.UsedPercent) {
-				result.Reason = "initial_estimate"
-				result.SampleFrom = &current.QueryEnded
-				copy := *result
-				historical = &copy
-			}
 			continue
 		}
-		if !setOpenAIQuotaCapacity(result, cost, percent) {
+		if !setOpenAIQuotaCapacity(result, cost, percent, boundaryFrom, boundaryTo) {
 			continue
 		}
-		// 只有子区间与长跨度估计的量化范围不相交，才有足够证据说明
-		// 容量随用量结构变化。相交时保留长跨度降低量化误差的好处。
-		aggregateLower, upper := *result.LowerUSD, result.UpperUSD
-		for _, band := range bands {
-			if upper != nil && band.lower > *upper || band.upper < aggregateLower {
-				*result.LowerUSD = math.Min(*result.LowerUSD, band.lower)
-				if upper != nil {
-					*upper = math.Max(*upper, band.upper)
-				}
-			}
+		if boundaryPair && result.Reason == "" {
+			result.Reason = "boundary_overlap"
 		}
 		copy := *result
 		historical = &copy

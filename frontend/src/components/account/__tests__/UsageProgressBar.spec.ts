@@ -2,21 +2,21 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import UsageProgressBar from '../UsageProgressBar.vue'
 import zhAccounts from '@/i18n/locales/zh/admin/accounts'
+import type { OpenAIQuotaEstimate } from '@/types'
+import { formatDateTime } from '@/utils/format'
 
 vi.mock('vue-i18n', async () => {
   const actual = await vi.importActual<typeof import('vue-i18n')>('vue-i18n')
   return {
     ...actual,
     useI18n: () => ({
-      t: (key: string, params?: { cost?: string }) => {
+      t: (key: string, params?: Record<string, string | number>) => {
         if (key === 'admin.accounts.usageWindow.estimatedTotalCost' && params?.cost != null) {
           return `T $${params.cost}`
         }
-        if (key === 'admin.accounts.usageWindow.quotaEstimateReasons.initial_estimate') {
-          return zhAccounts.accounts.usageWindow.quotaEstimateReasons.initial_estimate
-        }
-        if (key === 'admin.accounts.usageWindow.officialCapacityCostDelta') {
-          return zhAccounts.accounts.usageWindow.officialCapacityCostDelta.replace('{cost}', params?.cost ?? '')
+        if (['officialCapacityCostDelta', 'officialCapacityHistorical', 'officialCapacityRange', 'officialCapacityLowerBound'].some(name => key === `admin.accounts.usageWindow.${name}`)) {
+          const name = key.split('.').at(-1) as keyof typeof zhAccounts.accounts.usageWindow
+          return String(zhAccounts.accounts.usageWindow[name]).replace(/\{(\w+)\}/g, (_, param: string) => String(params?.[param] ?? ''))
         }
         return key
       }
@@ -73,8 +73,8 @@ describe('UsageProgressBar', () => {
     })
     const title = wrapper.attributes('title')
     expect(title).toContain('officialWindowCost')
-    expect(title.includes('officialCapacityRange')).toBe(priced)
-    expect(title.includes('officialCapacityHistorical')).toBe(status === 'historical')
+    expect(title.includes('量化估计范围 $47.62～$52.63')).toBe(priced)
+    expect(title.includes(zhAccounts.accounts.usageWindow.officialCapacityHistorical)).toBe(status === 'historical')
     expect(title.includes('pending_usage')).toBe(status === 'pending')
     expect(title.includes('officialConsumptionIncomplete')).toBe(status === 'pending')
     expect(title).toContain('quotaObservedAt')
@@ -102,7 +102,7 @@ describe('UsageProgressBar', () => {
       }
     })
     expect(wrapper.get('[data-test="estimated-total-cost"]').text()).toBe('T $50.00')
-    expect(wrapper.attributes('title')).toContain('officialCapacityLowerBound')
+    expect(wrapper.attributes('title')).toContain('量化估计下限 $25.00')
     expect(wrapper.attributes('title')).toContain('low_percent_delta')
     expect(wrapper.attributes('title')).toContain('配对观测间已计价官方消耗增量 $0.5000')
     expect(wrapper.text()).not.toContain('Infinity')
@@ -114,8 +114,8 @@ describe('UsageProgressBar', () => {
       props: {
         label: '7d', utilization: 40, color: 'emerald', windowStats, estimatedTotalCost: 50,
         officialQuota: {
-          status: 'collecting', reason: 'initial_estimate', total_usd: 50,
-          samples: 1, percent_delta: 0, cost_delta_usd: 0,
+          status: 'ready', reason: '', total_usd: 50,
+          samples: 3, percent_delta: 40, cost_delta_usd: 20,
           window_cost_usd: 20, window_requests: 1, incomplete_requests: 0
         }
       }
@@ -125,15 +125,30 @@ describe('UsageProgressBar', () => {
     expect(wrapper.text()).not.toContain('A $')
     expect(wrapper.text()).not.toContain('U $')
     const title = wrapper.get('[data-test="estimated-total-cost"]').attributes('title')
-    expect(title).toContain('基于当前已记录消耗的初步估算，随后续用量增长自动校准')
     expect(title).toContain('officialWindowCost')
     expect(title).toContain('officialCapacityMeaning')
-    expect(title).not.toContain('officialCapacitySamples')
-    expect(title).not.toContain('配对观测间')
+    expect(title).toContain('officialCapacitySamples')
+    expect(title).toContain('配对观测间已计价官方消耗增量 $20.0000')
     wrapper.unmount()
   })
 
-  it('配对估算尚未返回时，T 提示保留前端初估口径与采样状态', () => {
+  it('未传入 estimatedTotalCost 时（如 5h 窗口）不新增 T 徽标，仅在悬停提示展示官方估值', () => {
+    const wrapper = mount(UsageProgressBar, {
+      props: {
+        label: '5h', utilization: 25, color: 'indigo',
+        officialQuota: {
+          status: 'ready', reason: '', total_usd: 17,
+          samples: 3, percent_delta: 20, cost_delta_usd: 3.4,
+          window_cost_usd: 3.4, window_requests: 3, incomplete_requests: 0
+        }
+      }
+    })
+    expect(wrapper.find('[data-test="estimated-total-cost"]').exists()).toBe(false)
+    expect(wrapper.attributes('title')).toContain('officialCapacity')
+    wrapper.unmount()
+  })
+
+  it('官方对象无金额时，即使传入旧估算也不显示 T 或旧口径提示', () => {
     const wrapper = mount(UsageProgressBar, {
       props: {
         label: '7d', utilization: 1, color: 'emerald', estimatedTotalCost: 50,
@@ -142,10 +157,68 @@ describe('UsageProgressBar', () => {
           percent_delta: 0, cost_delta_usd: 0, window_cost_usd: 0.5, window_requests: 1, incomplete_requests: 0 }
       }
     })
-    expect(wrapper.get('[data-test="estimated-total-cost"]').text()).toBe('T $50.00')
-    const title = wrapper.get('[data-test="estimated-total-cost"]').attributes('title')
-    expect(title).toContain('estimatedTotalCostTooltip')
+    expect(wrapper.find('[data-test="estimated-total-cost"]').exists()).toBe(false)
+    const title = wrapper.attributes('title')
+    expect(title).not.toContain('estimatedTotalCostTooltip')
     expect(title).toContain('insufficient_samples')
+    wrapper.unmount()
+  })
+
+  it.each([
+    { total: 0, lower: 0, upper: 5, reason: '' },
+    { total: 50, lower: 0, upper: 100, reason: '' },
+    { total: 50, lower: 25, upper: undefined, reason: 'low_percent_delta' }
+  ])('显示 ready 官方金额与合法边界，不受旧估算影响 (%o)', ({ total, lower, upper, reason }) => {
+    const wrapper = mount(UsageProgressBar, {
+      props: {
+        label: '5h', utilization: 1, color: 'indigo', estimatedTotalCost: 999,
+        officialQuota: {
+          status: 'ready', reason, total_usd: total, lower_usd: lower, upper_usd: upper,
+          samples: 3, percent_delta: 1, cost_delta_usd: 0.5,
+          window_cost_usd: 0.5, window_requests: 3, incomplete_requests: 0
+        }
+      }
+    })
+    expect(wrapper.get('[data-test="estimated-total-cost"]').text()).toBe(`T $${total.toFixed(2)}`)
+    expect(wrapper.attributes('title')).toContain(upper == null
+      ? '量化估计下限 $25.00'
+      : `量化估计范围 $${lower.toFixed(2)}～$${upper.toFixed(2)}`)
+    expect(wrapper.attributes('title')).not.toContain('estimatedTotalCostTooltip')
+    expect(wrapper.text()).not.toContain('999')
+    wrapper.unmount()
+  })
+
+  it('响应官方采集中、历史估计、当前估计与旧路径切换，提示保留样本时间', async () => {
+    const collecting: OpenAIQuotaEstimate = {
+      status: 'collecting', reason: 'insufficient_samples', samples: 1,
+      percent_delta: 0, cost_delta_usd: 0, window_cost_usd: 0, window_requests: 0, incomplete_requests: 0
+    }
+    const wrapper = mount(UsageProgressBar, {
+      props: { label: '7d', utilization: 40, color: 'emerald', estimatedTotalCost: 999, officialQuota: collecting }
+    })
+    expect(wrapper.find('[data-test="estimated-total-cost"]').exists()).toBe(false)
+    const sampleFrom = '2026-03-15T22:00:00Z'
+    const sampleTo = '2026-03-16T23:00:00Z'
+    const historical: OpenAIQuotaEstimate = {
+      ...collecting, total_usd: 50, historical: true, samples: 3, percent_delta: 20, cost_delta_usd: 10,
+      sample_from: sampleFrom, sample_to: sampleTo, updated_at: '2026-03-17T00:00:00Z'
+    }
+    await wrapper.setProps({ officialQuota: historical })
+    await wrapper.trigger('mouseenter')
+    expect(wrapper.get('[data-test="estimated-total-cost"]').text()).toBe('T $50.00')
+    const title = wrapper.attributes('title')
+    expect(title).toContain(zhAccounts.accounts.usageWindow.officialCapacityHistorical)
+    expect(title).toContain(`${formatDateTime(sampleFrom)} — ${formatDateTime(sampleTo)}`)
+    expect(title).toContain(formatDateTime(historical.updated_at))
+    expect(wrapper.get('[data-test="estimated-total-cost"]').attributes('title')).toBe(title)
+    await wrapper.setProps({ officialQuota: { ...historical, status: 'ready', reason: '', historical: false, total_usd: 0, lower_usd: 0 } })
+    expect(wrapper.get('[data-test="estimated-total-cost"]').text()).toBe('T $0.00')
+    expect(wrapper.attributes('title')).not.toContain(zhAccounts.accounts.usageWindow.officialCapacityHistorical)
+    await wrapper.setProps({ officialQuota: collecting })
+    expect(wrapper.find('[data-test="estimated-total-cost"]').exists()).toBe(false)
+    await wrapper.setProps({ officialQuota: undefined })
+    expect(wrapper.get('[data-test="estimated-total-cost"]').text()).toBe('T $999.00')
+    expect(wrapper.attributes('title')).toBe('admin.accounts.usageWindow.estimatedTotalCostTooltip')
     wrapper.unmount()
   })
 

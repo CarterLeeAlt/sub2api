@@ -75,13 +75,14 @@ func TestOpenAIQuotaObservationsLateSettlementAndPools(t *testing.T) {
 	afterRestart, err := (&usageLogRepository{sql: db}).GetOpenAIQuotaEstimates(t.Context(), member, "main", start.Add(2*time.Hour+time.Second))
 	require.NoError(t, err)
 	require.Equal(t, estimates, afterRestart)
-	// A request spanning the query interval must never be accepted as a clean pair.
+	// 已结算的跨边界请求保留金额区间，配对仍可更新容量。
 	write("crossing", 2, start.Add(119*time.Minute), start.Add(121*time.Minute), "main", false)
 	afterCross, err := usage.GetOpenAIQuotaEstimates(t.Context(), member, "main", start.Add(2*time.Hour+time.Second))
 	require.NoError(t, err)
 	require.Equal(t, "boundary_overlap", afterCross["7d"].Reason)
-	require.True(t, afterCross["7d"].Historical)
+	require.False(t, afterCross["7d"].Historical)
 	require.InDelta(t, 50, *afterCross["7d"].TotalUSD, 1e-10)
+	require.InDelta(t, 12.0/19*100, *afterCross["7d"].UpperUSD, 1e-10)
 }
 
 func TestOpenAIConsumptionStatisticalCorrection(t *testing.T) {
@@ -217,9 +218,8 @@ func TestOpenAIQuotaObservationsLongRunningAndExpiredPending(t *testing.T) {
 				require.NotNil(t, got["7d"].TotalUSD)
 				require.InDelta(t, 50, *got["7d"].TotalUSD, 1e-10)
 			} else {
-				require.NotNil(t, got["7d"].TotalUSD)
-				require.True(t, got["7d"].Historical)
-				require.InDelta(t, 4.0/48*100, *got["7d"].TotalUSD, 1e-10)
+				require.Nil(t, got["7d"].TotalUSD, "所有样本均有待结算或未知边界时，没有真实配对可供回退")
+				require.False(t, got["7d"].Historical)
 			}
 		})
 	}

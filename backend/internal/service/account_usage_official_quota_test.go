@@ -163,7 +163,7 @@ func TestAccountUsageOfficialQuotaUsesMemberPoolAndRetainedLedger(t *testing.T) 
 	}
 }
 
-func TestAccountUsageOfficialQuotaImmediateAfterLogsCleared(t *testing.T) {
+func TestAccountUsageOfficialQuotaPairedObservationsAfterLogsCleared(t *testing.T) {
 	for _, samples := range []int{1, 2} {
 		t.Run(fmt.Sprintf("samples_%d", samples), func(t *testing.T) {
 			now := time.Now().UTC().Truncate(time.Second)
@@ -191,11 +191,101 @@ func TestAccountUsageOfficialQuotaImmediateAfterLogsCleared(t *testing.T) {
 			for _, progress := range []*UsageProgress{usage.FiveHour, usage.SevenDay} {
 				require.NotNil(t, progress)
 				require.NotNil(t, progress.OfficialQuota)
-				require.Equal(t, "ready", progress.OfficialQuota.Status)
 				require.Equal(t, samples, progress.OfficialQuota.Samples)
+				if samples == 1 {
+					require.Equal(t, "collecting", progress.OfficialQuota.Status)
+					require.Equal(t, "insufficient_samples", progress.OfficialQuota.Reason)
+					require.Nil(t, progress.OfficialQuota.TotalUSD)
+					continue
+				}
+				require.Equal(t, "ready", progress.OfficialQuota.Status)
 				require.NotNil(t, progress.OfficialQuota.TotalUSD)
 				require.InDelta(t, 50, *progress.OfficialQuota.TotalUSD, 1e-9)
 			}
 		})
+	}
+}
+
+func TestAccountUsageOfficialQuotaKeepsCurrentBoundaryEstimateAcrossCycles(t *testing.T) {
+	for _, pool := range []string{"main", "spark"} {
+		for _, state := range []string{"ready", "pending_usage", "no_growth", "observation_stale"} {
+			t.Run(pool+"/"+state, func(t *testing.T) {
+				now := time.Now().UTC().Truncate(time.Second)
+				parent := Account{ID: 71, Platform: PlatformOpenAI, Type: AccountTypeOAuth,
+					Credentials: map[string]any{"chatgpt_account_id": "workspace", "chatgpt_user_id": "member"}}
+				account := parent
+				account.Extra = map[string]any{codexWhamPresenceSchemaKey: codexWhamPresenceSchemaV1,
+					codexWhamUsageUpdatedAtKey:  formatCodexWhamSnapshotGeneration(now),
+					codexWham5hWindowPresentKey: true, codexWham7dWindowPresentKey: true,
+					codexWham5hUsedPercentKey: 46.0, codexWham7dUsedPercentKey: 46.0,
+					"codex_wham_5h_reset_at": now.Add(4 * time.Hour).Format(time.RFC3339),
+					"codex_wham_7d_reset_at": now.Add(167 * time.Hour).Format(time.RFC3339)}
+				if pool == "spark" {
+					account.ID, account.ParentAccountID, account.QuotaDimension = 72, &parent.ID, QuotaDimensionSpark
+					account.Credentials = nil
+				}
+				repo := &officialQuotaUsageRepo{observations: map[string][]OpenAIQuotaObservation{}}
+				for _, window := range []string{"5h", "7d"} {
+					duration := 5 * time.Hour
+					if window == "7d" {
+						duration = 7 * 24 * time.Hour
+					}
+					period := now.Add(-time.Hour)
+					at := now.Add(-10 * time.Minute)
+					if state == "observation_stale" {
+						at = at.Add(-40 * time.Minute)
+					}
+					makeReading := func(at, start time.Time, used, cost float64, requests int64) OpenAIQuotaObservation {
+						return OpenAIQuotaObservation{MemberIdentity: OpenAIConsumptionIdentity(&parent), Pool: pool, Window: window,
+							Present: true, Verified: true, QueryStarted: at, QueryEnded: at.Add(time.Second),
+							PeriodStart: start, ResetAt: start.Add(duration), WindowSeconds: int(duration.Seconds()), Plan: "business",
+							UsedPercent: used, CostUSD: cost, Requests: requests, Workloads: map[string]float64{"model": cost}}
+					}
+					oldStart := period.Add(-duration)
+					readings := []OpenAIQuotaObservation{
+						makeReading(period.Add(-30*time.Minute), oldStart, 40, 100, 10),
+						makeReading(period.Add(-20*time.Minute), oldStart, 50, 172.336, 20),
+						makeReading(at, period, 45, 0, 0),
+						makeReading(at.Add(2*time.Minute), period, 46, .68, 1),
+					}
+					readings[2].Boundary, readings[2].BoundaryCostUSD = 1, .1
+					readings[3].Boundary, readings[3].BoundaryCostUSD = 1, .2
+					if state == "pending_usage" || state == "no_growth" {
+						next := readings[3]
+						next.QueryStarted, next.QueryEnded = next.QueryStarted.Add(time.Minute), next.QueryEnded.Add(time.Minute)
+						if state == "pending_usage" {
+							next.Pending = 1
+						}
+						readings = append(readings, next)
+					}
+					repo.observations[window] = readings
+				}
+				svc := &AccountUsageService{accountRepo: &stubOpenAIAccountRepo{accounts: []Account{parent, account}}, usageLogRepo: repo, cache: NewUsageCache(), openAIQuotaService: &OpenAIQuotaService{}}
+				svc.cache.openAIProbeCache.Store(account.ID, now.Add(time.Hour))
+				usage, err := svc.getOpenAIUsage(t.Context(), &account, false)
+				require.NoError(t, err)
+				require.Equal(t, pool, repo.pool)
+				for window, progress := range map[string]*UsageProgress{"5h": usage.FiveHour, "7d": usage.SevenDay} {
+					require.NotNil(t, progress)
+					estimate := progress.OfficialQuota
+					require.NotNil(t, estimate)
+					require.NotNil(t, estimate.TotalUSD)
+					require.InDelta(t, 68, *estimate.TotalUSD, 1e-9, "本周期已配对金额不能回弹到上一周期的 723.36")
+					require.InDelta(t, 29, *estimate.LowerUSD, 1e-9)
+					require.Nil(t, estimate.UpperUSD)
+					require.Equal(t, repo.observations[window][2].QueryEnded, *estimate.SampleFrom)
+					require.Equal(t, repo.observations[window][3].QueryEnded, *estimate.SampleTo)
+					if state == "ready" {
+						require.Equal(t, "ready", estimate.Status)
+						require.Equal(t, "low_percent_delta", estimate.Reason)
+						require.False(t, estimate.Historical)
+					} else {
+						require.Equal(t, "collecting", estimate.Status)
+						require.Equal(t, state, estimate.Reason)
+						require.True(t, estimate.Historical)
+					}
+				}
+			})
+		}
 	}
 }

@@ -2,7 +2,7 @@
   <div :title="officialDetails || undefined">
     <!-- Window stats row (above progress bar) -->
     <div
-      v-if="(windowStats && (windowStats.requests > 0 || windowStats.tokens > 0)) || estimatedTotalCost != null"
+      v-if="(windowStats && (windowStats.requests > 0 || windowStats.tokens > 0)) || displayedTotalCost != null"
       class="mb-0.5 flex items-center"
     >
       <div class="flex items-center gap-1.5 text-[9px] text-gray-500 dark:text-gray-400">
@@ -25,12 +25,12 @@
           </span>
         </template>
         <span
-          v-if="estimatedTotalCost != null"
+          v-if="displayedTotalCost != null"
           data-test="estimated-total-cost"
           class="rounded bg-gray-100 px-1.5 py-0.5 dark:bg-gray-800"
           :title="officialDetails || t('admin.accounts.usageWindow.estimatedTotalCostTooltip')"
         >
-          {{ t('admin.accounts.usageWindow.estimatedTotalCost', { cost: estimatedTotalCost.toFixed(2) }) }}
+          {{ t('admin.accounts.usageWindow.estimatedTotalCost', { cost: displayedTotalCost.toFixed(2) }) }}
         </span>
       </div>
     </div>
@@ -100,10 +100,20 @@ const props = withDefaults(
 
 const { t } = useI18n()
 
+const displayedTotalCost = computed(() => {
+  if (props.estimatedTotalCost == null) return null
+  if (props.officialQuota) return props.officialQuota.total_usd ?? null
+  return props.estimatedTotalCost
+})
+
 const officialDetails = computed(() => {
   const lines: string[] = []
   const quota = props.officialQuota
   if (quota) {
+    if (quota.historical) lines.push(t('admin.accounts.usageWindow.officialCapacityHistorical'))
+    if (quota.sample_from && quota.sample_to) {
+      lines.push(`${formatDateTime(quota.sample_from)} — ${formatDateTime(quota.sample_to)}`)
+    }
     lines.push(t('admin.accounts.usageWindow.officialWindowCost', { cost: quota.window_cost_usd.toFixed(4), count: quota.window_requests }))
     if (quota.total_usd != null) {
       lines.push(t('admin.accounts.usageWindow.officialCapacity', { cost: quota.total_usd.toFixed(2) }))
@@ -112,21 +122,15 @@ const officialDetails = computed(() => {
       } else if (quota.lower_usd != null) {
         lines.push(t('admin.accounts.usageWindow.officialCapacityLowerBound', { lower: quota.lower_usd.toFixed(2) }))
       }
-      if (quota.reason !== 'initial_estimate') {
-        lines.push(t('admin.accounts.usageWindow.officialCapacitySamples', { count: quota.samples, percent: quota.percent_delta.toFixed(1) }))
-        lines.push(t('admin.accounts.usageWindow.officialCapacityCostDelta', { cost: quota.cost_delta_usd.toFixed(4) }))
-      }
-      if (quota.sample_from && quota.sample_to) {
-        lines.push(`${formatDateTime(quota.sample_from)} — ${formatDateTime(quota.sample_to)}`)
-      }
-      if (quota.historical) lines.push(t('admin.accounts.usageWindow.officialCapacityHistorical'))
+      lines.push(t('admin.accounts.usageWindow.officialCapacitySamples', { count: quota.samples, percent: quota.percent_delta.toFixed(1) }))
+      lines.push(t('admin.accounts.usageWindow.officialCapacityCostDelta', { cost: quota.cost_delta_usd.toFixed(4) }))
       lines.push(t('admin.accounts.usageWindow.officialCapacityMeaning'))
     }
     if (quota.updated_at) lines.push(`${t('admin.accounts.usageWindow.quotaObservedAt')} ${formatDateTime(quota.updated_at)}`)
     if (quota.reason) lines.push(t(`admin.accounts.usageWindow.quotaEstimateReasons.${quota.reason}`))
     if (quota.incomplete_requests) lines.push(t('admin.accounts.usageWindow.officialConsumptionIncomplete', { count: quota.incomplete_requests }))
   }
-  if (props.estimatedTotalCost != null && quota?.total_usd == null) {
+  if (!quota && props.estimatedTotalCost != null) {
     lines.push(t('admin.accounts.usageWindow.estimatedTotalCostTooltip'))
   }
   const consumption = props.officialConsumption
