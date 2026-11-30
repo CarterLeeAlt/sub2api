@@ -114,13 +114,16 @@ func instrumentReqClient(client *req.Client) *req.Client {
 }
 
 func buildReqClientKey(opts reqClientOptions) string {
-	return fmt.Sprintf("%s|%s|%t|%t|%s",
+	base := fmt.Sprintf("%s|%s|%t|%t",
 		strings.TrimSpace(opts.ProxyURL),
 		opts.Timeout.String(),
 		opts.Impersonate,
 		opts.ForceHTTP2,
-		strings.TrimSpace(opts.Scope),
 	)
+	if scope := strings.TrimSpace(opts.Scope); scope != "" {
+		return base + "|" + scope
+	}
+	return base
 }
 
 // CreatePrivacyReqClient creates an HTTP client for OpenAI privacy/web API calls
