@@ -25,18 +25,36 @@ func historicalConsumptionFixture() *OpenAIConsumption {
 func TestRevalueOpenAIConsumptionPartialToolEvidence(t *testing.T) {
 	entry := historicalConsumptionFixture()
 	_, _, price := imageToolPriceFixture()
-	tool := openai.ParseImageToolUsage(gjson.Parse(`{"input_tokens":289,"input_tokens_details":{"text_tokens":289,"image_tokens":0},"output_tokens":515,"output_tokens_details":{"image_tokens":515}}`))
+	// Omitting the entire cache block (normal OpenAI zero-cache payload) revalues cleanly to complete.
+	omittedCacheTool := openai.ParseImageToolUsage(gjson.Parse(`{"input_tokens":289,"input_tokens_details":{"text_tokens":289,"image_tokens":0},"output_tokens":515,"output_tokens_details":{"image_tokens":515}}`))
 	entry.Status = "incomplete"
-	entry.Parts = append(entry.Parts, OpenAIConsumptionPart{Source: "image_gen", Model: price.Model, ServiceTier: "standard", Status: "tool_usage_incomplete", PriceVersion: price.Version, Price: &price, Usage: openAIImageToolUsageSummary(tool), ToolUsage: tool})
+	entry.Parts = append(entry.Parts, OpenAIConsumptionPart{Source: "image_gen", Model: price.Model, ServiceTier: "standard", Status: "tool_usage_incomplete", PriceVersion: price.Version, Price: &price, Usage: openAIImageToolUsageSummary(omittedCacheTool), ToolUsage: omittedCacheTool})
 	before, err := json.Marshal(entry)
 	require.NoError(t, err)
 	got, err := RevalueOpenAIConsumption(entry)
+	require.NoError(t, err)
+	expectedCompletePart := 289*5.0/1e6 + 515*30.0/1e6
+	require.Equal(t, "complete", got.Status)
+	require.Equal(t, "complete", got.Parts[1].Status)
+	require.InDelta(t, .00102+expectedCompletePart, got.CostUSD, 1e-8)
+	require.InDelta(t, expectedCompletePart, got.Parts[1].CostUSD, 1e-8)
+	after, err := json.Marshal(entry)
+	require.NoError(t, err)
+	require.Equal(t, before, after)
+
+	// Partial cache (cached_tokens without cached_tokens_details split) remains incomplete.
+	partialCacheTool := openai.ParseImageToolUsage(gjson.Parse(`{"input_tokens":289,"input_tokens_details":{"text_tokens":289,"image_tokens":0},"output_tokens":515,"output_tokens_details":{"image_tokens":515},"cached_tokens":10}`))
+	entry.Parts[1].Usage = openAIImageToolUsageSummary(partialCacheTool)
+	entry.Parts[1].ToolUsage = partialCacheTool
+	before, err = json.Marshal(entry)
+	require.NoError(t, err)
+	got, err = RevalueOpenAIConsumption(entry)
 	require.NoError(t, err)
 	require.Equal(t, "incomplete", got.Status)
 	require.Equal(t, "tool_usage_incomplete", got.Parts[1].Status)
 	require.InDelta(t, .00102+.01545, got.CostUSD, 1e-8)
 	require.InDelta(t, .01545, got.Parts[1].CostUSD, 1e-8)
-	after, err := json.Marshal(entry)
+	after, err = json.Marshal(entry)
 	require.NoError(t, err)
 	require.Equal(t, before, after)
 	entry.Parts[1].Usage.OutputTokens++
