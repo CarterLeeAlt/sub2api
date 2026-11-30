@@ -205,3 +205,86 @@ func TestOpenAIConsumptionRollbackAndBatch(t *testing.T) {
 	_, err = repo.Apply(t.Context(), &other)
 	require.ErrorIs(t, err, service.ErrUsageBillingRequestConflict)
 }
+
+func TestOpenAIQuotaObservationsAnchorJitterBeforeCountingConsumption(t *testing.T) {
+	for _, window := range []string{"5h", "7d"} {
+		t.Run(window, func(t *testing.T) {
+			db := consumptionTestDB(t)
+			account := &service.Account{ID: 56, Platform: service.PlatformOpenAI, Type: service.AccountTypeOAuth,
+				Credentials: map[string]any{"chatgpt_account_id": "workspace", "chatgpt_user_id": "member"}}
+			member := service.OpenAIConsumptionIdentity(account)
+			start := time.Now().UTC().Truncate(time.Second).Add(-time.Hour)
+			seconds := 18000
+			if window == "7d" {
+				seconds = 604800
+			}
+			reset := start.Add(time.Duration(seconds) * time.Second)
+			prefix := "codex_wham_" + window + "_"
+			repo := &usageLogRepository{sql: db}
+			for i, jitter := range []time.Duration{0, time.Second, -time.Second, time.Second, 5 * time.Second} {
+				cmd := consumptionCommand(fmt.Sprintf("jitter-%s-%d", window, i))
+				cmd.BalanceCost = 0
+				cmd.OpenAIConsumption.MemberIdentity = member
+				cmd.OpenAIConsumption.CompletedAt = start.Add(time.Duration(i)*2*time.Minute + 718*time.Millisecond)
+				cmd.OpenAIConsumption.PricingAt = cmd.OpenAIConsumption.CompletedAt.Add(-100 * time.Millisecond)
+				cmd.OpenAIConsumption.CostUSD, cmd.OpenAIConsumption.Parts[0].CostUSD = 2.01, 2.01
+				_, err := NewUsageBillingRepository(nil, db).Apply(t.Context(), cmd)
+				require.NoError(t, err)
+				at := start.Add(time.Duration(i*2+1) * time.Minute)
+				updates := map[string]any{
+					"codex_wham_query_started_at": at.Format(time.RFC3339Nano), "codex_wham_usage_updated_at": at.Add(time.Second).Format(time.RFC3339Nano),
+					"codex_wham_pool": "main", "codex_wham_plan_type": "business", "codex_wham_workspace_matched": true, "codex_wham_member_matched": true,
+					prefix + "window_present": true, prefix + "reset_at": reset.Add(jitter).Format(time.RFC3339Nano),
+					prefix + "reported_reset_at": int(reset.Add(jitter).Unix()), prefix + "window_seconds": seconds, prefix + "used_percent": float64(2 * (i + 1)),
+				}
+				tx, err := db.BeginTx(t.Context(), nil)
+				require.NoError(t, err)
+				t.Cleanup(func() { _ = tx.Rollback() })
+				require.NoError(t, insertOpenAIQuotaObservations(t.Context(), tx, account, updates))
+				require.NoError(t, tx.Commit())
+				var persistedStart, persistedReset time.Time
+				var encoded []byte
+				var count int
+				var cost float64
+				require.NoError(t, db.QueryRow(`SELECT period_start,reset_at,requests,cost_usd,reading FROM openai_quota_observations
+				 WHERE member_identity=$1 AND window_kind=$2 ORDER BY query_ended DESC LIMIT 1`, member, window).Scan(&persistedStart, &persistedReset, &count, &cost, &encoded))
+				expectedStart := start
+				if i >= 2 {
+					expectedStart = start.Add(-time.Second)
+				}
+				require.True(t, expectedStart.Equal(persistedStart))
+				require.True(t, reset.Equal(persistedReset))
+				require.Equal(t, i+1, count)
+				require.InDelta(t, 2.01*float64(i+1), cost, 1e-9, "首单完成于周期起点后718毫秒，抖动不能把它移出累计")
+				var reading service.OpenAIQuotaObservation
+				require.NoError(t, json.Unmarshal(encoded, &reading))
+				require.True(t, reading.PeriodStart.Equal(persistedStart))
+				require.True(t, reading.ResetAt.Equal(persistedReset))
+				before, err := repo.GetOpenAIQuotaEstimates(t.Context(), member, "main", at.Add(time.Second))
+				require.NoError(t, err)
+				require.Equal(t, "ready", before[window].Status)
+				require.Equal(t, i+1, before[window].Samples)
+				require.InDelta(t, 100.5, *before[window].TotalUSD, 1e-9)
+				_, err = db.Exec(`INSERT INTO usage_logs(request_id) VALUES('jitter-receipt'); DELETE FROM usage_logs`)
+				require.NoError(t, err)
+				after, err := repo.GetOpenAIQuotaEstimates(t.Context(), member, "main", at.Add(time.Second))
+				require.NoError(t, err)
+				require.Equal(t, before, after)
+			}
+		})
+	}
+}
+
+func TestOpenAIQuotaObservationsHistoricalJitter(t *testing.T) {
+	f := newQuotaArchiveFixture(t)
+	// 模拟已有库中未锚定的历史观测；最后一条的边界比前两条多一秒。
+	_, err := f.db.Exec(`UPDATE openai_quota_observations SET period_start=period_start+interval '1 second',reset_at=reset_at+interval '1 second',
+	 reading=jsonb_set(jsonb_set(reading,'{period_start}',to_jsonb(period_start+interval '1 second')),'{reset_at}',to_jsonb(reset_at+interval '1 second'))
+	 WHERE window_kind='7d' AND query_started=$1`, f.at.Add(2*time.Hour))
+	require.NoError(t, err)
+	got, err := f.repo.GetOpenAIQuotaEstimates(t.Context(), f.member, "main", time.Now())
+	require.NoError(t, err)
+	require.Equal(t, 3, got["7d"].Samples)
+	require.True(t, got["7d"].Historical)
+	require.InDelta(t, 50, *got["7d"].TotalUSD, 1e-9)
+}

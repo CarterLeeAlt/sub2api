@@ -76,7 +76,11 @@ func RevalueOpenAIConsumption(entry *OpenAIConsumption) (*OpenAIConsumption, err
 			}
 		} else {
 			tier := part.ServiceTier
-			repriced := (&OpenAIGatewayService{billingService: billing}).prepareOpenAIConsumption(ctx, &OpenAIForwardResult{Model: part.Model, Usage: part.Usage, ServiceTier: &tier, UsageMemberIdentity: entry.MemberIdentity, UsageCompletedAt: entry.CompletedAt})
+			var repriceAccount *Account
+			if part.LongContextExempt {
+				repriceAccount = &Account{Platform: PlatformOpenAI, Extra: map[string]any{openAILongContextBillingEnabledKey: false}}
+			}
+			repriced := (&OpenAIGatewayService{billingService: billing}).prepareOpenAIConsumption(ctx, &OpenAIForwardResult{Model: part.Model, Usage: part.Usage, ServiceTier: &tier, UsageMemberIdentity: entry.MemberIdentity, UsageCompletedAt: entry.CompletedAt}, repriceAccount)
 			if repriced == nil || repriced.Status != "complete" {
 				return nil, fmt.Errorf("historical part %s cannot be priced using its frozen price", part.Model)
 			}

@@ -486,10 +486,12 @@ export default {
         officialCapacityRange: '量化估计范围 ${lower}～${upper}',
         officialCapacityLowerBound: '量化估计下限 ${lower}；百分比增量较小，上限尚无法确定',
         officialCapacitySamples: '{count} 次有效观测 · 增长 {percent} 个百分点',
+        officialCapacityCostDelta: '配对观测间已计价官方消耗增量 ${cost}',
         officialCapacityHistorical: '当前样本不足，沿用所示时间的历史估计',
-        officialCapacityMeaning: '基于样本内模型与速度档位；非上游承诺的美元限额',
+        officialCapacityMeaning: '基于样本内模型、速度档位及账号计费设置；非上游承诺的美元限额',
         quotaEstimateReasons: {
-          insufficient_samples: '采样中：3 次有效观测后，按正的百分比增量估算',
+          initial_estimate: '基于当前已记录消耗的初步估算，随后续用量增长自动校准',
+          insufficient_samples: '正在积累观测，随后续用量增长按消耗与百分比增量校准',
           identity_unknown: '成员身份不完整，暂不能配对估算',
           pending_usage: '用量仍在处理或等待入账，待账目齐全后配对',
           incomplete_usage: '样本存在用量或价格缺口，从下一可靠观测重新积累',
@@ -541,7 +543,7 @@ export default {
         quotaObservedAt: '额度采样时间：',
         quotaObservationUnknown: '未知（历史缓存）',
         estimatedTotalCost: 'T ${cost}',
-        estimatedTotalCostTooltip: '根据当前窗口费用和使用率估算达到 100% 使用率时的总费用'
+        estimatedTotalCostTooltip: '初步估算：当前窗口账号费用 ÷ 已用额度比例，折算为 100% 额度的总费用；随后续用量增长校准，非上游承诺的美元限额'
       },
       openaiReferral: {
         available: '可邀请',
@@ -768,7 +770,13 @@ export default {
         flattenNamespacesDesc:
           '默认关闭：/responses 上的 namespace 工具声明原样转发，这正是 ChatGPT Codex 后端期望的形态。仅当该 OAuth 账号指向不认识 namespace 的兼容上游时才开启——摊平会把工具改名为 namespace__tool，使按 functions.<命名空间>.<工具> 寻址的模型（如 gpt-5.6 多智能体）无法调用。压缩（compact）请求不受该开关影响，始终摊平。',
         longContextBilling: 'API 长上下文计费',
-        longContextBillingDesc: '默认关闭。仅当该账号的上游会按模型阈值收取 OpenAI API 长上下文费率时开启。',
+        longContextBillingDesc: '关闭：豁免长上下文附加费，不收官方 2× 阶梯价，同时作用于客户扣费、账号金额与官方消耗；OAuth 订阅账号默认关闭。开启：按官方长上下文阶梯额外计费，可覆盖分组开关。',
+        imageBillingMode: '生图计费方式',
+        imageBillingModeDesc: '独立于长上下文计费。跟随分组/默认时，未配置渠道且分组未覆盖则默认按张计费；按量计费使用官方图文 Token 用量。',
+        imageBillingModeInherit: '跟随分组/默认',
+        imageBillingModePerImage: '按张计费',
+        imageBillingModeToken: '按量计费（官方图文 Token）',
+        imageBillingModeShadowHint: 'Spark 影子账号跟随母账号的生图计费设置，请在母账号上修改。',
         responsesWebsocketsV2: 'Responses WebSocket v2',
         responsesWebsocketsV2Desc:
           '默认关闭。开启后可启用 responses_websockets_v2 协议能力（受网关全局开关与账号类型开关约束）。',

@@ -30,7 +30,31 @@ func insertOpenAIQuotaObservations(ctx context.Context, exec sqlExecutor, identi
 		return err
 	}
 	for _, observation := range observations {
-		start := observation.PeriodStart
+		// JSON 中也使用统一时区，数据库驱动的会话时区不能制造同代冲突。
+		observation.QueryStarted, observation.QueryEnded = observation.QueryStarted.UTC(), observation.QueryEnded.UTC()
+		observation.PeriodStart, observation.ResetAt = observation.PeriodStart.UTC(), observation.ResetAt.UTC()
+		// 成员锁内先锚定边界再累计费用，避免整数秒倒计时把首单反复移出累计。
+		var periodStart, resetAt time.Time
+		err := scanSingleRow(ctx, exec, `SELECT period_start,reset_at FROM openai_quota_observations
+		 WHERE member_identity=$1 AND pool=$2 AND window_kind=$3
+		 AND reset_at BETWEEN $4::timestamptz-$10*interval '1 second' AND $4::timestamptz+$10*interval '1 second'
+		 AND reading->>'window_seconds'=$5 AND reading->>'plan'=$6 AND reading->>'reset_marker'=$7
+		 AND reading->>'present'=$8 AND (reading->>'verified')::boolean AND query_ended <= $9
+		 ORDER BY query_ended DESC LIMIT 1`, []any{observation.MemberIdentity, observation.Pool, observation.Window,
+			observation.ResetAt, fmt.Sprint(observation.WindowSeconds), observation.Plan, observation.ResetMarker,
+			fmt.Sprint(observation.Present), observation.QueryEnded, service.OpenAIQuotaObservationResetJitter.Seconds()}, &periodStart, &resetAt)
+		if err != nil && err != sql.ErrNoRows {
+			return err
+		}
+		if err == nil {
+			if periodStart.Before(observation.PeriodStart) {
+				observation.PeriodStart = periodStart.UTC()
+			}
+			if observation.PeriodStart.After(observation.QueryStarted) {
+				observation.PeriodStart = observation.QueryStarted
+			}
+			observation.ResetAt = resetAt.UTC()
+		}
 		data, err := json.Marshal(observation)
 		if err != nil {
 			return err
@@ -49,7 +73,7 @@ func insertOpenAIQuotaObservations(ctx context.Context, exec sqlExecutor, identi
 		ON CONFLICT(member_identity,pool,window_kind,generation) DO UPDATE
 		SET reading=jsonb_set(o.reading,'{verified}','false'::jsonb)
 		WHERE (o.reading-'boundary'-'pending'-'verified') IS DISTINCT FROM (EXCLUDED.reading-'boundary'-'pending'-'verified')
-		 OR NOT COALESCE((EXCLUDED.reading->>'verified')::boolean,FALSE)`, observation.MemberIdentity, observation.Pool, observation.Window, observation.QueryEnded.UTC().Format(time.RFC3339Nano), observation.QueryStarted, observation.QueryEnded, start, observation.ResetAt, string(data))
+		 OR NOT COALESCE((EXCLUDED.reading->>'verified')::boolean,FALSE)`, observation.MemberIdentity, observation.Pool, observation.Window, observation.QueryEnded.UTC().Format(time.RFC3339Nano), observation.QueryStarted, observation.QueryEnded, observation.PeriodStart, observation.ResetAt, string(data))
 		if err != nil {
 			return err
 		}
@@ -290,7 +314,9 @@ func (r *usageLogRepository) GetOpenAIQuotaEstimates(ctx context.Context, member
 	 UNION ALL
 	 SELECT o.reading,o.cost_usd,o.requests,o.incomplete,o.workloads,o.period_start,o.query_started,o.query_ended
 	 FROM history_anchor h JOIN openai_quota_observations o ON o.member_identity=$1 AND o.pool=$2
-	 AND o.window_kind=h.window_kind AND o.period_start=h.period_start AND o.reset_at=h.reset_at
+	 AND o.window_kind=h.window_kind
+	 AND ABS(EXTRACT(EPOCH FROM (o.period_start-h.period_start))) <= $5
+	 AND ABS(EXTRACT(EPOCH FROM (o.reset_at-h.reset_at))) <= $5
 	 WHERE o.query_ended < $3
 	), bounds AS (
 	 SELECT MIN(LEAST(period_start,query_started)) AS started,MAX(query_ended) AS ended FROM observations
@@ -301,7 +327,7 @@ func (r *usageLogRepository) GetOpenAIQuotaEstimates(ctx context.Context, member
 	 WHERE i.member_identity=$1 AND i.pool IN($2,'all') AND i.status<>'ignored' AND i.started_at <= b.ended AND (i.finished_at IS NULL OR i.finished_at >= b.started)
 	 UNION ALL SELECT 'invocation',jsonb_build_object('started_at',c.detail->>'pricing_at','finished_at',c.completed_at,'status','settled'),0,0,0,'{}'::jsonb
 	 FROM openai_consumption c CROSS JOIN bounds b
-	 WHERE c.member_identity=$1 AND c.pool=$2 AND c.invocation_id IS NULL AND c.completed_at >= b.started AND (c.detail->>'pricing_at')::timestamptz <= b.ended`, member, pool, now.Add(-30*24*time.Hour), now)
+	 WHERE c.member_identity=$1 AND c.pool=$2 AND c.invocation_id IS NULL AND c.completed_at >= b.started AND (c.detail->>'pricing_at')::timestamptz <= b.ended`, member, pool, now.Add(-30*24*time.Hour), now, service.OpenAIQuotaObservationResetJitter.Seconds())
 	if err != nil {
 		return nil, err
 	}

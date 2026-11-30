@@ -56,7 +56,8 @@ func TestOpenAIQuotaObservationsLateSettlementAndPools(t *testing.T) {
 	observe(start.Add(2*time.Hour), 60, "main")
 	estimates, err := usage.GetOpenAIQuotaEstimates(t.Context(), member, "main", start.Add(2*time.Hour+time.Second))
 	require.NoError(t, err)
-	require.Nil(t, estimates["7d"].TotalUSD)
+	require.True(t, estimates["7d"].Historical)
+	require.InDelta(t, 50, *estimates["7d"].TotalUSD, 1e-10)
 	require.Equal(t, "pending_usage", estimates["7d"].Reason)
 	for range 2 {
 		_, err = NewUsageBillingRepository(nil, db).Apply(t.Context(), late)
@@ -79,7 +80,8 @@ func TestOpenAIQuotaObservationsLateSettlementAndPools(t *testing.T) {
 	afterCross, err := usage.GetOpenAIQuotaEstimates(t.Context(), member, "main", start.Add(2*time.Hour+time.Second))
 	require.NoError(t, err)
 	require.Equal(t, "boundary_overlap", afterCross["7d"].Reason)
-	require.Nil(t, afterCross["7d"].TotalUSD)
+	require.True(t, afterCross["7d"].Historical)
+	require.InDelta(t, 50, *afterCross["7d"].TotalUSD, 1e-10)
 }
 
 func TestOpenAIConsumptionStatisticalCorrection(t *testing.T) {
@@ -215,7 +217,9 @@ func TestOpenAIQuotaObservationsLongRunningAndExpiredPending(t *testing.T) {
 				require.NotNil(t, got["7d"].TotalUSD)
 				require.InDelta(t, 50, *got["7d"].TotalUSD, 1e-10)
 			} else {
-				require.Nil(t, got["7d"].TotalUSD)
+				require.NotNil(t, got["7d"].TotalUSD)
+				require.True(t, got["7d"].Historical)
+				require.InDelta(t, 4.0/48*100, *got["7d"].TotalUSD, 1e-10)
 			}
 		})
 	}

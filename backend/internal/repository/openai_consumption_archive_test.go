@@ -351,29 +351,31 @@ func TestOpenAIConsumptionArchiveHistoricalPeriodFallback(t *testing.T) {
 			idle, err := f.repo.GetOpenAIQuotaEstimates(t.Context(), f.member, "main", now)
 			require.NoError(t, err)
 			require.NotNil(t, idle["7d"], "空闲数月也应读取最近一个历史周期")
-			if quality == "完整周期" {
-				require.True(t, idle["7d"].Historical)
-				require.Equal(t, "observation_stale", idle["7d"].Reason)
-				require.NotNil(t, idle["7d"].TotalUSD)
-				require.InDelta(t, 50, *idle["7d"].TotalUSD, 1e-10)
+			require.True(t, idle["7d"].Historical)
+			require.Equal(t, "observation_stale", idle["7d"].Reason)
+			require.NotNil(t, idle["7d"].TotalUSD)
+			if quality == "跨边界" || quality == "无法确定终态" {
+				require.InDelta(t, 4.0/48*100, *idle["7d"].TotalUSD, 1e-10)
 			} else {
-				require.Nil(t, idle["7d"].TotalUSD, "归档不能让历史缺失证据消失")
+				require.InDelta(t, 50, *idle["7d"].TotalUSD, 1e-10)
 			}
 			// 新周期仅有一个可靠样本，从可比历史中读取容量及原始样本跨度。
 			at, reset := now.Add(-time.Hour), now.Add(5*24*time.Hour)
 			insertQuotaTestObservation(t, f.db, f.account, at, reset, 604800, 40)
 			got, err := f.repo.GetOpenAIQuotaEstimates(t.Context(), f.member, "main", at.Add(time.Second))
 			require.NoError(t, err)
-			if quality != "完整周期" {
-				require.Nil(t, got["7d"].TotalUSD)
+			if quality == "无法确定终态" {
+				require.True(t, got["7d"].Historical)
+				require.Equal(t, "pending_usage", got["7d"].Reason)
+				require.Equal(t, idle["7d"].TotalUSD, got["7d"].TotalUSD)
 				return
 			}
 			require.True(t, got["7d"].Historical)
 			require.NotNil(t, got["7d"].TotalUSD)
-			require.InDelta(t, 50, *got["7d"].TotalUSD, 1e-10)
-			require.Equal(t, f.at.Add(2*time.Hour+time.Second), *got["7d"].SampleTo)
+			require.Equal(t, idle["7d"].TotalUSD, got["7d"].TotalUSD)
+			require.Equal(t, idle["7d"].SampleTo, got["7d"].SampleTo)
 			require.Zero(t, got["7d"].WindowCostUSD)
-			// 新周期确定出现另一模型时，旧结构的历史容量必须撤下。
+			// 新周期两次正增量直接生成容量，不因另一模型重新等待样本。
 			cmd := consumptionCommand("current-other-model")
 			cmd.BalanceCost = 0
 			entry := cmd.OpenAIConsumption
@@ -385,7 +387,10 @@ func TestOpenAIConsumptionArchiveHistoricalPeriodFallback(t *testing.T) {
 			insertQuotaTestObservation(t, f.db, f.account, at.Add(10*time.Minute), reset, 604800, 48)
 			got, err = f.repo.GetOpenAIQuotaEstimates(t.Context(), f.member, "main", at.Add(10*time.Minute+time.Second))
 			require.NoError(t, err)
-			require.Nil(t, got["7d"].TotalUSD)
+			require.NotNil(t, got["7d"].TotalUSD)
+			require.Equal(t, "ready", got["7d"].Status)
+			require.Equal(t, 2, got["7d"].Samples)
+			require.InDelta(t, 50, *got["7d"].TotalUSD, 1e-10)
 			require.False(t, got["7d"].Historical)
 		})
 	}

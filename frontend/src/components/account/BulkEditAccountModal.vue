@@ -247,6 +247,45 @@
         </p>
       </div>
 
+      <div
+        v-if="allOpenAIPassthroughCapable"
+        class="border-t border-gray-200 pt-4 dark:border-dark-600"
+      >
+        <div class="mb-3 flex items-center justify-between gap-4">
+          <div class="flex-1">
+            <label
+              id="bulk-edit-openai-image-billing-mode-label"
+              for="bulk-edit-openai-image-billing-mode-enabled"
+              class="input-label mb-0"
+            >
+              {{ t('admin.accounts.openai.imageBillingMode') }}
+            </label>
+            <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+              {{ t('admin.accounts.openai.imageBillingModeDesc') }}
+            </p>
+          </div>
+          <input
+            id="bulk-edit-openai-image-billing-mode-enabled"
+            v-model="enableOpenAIImageBillingMode"
+            type="checkbox"
+            aria-controls="bulk-edit-openai-image-billing-mode"
+            class="rounded border-gray-300 text-primary-600 focus:ring-primary-500"
+          />
+        </div>
+        <select
+          id="bulk-edit-openai-image-billing-mode"
+          v-model="openAIImageBillingMode"
+          data-testid="openai-image-billing-mode"
+          :disabled="!enableOpenAIImageBillingMode"
+          aria-labelledby="bulk-edit-openai-image-billing-mode-label"
+          class="input text-sm disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          <option value="inherit">{{ t('admin.accounts.openai.imageBillingModeInherit') }}</option>
+          <option value="per_image">{{ t('admin.accounts.openai.imageBillingModePerImage') }}</option>
+          <option value="token">{{ t('admin.accounts.openai.imageBillingModeToken') }}</option>
+        </select>
+      </div>
+
       <!-- OpenAI images: size tier routing -->
       <div
         v-if="allOpenAIPassthroughCapable"
@@ -1775,6 +1814,7 @@ const enableOpenAIPassthrough = ref(false)
 const enableOpenAIPassthroughModelFilter = ref(false)
 const enableOpenAIFlattenNamespaces = ref(false)
 const enableOpenAILongContextBilling = ref(false)
+const enableOpenAIImageBillingMode = ref(false)
 const enableOpenAIImageSizeTiers = ref(false)
 const enableOpenAIEndpointCapabilities = ref(false)
 const enableOpenAIResponsesMode = ref(false)
@@ -1825,6 +1865,7 @@ const openaiPassthroughModelFilterEnabled = ref(false)
 // Codex namespace 工具摊平兼容开关（仅 OAuth），缺省关闭即原样保留
 const openaiFlattenNamespacesEnabled = ref(false)
 const openAILongContextBillingEnabled = ref(false)
+const openAIImageBillingMode = ref<'inherit' | 'per_image' | 'token'>('inherit')
 const openAIImageSizeTiers = ref<OpenAIImageSizeTier[]>([...OPENAI_IMAGE_SIZE_TIERS])
 const openAIEndpointCapabilities = ref<OpenAIEndpointCapability[]>([
   'chat_completions',
@@ -2132,6 +2173,11 @@ const buildUpdatePayload = (): Record<string, unknown> | null => {
     extra.openai_long_context_billing_enabled = openAILongContextBillingEnabled.value
   }
 
+  if (enableOpenAIImageBillingMode.value && allOpenAIPassthroughCapable.value) {
+    // inherit 也要写入，才能通过 JSONB 合并清除各账号原有的覆盖值。
+    ensureExtra().openai_image_billing_mode = openAIImageBillingMode.value
+  }
+
   if (enableOpenAIImageSizeTiers.value && allOpenAIPassthroughCapable.value) {
     // extra 按 JSONB 合并写入，不限档位用空列表覆盖旧值。
     ensureExtra()[OPENAI_IMAGE_SIZE_TIERS_EXTRA_KEY] = openAIImageSizeTiersPayload(openAIImageSizeTiers.value) ?? []
@@ -2338,6 +2384,7 @@ const handleSubmit = async () => {
     (enableOpenAIPassthroughModelFilter.value && allOpenAIPassthroughCapable.value) ||
     enableOpenAIFlattenNamespaces.value ||
     (enableOpenAILongContextBilling.value && allOpenAIPassthroughCapable.value) ||
+    (enableOpenAIImageBillingMode.value && allOpenAIPassthroughCapable.value) ||
     (enableOpenAIImageSizeTiers.value && allOpenAIPassthroughCapable.value) ||
     (enableOpenAIEndpointCapabilities.value && allOpenAIAPIKey.value) ||
     (enableOpenAIResponsesMode.value && allOpenAIAPIKey.value) ||
@@ -2553,6 +2600,7 @@ watch(
       enableOpenAIPassthroughModelFilter.value = false
       enableOpenAIFlattenNamespaces.value = false
       enableOpenAILongContextBilling.value = false
+      enableOpenAIImageBillingMode.value = false
       enableOpenAIImageSizeTiers.value = false
       enableOpenAIEndpointCapabilities.value = false
       enableOpenAIResponsesMode.value = false
@@ -2573,6 +2621,7 @@ watch(
       openaiPassthroughModelFilterEnabled.value = false
       openaiFlattenNamespacesEnabled.value = false
       openAILongContextBillingEnabled.value = false
+      openAIImageBillingMode.value = 'inherit'
       openAIImageSizeTiers.value = [...OPENAI_IMAGE_SIZE_TIERS]
       openAIEndpointCapabilities.value = ['chat_completions', 'embeddings']
       openAIResponsesMode.value = 'auto'

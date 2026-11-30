@@ -29,7 +29,7 @@ func TestOpenAIImageToolMissingCacheKeepsKnownOutput(t *testing.T) {
 	require.InDelta(t, 515*30.0/1e6, entry.Parts[1].CostUSD, 1e-8, "known image output remains billable when cache input is unknown")
 	main, err := billing.CalculateCostUnified(CostInput{Ctx: ctx, Model: result.Model, Tokens: usage.billingUsageTokens(), RateMultiplier: 1})
 	require.NoError(t, err)
-	sale, err := gateway.calculateOpenAIRecordUsageCost(ctx, result, &APIKey{}, []string{result.Model}, 1, 1, 1, 1, usage.billingUsageTokens(), "", nil, false, time.Now())
+	sale, err := gateway.calculateOpenAIRecordUsageCost(ctx, result, &APIKey{}, []string{result.Model}, 1, 1, 1, 1, usage.billingUsageTokens(), "", nil, false, time.Now(), OpenAIImageBillingModeToken)
 	require.NoError(t, err)
 	require.InDelta(t, main.TotalCost+515*30.0/1e6, sale.TotalCost, 1e-8)
 }
@@ -62,7 +62,7 @@ func TestOpenAIImageToolPartialUsageThroughHTTPForward(t *testing.T) {
 				entry := gateway.prepareOpenAIConsumption(ctx, result)
 				require.Equal(t, "incomplete", entry.Status)
 				require.InDelta(t, .01545, entry.Parts[1].CostUSD, 1e-8)
-				cost, err := gateway.calculateOpenAIRecordUsageCost(ctx, result, &APIKey{}, []string{result.Model}, 1, 1, 1, 1, result.Usage.billingUsageTokens(), "", nil, false, time.Now())
+				cost, err := gateway.calculateOpenAIRecordUsageCost(ctx, result, &APIKey{}, []string{result.Model}, 1, 1, 1, 1, result.Usage.billingUsageTokens(), "", nil, false, time.Now(), OpenAIImageBillingModeToken)
 				require.NoError(t, err)
 				require.InDelta(t, .01545, cost.ImageOutputCost, 1e-8)
 			})
@@ -255,7 +255,7 @@ func TestOpenAIImageToolSalesAndOfficialPricingTimes(t *testing.T) {
 			gateway := newOpenAIRecordUsageServiceWithBillingRepoForTest(logs, charges, &openAIRecordUsageUserRepoStub{}, &openAIRecordUsageSubRepoStub{}, nil)
 			gateway.cfg.Default.RateMultiplier = 1
 			usage, _ := extractOpenAIUsageFromJSONBytes([]byte(`{"usage":{"input_tokens":10,"output_tokens":1},"tool_usage":{"image_gen":{"input_tokens":289,"input_tokens_details":{"text_tokens":289,"image_tokens":0},"output_tokens":515,"output_tokens_details":{"image_tokens":515,"text_tokens":0}}}}`))
-			input := &OpenAIRecordUsageInput{PricingAt: boundary.Add(-time.Second), User: &User{ID: 1}, APIKey: &APIKey{ID: 2}, Account: &Account{ID: 3, Platform: PlatformOpenAI, Type: AccountTypeAPIKey}, Result: &OpenAIForwardResult{
+			input := &OpenAIRecordUsageInput{PricingAt: boundary.Add(-time.Second), User: &User{ID: 1}, APIKey: &APIKey{ID: 2}, Account: &Account{ID: 3, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Extra: map[string]any{openAIImageBillingModeKey: "token"}}, Result: &OpenAIForwardResult{
 				Model: mainPrice.Model, ImageToolModel: imagePrice.Model, Usage: usage, ImageCount: 1, ImageOutputObserved: true, RequestID: "partial-time", UsageMemberIdentity: "member", UsageCompletedAt: boundary.Add(time.Second),
 				PriceCapturedAt: boundary, PriceSnapshot: &OpenAIPriceSnapshot{models: map[string]PlatformModelPrice{mainPrice.Model: mainPrice, imagePrice.Model: imagePrice}, version: "image-time"}, UpstreamEndpoint: "/v1/responses",
 			}}

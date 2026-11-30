@@ -319,7 +319,7 @@ func (s *adminServiceImpl) DuplicateAccount(ctx context.Context, id int64, actor
 		SkipDefaultGroupBind:  true,
 		SkipMixedChannelCheck: true,
 	}
-	accountExtra, err := normalizeOpenAILongContextBillingExtra(input.Platform, input.Extra)
+	accountExtra, err := normalizeOpenAIAccountBillingExtra(input.Platform, input.Extra)
 	if err != nil {
 		return nil, fmt.Errorf("normalize duplicate account extra: %w", err)
 	}
@@ -398,8 +398,42 @@ func normalizeOpenAILongContextBillingExtra(platform string, extra map[string]an
 	return normalized, nil
 }
 
+// ValidateOpenAIImageBillingModeExtra validates the account-owned image sale mode.
+func ValidateOpenAIImageBillingModeExtra(platform string, extra map[string]any) error {
+	raw, exists := extra[openAIImageBillingModeKey]
+	if !exists {
+		return nil
+	}
+	if platform == PlatformOpenAI {
+		if raw == nil {
+			return nil
+		}
+		if value, ok := raw.(string); ok {
+			switch OpenAIImageBillingMode(value) {
+			case "", OpenAIImageBillingModeInherit, OpenAIImageBillingModePerImage, OpenAIImageBillingModeToken:
+				return nil
+			}
+		}
+	}
+	return infraerrors.BadRequest("OPENAI_IMAGE_BILLING_MODE_INVALID", "openai_image_billing_mode requires an OpenAI account and must be inherit, per_image, token, empty, or null")
+}
+
+func normalizeOpenAIAccountBillingExtra(platform string, extra map[string]any) (map[string]any, error) {
+	if err := ValidateOpenAIImageBillingModeExtra(platform, extra); err != nil {
+		return nil, err
+	}
+	normalized, err := normalizeOpenAILongContextBillingExtra(platform, extra)
+	if err != nil || platform != PlatformOpenAI {
+		return normalized, err
+	}
+	if (&Account{Platform: platform, Extra: normalized}).GetOpenAIImageBillingMode() == OpenAIImageBillingModeInherit {
+		delete(normalized, openAIImageBillingModeKey)
+	}
+	return normalized, nil
+}
+
 func normalizeOpenAILongContextBillingUpdateExtra(account *Account, input *UpdateAccountInput) (map[string]any, error) {
-	normalized, err := normalizeOpenAILongContextBillingExtra(account.Platform, input.Extra)
+	normalized, err := normalizeOpenAIAccountBillingExtra(account.Platform, input.Extra)
 	if err != nil || account.Platform != PlatformOpenAI {
 		return normalized, err
 	}
@@ -409,6 +443,11 @@ func normalizeOpenAILongContextBillingUpdateExtra(account *Account, input *Updat
 	if !provided {
 		if hasCurrent {
 			normalized[openAILongContextBillingEnabledKey] = current
+		}
+	}
+	if _, provided := input.Extra[openAIImageBillingModeKey]; !provided {
+		if mode := account.GetOpenAIImageBillingMode(); mode != OpenAIImageBillingModeInherit {
+			normalized[openAIImageBillingModeKey] = string(mode)
 		}
 	}
 	return normalized, nil
@@ -554,7 +593,7 @@ func (s *adminServiceImpl) CreateAccount(ctx context.Context, input *CreateAccou
 	if err := ValidateAccountPlatformAndType(input.Platform, input.Type); err != nil {
 		return nil, err
 	}
-	accountExtra, err := normalizeOpenAILongContextBillingExtra(input.Platform, input.Extra)
+	accountExtra, err := normalizeOpenAIAccountBillingExtra(input.Platform, input.Extra)
 	if err != nil {
 		return nil, err
 	}
@@ -1039,12 +1078,21 @@ func (s *adminServiceImpl) UpdateAccountExtra(ctx context.Context, id int64, upd
 	delete(updates, OllamaCloudUsageSessionExtraKey)
 	delete(updates, OllamaCloudUsageAutoRefreshExtraKey)
 	delete(updates, OllamaCloudUsageSnapshotExtraKey)
-	if _, exists := updates[openAILongContextBillingEnabledKey]; exists {
+	_, longContextEdited := updates[openAILongContextBillingEnabledKey]
+	_, imageModeEdited := updates[openAIImageBillingModeKey]
+	if longContextEdited || imageModeEdited {
 		account, err := s.accountRepo.GetByID(ctx, id)
 		if err != nil {
 			return err
 		}
 		if err := ValidateOpenAILongContextBillingExtra(account.Platform, updates); err != nil {
+			return err
+		}
+		if err := ValidateOpenAIImageBillingModeExtra(account.Platform, updates); err != nil {
+			return err
+		}
+		if imageModeEdited && (&Account{Platform: account.Platform, Extra: updates}).GetOpenAIImageBillingMode() == OpenAIImageBillingModeInherit {
+			_, err := s.UpdateAccount(ctx, id, &UpdateAccountInput{Extra: mergeMap(account.Extra, updates)})
 			return err
 		}
 	}
@@ -1321,10 +1369,36 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 	// remain attributable to that account and can be retried without replaying successes.
 	for _, accountID := range input.AccountIDs {
 		entry := BulkUpdateAccountResult{AccountID: accountID}
-		rows, err := s.accountRepo.BulkUpdate(ctx, []int64{accountID}, repoUpdates)
-		if err == nil && rows != 1 {
-			err = ErrAccountNotFound
+		clearImageMode := openAISettings.imageBillingMode && input.Extra[openAIImageBillingModeKey] == nil
+		updateAccount := func(updateCtx context.Context) error {
+			rows, err := s.accountRepo.BulkUpdate(updateCtx, []int64{accountID}, repoUpdates)
+			if err != nil {
+				return err
+			}
+			if rows != 1 {
+				return ErrAccountNotFound
+			}
+			if clearImageMode {
+				// Bulk JSONB updates merge keys. The account update removes the
+				// cleared setting while retaining the other freshly updated keys.
+				return s.UpdateAccountExtra(updateCtx, accountID, map[string]any{openAIImageBillingModeKey: nil})
+			}
+			return nil
 		}
+		err := func() error {
+			if !clearImageMode || s.entClient == nil || dbent.TxFromContext(ctx) != nil {
+				return updateAccount(ctx)
+			}
+			tx, err := s.entClient.Tx(ctx)
+			if err != nil {
+				return err
+			}
+			defer func() { _ = tx.Rollback() }()
+			if err := updateAccount(dbent.NewTxContext(ctx, tx)); err != nil {
+				return err
+			}
+			return tx.Commit()
+		}()
 		if err != nil {
 			entry.Error = err.Error()
 			result.Failed++
@@ -1607,6 +1681,9 @@ func (s *adminServiceImpl) CreateShadow(ctx context.Context, parentID int64, opt
 		Extra: map[string]any{
 			openAILongContextBillingEnabledKey: parent.IsOpenAILongContextBillingEnabled(),
 		},
+	}
+	if mode := parent.GetOpenAIImageBillingMode(); mode != OpenAIImageBillingModeInherit {
+		shadow.Extra[openAIImageBillingModeKey] = string(mode)
 	}
 
 	// 5. 持久化（Create 填充 shadow.ID）。并发竞态:预查(步骤2)放行后另一请求抢先建成,本次会撞

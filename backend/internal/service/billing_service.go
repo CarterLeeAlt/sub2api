@@ -1787,10 +1787,10 @@ func (s *BillingService) calculateTokenCost(resolved *ResolvedPricing, input Cos
 	}
 	totalContext := input.Tokens.contextTokens()
 
-	// 分组开关是统一入口；账号 API 开关保留为额外开启能力，但 false 不否决分组配置。
+	// 账号显式设置决定模型长上下文附加费；自定义区间仍由分组配置控制。
 	contextTierPricingEnabled := resolved.longContextPricingEnabled
-	if input.LongContextBillingEnabled != nil && *input.LongContextBillingEnabled {
-		contextTierPricingEnabled = true
+	if input.LongContextBillingEnabled != nil && len(resolved.Intervals) == 0 {
+		contextTierPricingEnabled = *input.LongContextBillingEnabled
 	}
 
 	pricingContext := totalContext

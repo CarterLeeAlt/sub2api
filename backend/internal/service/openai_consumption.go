@@ -31,6 +31,10 @@ func (s *OpenAIGatewayService) openAIConsumptionHooks(ctx context.Context, accou
 	if account == nil || !account.IsOpenAI() {
 		return ctx, hooks, func() {}, nil
 	}
+	credential, err := resolveCredentialAccount(ctx, s.accountRepo, account)
+	if err != nil {
+		return ctx, nil, nil, err
+	}
 	ctx, release, err := s.openAIConsumptionContext(ctx, account)
 	if err != nil {
 		return ctx, nil, nil, err
@@ -45,7 +49,7 @@ func (s *OpenAIGatewayService) openAIConsumptionHooks(ctx context.Context, accou
 		id       string
 	}
 	var mu sync.Mutex
-	identity := OpenAIConsumptionIdentity(account)
+	identity := OpenAIConsumptionIdentity(credential)
 	started := time.Now()
 	firstID, err := s.beginOpenAIConsumption(ctx, account, identity, started)
 	if err != nil {
@@ -103,7 +107,7 @@ func (s *OpenAIGatewayService) openAIConsumptionHooks(ctx context.Context, accou
 			}
 		}
 		if ok {
-			s.finishOpenAIConsumption(price.id, result, true)
+			s.finishOpenAIConsumption(price.id, result, true, credential)
 		}
 		if after != nil {
 			after(turn, result, turnErr)
@@ -122,16 +126,17 @@ func (s *OpenAIGatewayService) openAIConsumptionHooks(ctx context.Context, accou
 }
 
 type OpenAIConsumptionPart struct {
-	Source       string                       `json:"source"`
-	Model        string                       `json:"model"`
-	ServiceTier  string                       `json:"service_tier"`
-	Usage        OpenAIUsage                  `json:"usage"`
-	Price        *PlatformModelPrice          `json:"price,omitempty"`
-	PriceVersion string                       `json:"price_version"`
-	Status       string                       `json:"status"`
-	CostUSD      float64                      `json:"cost_usd"`
-	ToolUsage    *openai.ImageToolUsage       `json:"tool_usage,omitempty"`
-	Components   []OpenAIConsumptionComponent `json:"components,omitempty"`
+	Source            string                       `json:"source"`
+	Model             string                       `json:"model"`
+	ServiceTier       string                       `json:"service_tier"`
+	Usage             OpenAIUsage                  `json:"usage"`
+	Price             *PlatformModelPrice          `json:"price,omitempty"`
+	PriceVersion      string                       `json:"price_version"`
+	LongContextExempt bool                         `json:"long_context_exempt,omitempty"`
+	Status            string                       `json:"status"`
+	CostUSD           float64                      `json:"cost_usd"`
+	ToolUsage         *openai.ImageToolUsage       `json:"tool_usage,omitempty"`
+	Components        []OpenAIConsumptionComponent `json:"components,omitempty"`
 }
 
 // OfficialConsumptionStats describes the retained, priced portion only. Missing
@@ -182,7 +187,13 @@ func OpenAIConsumptionIdentity(account *Account) string {
 	return fmt.Sprintf("%x", sha256.Sum256([]byte(identity)))
 }
 
-func (s *OpenAIGatewayService) prepareOpenAIConsumption(ctx context.Context, result *OpenAIForwardResult) *OpenAIConsumption {
+func (s *OpenAIGatewayService) prepareOpenAIConsumption(ctx context.Context, result *OpenAIForwardResult, billingAccounts ...*Account) *OpenAIConsumption {
+	var billingAccount *Account
+	if len(billingAccounts) > 0 {
+		billingAccount = billingAccounts[0]
+	}
+	longContextEnabled := openAILongContextBillingGate(billingAccount)
+	modelLongContextExempt := openAISubscriptionLongContextExempt(billingAccount, result)
 	selection, ok := upstreamPricingContext(ctx)
 	if result.PriceSnapshot != nil && !result.PriceCapturedAt.IsZero() {
 		endpoint := result.UpstreamEndpoint
@@ -232,14 +243,16 @@ func (s *OpenAIGatewayService) prepareOpenAIConsumption(ctx context.Context, res
 			status = "usage_invalid"
 		}
 		price := selection.snapshot.Model(model)
-		part := OpenAIConsumptionPart{Source: source, Model: model, ServiceTier: officialPriceTier(tier), Usage: usage, Price: &price, PriceVersion: price.Version, Status: status}
+		selected := price.rate(tier, "text", usage.InputTokens, selection.at)
+		longContextExempt := selected != nil && selected.Context == "long" && ((longContextEnabled != nil && !*longContextEnabled) || modelLongContextExempt)
+		part := OpenAIConsumptionPart{Source: source, Model: model, ServiceTier: officialPriceTier(tier), Usage: usage, Price: &price, PriceVersion: price.Version, LongContextExempt: longContextExempt, Status: status}
 		if part.Status == "complete" {
 			if price.Source == "unpriced" {
 				part.Status = "unpriced"
 			} else if !openAIUsageHasTokens(&usage) {
 				part.Status = "usage_missing"
 			} else {
-				cost, err := s.billingService.CalculateCostUnified(CostInput{Ctx: ctx, Model: model, Tokens: usage.billingUsageTokens(), ServiceTier: tier, RateMultiplier: 1, PricingAt: selection.at})
+				cost, err := s.billingService.CalculateCostUnified(CostInput{Ctx: ctx, Model: model, Tokens: usage.billingUsageTokens(), ServiceTier: tier, RateMultiplier: 1, PricingAt: selection.at, LongContextBillingEnabled: longContextEnabled, DisableModelLongContextPricing: modelLongContextExempt})
 				if err != nil {
 					part.Status = "unpriced"
 				} else {

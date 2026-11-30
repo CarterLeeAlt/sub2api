@@ -260,7 +260,7 @@ func TestCalculateTokenCostContextTierEnablement(t *testing.T) {
 		require.InDelta(t, 400e-6, cost.TotalCost, 1e-12)
 	})
 
-	t.Run("account enabled overrides disabled group", func(t *testing.T) {
+	t.Run("account enabled preserves disabled custom intervals", func(t *testing.T) {
 		resolved.longContextPricingEnabled = false
 		accountEnabled := true
 		cost, err := service.calculateTokenCost(resolved, CostInput{
@@ -268,7 +268,7 @@ func TestCalculateTokenCostContextTierEnablement(t *testing.T) {
 			LongContextBillingEnabled: &accountEnabled,
 		})
 		require.NoError(t, err)
-		require.InDelta(t, 400e-6, cost.TotalCost, 1e-12)
+		require.InDelta(t, 200e-6, cost.TotalCost, 1e-12)
 	})
 }
 

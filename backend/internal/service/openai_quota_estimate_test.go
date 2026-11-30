@@ -50,20 +50,31 @@ func TestOpenAIQuotaEstimateQualityAndBoundaries(t *testing.T) {
 		{"stream_crossing", "boundary_overlap", func(r *OpenAIQuotaObservation) { r.Boundary = 1 }},
 		{"missing_price", "incomplete_usage", func(r *OpenAIQuotaObservation) { r.Incomplete = 1 }},
 		{"percentage_regression", "window_changed", func(r *OpenAIQuotaObservation) { r.UsedPercent = 3 }},
-		{"member_changed", "window_changed", func(r *OpenAIQuotaObservation) { r.MemberIdentity = "other" }},
-		{"seat_changed", "window_changed", func(r *OpenAIQuotaObservation) { r.Plan = "premium" }},
-		{"spark", "window_changed", func(r *OpenAIQuotaObservation) { r.Pool = "spark" }},
+		{"member_changed", "initial_estimate", func(r *OpenAIQuotaObservation) { r.MemberIdentity = "other" }},
+		{"seat_changed", "initial_estimate", func(r *OpenAIQuotaObservation) { r.Plan = "premium" }},
+		{"spark", "initial_estimate", func(r *OpenAIQuotaObservation) { r.Pool = "spark" }},
 		{"redemption", "window_changed", func(r *OpenAIQuotaObservation) { r.ResetMarker = "confirmed" }},
 		{"schedule", "window_changed", func(r *OpenAIQuotaObservation) { r.ResetAt = r.ResetAt.Add(time.Hour) }},
 		{"no_five_hour", "unverified_observation", func(r *OpenAIQuotaObservation) { r.Present = false }},
 		{"missing_absolute_reset", "unverified_observation", func(r *OpenAIQuotaObservation) { r.Verified = false }},
-		{"new_workload", "workload_changed", func(r *OpenAIQuotaObservation) { r.Workloads["new:fast:price"] = 2 }},
+		{"new_workload", "", func(r *OpenAIQuotaObservation) { r.Workloads["new:fast:price"] = 2 }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			readings := quotaEstimateReadings()
 			tc.change(&readings[2])
 			got := EstimateOpenAIQuota(readings, readings[2].QueryEnded)
-			require.Nil(t, got.TotalUSD)
+			if tc.name == "no_five_hour" {
+				require.Nil(t, got.TotalUSD)
+			} else {
+				require.NotNil(t, got.TotalUSD)
+				if tc.reason == "initial_estimate" {
+					require.False(t, got.Historical)
+					require.Equal(t, 1, got.Samples)
+					require.InDelta(t, readings[2].CostUSD/readings[2].UsedPercent*100, *got.TotalUSD, 1e-10)
+				} else {
+					require.InDelta(t, 50, *got.TotalUSD, 1e-10)
+				}
+			}
 			require.Equal(t, tc.reason, got.Reason)
 		})
 	}
@@ -72,7 +83,9 @@ func TestOpenAIQuotaEstimateQualityAndBoundaries(t *testing.T) {
 func TestOpenAIQuotaEstimateLateUsageAndHistoricalEstimate(t *testing.T) {
 	readings := quotaEstimateReadings()
 	readings[2].Pending = 1
-	require.Nil(t, EstimateOpenAIQuota(readings, readings[2].QueryEnded).TotalUSD)
+	initial := EstimateOpenAIQuota(readings, readings[2].QueryEnded)
+	require.True(t, initial.Historical)
+	require.InDelta(t, 50, *initial.TotalUSD, 1e-10)
 	readings[2].Pending = 0
 	require.InDelta(t, 50, *EstimateOpenAIQuota(readings, readings[2].QueryEnded).TotalUSD, 1e-10)
 	next := readings[2]
@@ -85,7 +98,9 @@ func TestOpenAIQuotaEstimateLateUsageAndHistoricalEstimate(t *testing.T) {
 	require.InDelta(t, 50, *got.TotalUSD, 1e-10)
 	next.Plan = "premium"
 	got = EstimateOpenAIQuota(append(readings, next), next.QueryEnded)
-	require.Nil(t, got.TotalUSD, "different seat cannot inherit prior estimate")
+	require.False(t, got.Historical, "different seat cannot inherit prior estimate")
+	require.Equal(t, "pending_usage", got.Reason)
+	require.InDelta(t, next.CostUSD/next.UsedPercent*100, *got.TotalUSD, 1e-10)
 }
 
 func TestOpenAIQuotaEstimateWorkloadIntervals(t *testing.T) {
@@ -96,10 +111,10 @@ func TestOpenAIQuotaEstimateWorkloadIntervals(t *testing.T) {
 		reason string
 	}{
 		{"稳定混合比例", []map[string]float64{{"a": 100, "b": 100}, {"a": 103, "b": 101}, {"a": 107.5, "b": 102.5}}, true, ""},
-		{"模型退出", []map[string]float64{{"a": 100, "b": 100}, {"a": 102, "b": 102}, {"a": 102, "b": 108}}, false, "workload_changed"},
+		{"模型退出", []map[string]float64{{"a": 100, "b": 100}, {"a": 102, "b": 102}, {"a": 102, "b": 108}}, true, ""},
 		{"相同模型集合改变比例", []map[string]float64{{"a": 100, "b": 100}, {"a": 103, "b": 101}, {"a": 104.5, "b": 105.5}}, true, ""},
-		{"档位变更", []map[string]float64{{}, {"a:standard:v1": 4}, {"a:standard:v1": 4, "a:priority:v1": 6}}, false, "workload_changed"},
-		{"价格版本变更", []map[string]float64{{}, {"a:standard:v1": 4}, {"a:standard:v1": 4, "a:standard:v2": 6}}, false, "workload_changed"},
+		{"档位变更", []map[string]float64{{}, {"a:standard:v1": 4}, {"a:standard:v1": 4, "a:priority:v1": 6}}, true, ""},
+		{"价格版本变更", []map[string]float64{{}, {"a:standard:v1": 4}, {"a:standard:v1": 4, "a:standard:v2": 6}}, true, ""},
 		{"累计工作负载回退", []map[string]float64{{"a": 100}, {"a": 104}, {"a": 102}}, false, "incomplete_usage"},
 		{"缺少工作负载明细", []map[string]float64{{}, {}, {}}, false, "incomplete_usage"},
 	} {
@@ -111,10 +126,14 @@ func TestOpenAIQuotaEstimateWorkloadIntervals(t *testing.T) {
 			got := EstimateOpenAIQuota(readings, readings[2].QueryEnded)
 			require.Equal(t, tc.reason, got.Reason)
 			if tc.ready {
+				require.Equal(t, "ready", got.Status)
+				require.Equal(t, 3, got.Samples)
 				require.NotNil(t, got.TotalUSD)
 				require.InDelta(t, 50, *got.TotalUSD, 1e-10)
 			} else {
-				require.Nil(t, got.TotalUSD)
+				require.Equal(t, "collecting", got.Status)
+				require.True(t, got.Historical)
+				require.NotNil(t, got.TotalUSD)
 			}
 		})
 	}
@@ -126,10 +145,10 @@ func TestOpenAIQuotaEstimateWorkloadVarianceWidensRange(t *testing.T) {
 	readings[0].Workloads = map[string]float64{"text": 100, "image": 100}
 	readings[1].UsedPercent = 50
 	readings[1].CostUSD = 205
-	readings[1].Workloads = map[string]float64{"text": 104, "image": 101}
+	readings[1].Workloads = map[string]float64{"text": 105, "image": 100}
 	readings[2].UsedPercent = 60
 	readings[2].CostUSD = 225
-	readings[2].Workloads = map[string]float64{"text": 106, "image": 119}
+	readings[2].Workloads = map[string]float64{"text": 105, "image": 120}
 	got := EstimateOpenAIQuota(readings, readings[2].QueryEnded)
 	require.Equal(t, "ready", got.Status)
 	require.InDelta(t, 125, *got.TotalUSD, 1e-10)
@@ -137,13 +156,14 @@ func TestOpenAIQuotaEstimateWorkloadVarianceWidensRange(t *testing.T) {
 	require.InDelta(t, 2000.0/9, *got.UpperUSD, 1e-10)
 }
 
-func TestOpenAIQuotaEstimateMinimumSamplesAndPercent(t *testing.T) {
+func TestOpenAIQuotaEstimateImmediateSamplesAndPercent(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		percents []float64
 		ready    bool
 	}{
-		{"仅两次观测", []float64{40, 60}, false},
+		{"仅一次观测", []float64{40}, false},
+		{"仅两次观测", []float64{40, 60}, true},
 		{"百分比零增长", []float64{40, 40, 40}, false},
 		{"不足五个百分点", []float64{40, 41, 44}, true},
 		{"一个百分点", []float64{40, 40.5, 41}, true},
@@ -159,16 +179,22 @@ func TestOpenAIQuotaEstimateMinimumSamplesAndPercent(t *testing.T) {
 				readings[i].Workloads = map[string]float64{"a": readings[i].CostUSD}
 			}
 			got := EstimateOpenAIQuota(readings, readings[len(readings)-1].QueryEnded)
-			require.Equal(t, len(tc.percents), got.Samples)
 			if tc.ready {
+				require.Equal(t, len(tc.percents), got.Samples)
+				require.Equal(t, "ready", got.Status)
 				require.NotNil(t, got.TotalUSD)
 				require.InDelta(t, 50, *got.TotalUSD, 1e-10)
 			} else {
-				require.Nil(t, got.TotalUSD)
-				if len(tc.percents) < 3 {
-					require.Equal(t, "insufficient_samples", got.Reason)
+				require.NotNil(t, got.TotalUSD)
+				require.InDelta(t, 250, *got.TotalUSD, 1e-10)
+				if len(tc.percents) == 1 {
+					require.Equal(t, "initial_estimate", got.Reason)
+					require.Equal(t, "ready", got.Status)
+					require.Equal(t, 40.0, got.PercentDelta)
+					require.Equal(t, 100.0, got.CostDeltaUSD)
 				} else {
 					require.Equal(t, "no_growth", got.Reason)
+					require.True(t, got.Historical)
 				}
 			}
 		})
@@ -216,14 +242,19 @@ func TestOpenAIQuotaEstimateInvalidAndRegressedReadings(t *testing.T) {
 		{"费用低于上一可靠观测", "incomplete_usage", func(r *OpenAIQuotaObservation) { r.CostUSD = 102 }},
 		{"请求数低于上一可靠观测", "incomplete_usage", func(r *OpenAIQuotaObservation) { r.Requests = 100 }},
 		{"实际周期起点变化", "window_changed", func(r *OpenAIQuotaObservation) { r.PeriodStart = r.QueryStarted.Add(-time.Hour) }},
-		{"周与短窗切换", "window_changed", func(r *OpenAIQuotaObservation) { r.Window = "5h" }},
+		{"周与短窗切换", "initial_estimate", func(r *OpenAIQuotaObservation) { r.Window = "5h" }},
 		{"观测跨越重置", "unverified_observation", func(r *OpenAIQuotaObservation) { r.ResetAt = r.QueryEnded }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			readings := quotaEstimateReadings()
 			tc.change(&readings[2])
 			got := EstimateOpenAIQuota(readings, readings[2].QueryEnded)
-			require.Nil(t, got.TotalUSD)
+			if tc.name == "未知身份" || tc.name == "未知席位" {
+				require.Nil(t, got.TotalUSD)
+			} else {
+				require.NotNil(t, got.TotalUSD)
+				require.Equal(t, tc.name != "周与短窗切换", got.Historical)
+			}
 			// 观测跨重置同时满足过期条件，最终展示过期原因。
 			if tc.name == "观测跨越重置" {
 				require.Equal(t, "observation_stale", got.Reason)
@@ -242,8 +273,8 @@ func TestOpenAIQuotaEstimateHistoricalScopeAndWorkload(t *testing.T) {
 	require.Equal(t, readings[2].QueryEnded, *stale.SampleTo)
 	for _, change := range []func(*OpenAIQuotaObservation){
 		func(r *OpenAIQuotaObservation) { r.Present = false },
-		func(r *OpenAIQuotaObservation) { r.Window = "5h" },
-		func(r *OpenAIQuotaObservation) { r.MemberIdentity = "another" },
+		func(r *OpenAIQuotaObservation) { r.Window, r.CostUSD = "5h", 0 },
+		func(r *OpenAIQuotaObservation) { r.MemberIdentity, r.CostUSD = "another", 0 },
 	} {
 		next := readings[2]
 		next.QueryStarted, next.QueryEnded = next.QueryStarted.Add(time.Hour), next.QueryEnded.Add(time.Hour)
@@ -266,8 +297,10 @@ func TestOpenAIQuotaEstimateHistoricalScopeAndWorkload(t *testing.T) {
 	next.UsedPercent, next.CostUSD, next.Requests = 8, 4, 1
 	next.Workloads = map[string]float64{"new:priority:price": 4}
 	got = EstimateOpenAIQuota(append(readings, reset, next), next.QueryEnded)
-	require.Nil(t, got.TotalUSD, "新周期已有不同工作负载时不能继续展示旧结构的历史容量")
-	require.Equal(t, "workload_changed", got.Reason)
+	require.Equal(t, "ready", got.Status)
+	require.False(t, got.Historical)
+	require.Equal(t, 2, got.Samples)
+	require.InDelta(t, 50, *got.TotalUSD, 1e-10)
 }
 
 func TestOpenAIQuotaEstimatePositiveFractionalGrowth(t *testing.T) {
@@ -278,12 +311,13 @@ func TestOpenAIQuotaEstimatePositiveFractionalGrowth(t *testing.T) {
 				readings[i].UsedPercent = 40 + delta*float64(i)/2
 			}
 			got := EstimateOpenAIQuota(readings, readings[2].QueryEnded)
-			require.Equal(t, 3, got.Samples)
 			if delta == 0 {
 				require.Equal(t, "no_growth", got.Reason)
-				require.Nil(t, got.TotalUSD)
+				require.True(t, got.Historical)
+				require.InDelta(t, 250, *got.TotalUSD, 1e-10)
 				return
 			}
+			require.Equal(t, 3, got.Samples)
 			require.Equal(t, "ready", got.Status)
 			require.InDelta(t, 1000/delta, *got.TotalUSD, 1e-9)
 			require.InDelta(t, 1000/(delta+1), *got.LowerUSD, 1e-9)
@@ -312,8 +346,8 @@ func TestOpenAIQuotaEstimateStableIncompleteBaseline(t *testing.T) {
 	require.Equal(t, "ready", got.Status)
 	require.Equal(t, int64(1), got.IncompleteRequests)
 	require.InDelta(t, 50, *got.TotalUSD, 1e-9)
-	// A newly discovered gap invalidates that pair, and only three subsequent
-	// observations with the same missing count establish a comparable baseline.
+	// A newly discovered gap invalidates that pair; the next positive pair
+	// with a stable missing count establishes a comparable baseline.
 	for i := range 3 {
 		next := readings[len(readings)-1]
 		next.QueryStarted, next.QueryEnded = next.QueryStarted.Add(time.Hour), next.QueryEnded.Add(time.Hour)
@@ -323,12 +357,13 @@ func TestOpenAIQuotaEstimateStableIncompleteBaseline(t *testing.T) {
 		next.Workloads = map[string]float64{"model:standard:price": next.CostUSD}
 		readings = append(readings, next)
 		got = EstimateOpenAIQuota(readings, next.QueryEnded)
-		if i < 2 {
+		if i == 0 {
 			require.Equal(t, "collecting", got.Status)
+			require.True(t, got.Historical)
 		} else {
 			require.Equal(t, "ready", got.Status)
 			require.False(t, got.Historical)
-			require.Equal(t, 3, got.Samples)
+			require.Equal(t, i+1, got.Samples)
 		}
 	}
 	require.Equal(t, int64(2), got.IncompleteRequests)
@@ -353,4 +388,135 @@ func TestBuildOpenAIQuotaObservationsRequiresAbsoluteReset(t *testing.T) {
 	require.False(t, readings[1].Present)
 	updates["codex_wham_5h_reset_at"] = started.Format(time.RFC3339Nano)
 	require.False(t, BuildOpenAIQuotaObservations(account, updates)[0].Verified)
+	updates["codex_wham_5h_reset_at"] = reset.Add(5 * time.Second).Format(time.RFC3339Nano)
+	readings = BuildOpenAIQuotaObservations(account, updates)
+	require.True(t, readings[0].Verified)
+	require.Equal(t, started, readings[0].PeriodStart, "周期起点的容差修正不能超过查询开始时刻")
+	updates["codex_wham_5h_reset_at"] = reset.Add(6 * time.Second).Format(time.RFC3339Nano)
+	require.False(t, BuildOpenAIQuotaObservations(account, updates)[0].Verified)
+}
+
+func TestOpenAIQuotaEstimateInitialAndZeroBaseline(t *testing.T) {
+	for _, tc := range []struct {
+		name                                  string
+		baseCost, baseUsed, cost, used, total float64
+		pair                                  bool
+		reason                                string
+	}{
+		{"单次有消耗", 0, 0, 2.01, 1, 201, false, "initial_estimate"},
+		{"单次小于一个百分点", 0, 0, 2, .5, 400, false, "initial_estimate"},
+		{"完整周期从零起步", 0, 0, 2.01, 1, 201, true, "low_percent_delta"},
+		{"中途接入正增量", 100, 40, 104, 48, 50, true, ""},
+		{"仅百分比不变", 0, 40, 4, 40, 10, true, "initial_estimate"},
+		{"仅费用不变", 2, 0, 2, 4, 50, true, "initial_estimate"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			readings := quotaEstimateReadings()[:2]
+			readings[0].CostUSD, readings[0].UsedPercent = tc.baseCost, tc.baseUsed
+			readings[1].CostUSD, readings[1].UsedPercent = tc.cost, tc.used
+			for i := range readings {
+				readings[i].Workloads = map[string]float64{"model": readings[i].CostUSD}
+			}
+			if !tc.pair {
+				readings = readings[1:]
+			}
+			got := EstimateOpenAIQuota(readings, readings[len(readings)-1].QueryEnded)
+			require.Equal(t, "ready", got.Status)
+			require.Equal(t, tc.reason, got.Reason)
+			require.False(t, got.Historical)
+			require.Equal(t, len(readings), got.Samples)
+			require.NotNil(t, got.TotalUSD)
+			require.InDelta(t, tc.total, *got.TotalUSD, 1e-9)
+			cost, percent := tc.cost, tc.used
+			if tc.reason != "initial_estimate" {
+				cost, percent = cost-tc.baseCost, percent-tc.baseUsed
+			}
+			require.Equal(t, cost, got.CostDeltaUSD)
+			require.Equal(t, percent, got.PercentDelta)
+			require.InDelta(t, cost/(percent+1)*100, *got.LowerUSD, 1e-9)
+			if percent <= 1 {
+				require.Nil(t, got.UpperUSD)
+			} else {
+				require.InDelta(t, cost/(percent-1)*100, *got.UpperUSD, 1e-9)
+			}
+		})
+	}
+	for _, reason := range []string{"pending_usage", "boundary_overlap"} {
+		t.Run(reason, func(t *testing.T) {
+			reading := quotaEstimateReadings()[0]
+			if reason == "pending_usage" {
+				reading.Pending = 1
+			} else {
+				reading.Boundary = 1
+			}
+			got := EstimateOpenAIQuota([]OpenAIQuotaObservation{reading}, reading.QueryEnded)
+			require.Equal(t, "ready", got.Status)
+			require.Equal(t, reason, got.Reason)
+			require.Zero(t, got.Samples, "不确定边界的初估不算有效配对样本")
+			require.InDelta(t, 250, *got.TotalUSD, 1e-9)
+			stale := EstimateOpenAIQuota([]OpenAIQuotaObservation{reading}, reading.QueryEnded.Add(time.Hour))
+			require.True(t, stale.Historical)
+			require.Equal(t, "observation_stale", stale.Reason)
+			require.Equal(t, got.TotalUSD, stale.TotalUSD)
+		})
+	}
+}
+
+func TestOpenAIQuotaEstimateResetJitterAndRealChanges(t *testing.T) {
+	for _, jitter := range []time.Duration{-5 * time.Second, -time.Second, time.Second, 5 * time.Second} {
+		t.Run(jitter.String(), func(t *testing.T) {
+			readings := quotaEstimateReadings()
+			readings[1].ResetAt = readings[1].ResetAt.Add(jitter)
+			readings[1].PeriodStart = readings[1].PeriodStart.Add(jitter)
+			got := EstimateOpenAIQuota(readings, readings[2].QueryEnded)
+			require.Equal(t, "ready", got.Status)
+			require.Equal(t, 3, got.Samples)
+			require.InDelta(t, 50, *got.TotalUSD, 1e-9)
+		})
+	}
+	for _, change := range []func(*OpenAIQuotaObservation){
+		func(r *OpenAIQuotaObservation) { r.ResetAt = r.ResetAt.Add(5*time.Second + time.Nanosecond) },
+		func(r *OpenAIQuotaObservation) { r.PeriodStart = r.PeriodStart.Add(-5*time.Second - time.Nanosecond) },
+		func(r *OpenAIQuotaObservation) { r.WindowSeconds++ },
+		func(r *OpenAIQuotaObservation) { r.Plan = "premium" },
+		func(r *OpenAIQuotaObservation) { r.ResetMarker = "redemption" },
+		func(r *OpenAIQuotaObservation) { r.MemberIdentity = "other" },
+		func(r *OpenAIQuotaObservation) { r.Pool = "spark" },
+		func(r *OpenAIQuotaObservation) { r.Window = "5h" },
+		func(r *OpenAIQuotaObservation) { r.Present = false },
+	} {
+		base := quotaEstimateReadings()[0]
+		changed := base
+		change(&changed)
+		require.False(t, quotaObservationSegmentEqual(base, changed))
+	}
+	readings := quotaEstimateReadings()
+	readings[2].UsedPercent = 1
+	readings[2].ResetAt = readings[2].ResetAt.Add(time.Second)
+	got := EstimateOpenAIQuota(readings, readings[2].QueryEnded)
+	require.Equal(t, "window_changed", got.Reason)
+	require.True(t, got.Historical)
+	require.InDelta(t, 50, *got.TotalUSD, 1e-9)
+}
+
+func TestOpenAIQuotaEstimateLegacyJitterCostRegressionKeepsCapacity(t *testing.T) {
+	readings := quotaEstimateReadings()
+	readings[2].PeriodStart = readings[2].PeriodStart.Add(time.Second)
+	readings[2].ResetAt = readings[2].ResetAt.Add(time.Second)
+	readings[2].CostUSD = 102
+	readings[2].Workloads = map[string]float64{"model:standard:price": 102}
+	got := EstimateOpenAIQuota(readings, readings[2].QueryEnded)
+	require.Equal(t, "incomplete_usage", got.Reason)
+	require.True(t, got.Historical)
+	require.InDelta(t, 50, *got.TotalUSD, 1e-9)
+	// 已有库中的漏单累计不能当作正常增量；从倒退后的基线重新配对。
+	next := readings[2]
+	next.QueryStarted, next.QueryEnded = next.QueryStarted.Add(time.Hour), next.QueryEnded.Add(time.Hour)
+	next.UsedPercent, next.CostUSD = 64, 104
+	next.Workloads = map[string]float64{"model:standard:price": 104}
+	got = EstimateOpenAIQuota(append(readings, next), next.QueryEnded)
+	require.Equal(t, "ready", got.Status)
+	require.False(t, got.Historical)
+	require.Equal(t, 2, got.Samples)
+	require.InDelta(t, 50, *got.TotalUSD, 1e-9)
 }

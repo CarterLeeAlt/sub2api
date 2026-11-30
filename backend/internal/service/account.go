@@ -95,6 +95,16 @@ type OpenAIEndpointCapability string
 
 const openAILongContextBillingEnabledKey = "openai_long_context_billing_enabled"
 
+const openAIImageBillingModeKey = "openai_image_billing_mode"
+
+type OpenAIImageBillingMode string
+
+const (
+	OpenAIImageBillingModeInherit  OpenAIImageBillingMode = "inherit"
+	OpenAIImageBillingModePerImage OpenAIImageBillingMode = "per_image"
+	OpenAIImageBillingModeToken    OpenAIImageBillingMode = "token"
+)
+
 const (
 	OpenAIEndpointCapabilityChatCompletions OpenAIEndpointCapability = "chat_completions"
 	OpenAIEndpointCapabilityEmbeddings      OpenAIEndpointCapability = "embeddings"
@@ -1401,6 +1411,19 @@ func (a *Account) IsOpenAILongContextBillingEnabled() bool {
 	}
 	enabled, ok := a.Extra[openAILongContextBillingEnabledKey].(bool)
 	return ok && enabled
+}
+
+func (a *Account) GetOpenAIImageBillingMode() OpenAIImageBillingMode {
+	if a == nil || !a.IsOpenAI() {
+		return OpenAIImageBillingModeInherit
+	}
+	mode, _ := a.Extra[openAIImageBillingModeKey].(string)
+	switch OpenAIImageBillingMode(mode) {
+	case OpenAIImageBillingModePerImage, OpenAIImageBillingModeToken:
+		return OpenAIImageBillingMode(mode)
+	default:
+		return OpenAIImageBillingModeInherit
+	}
 }
 
 func (a *Account) IsAnthropic() bool {

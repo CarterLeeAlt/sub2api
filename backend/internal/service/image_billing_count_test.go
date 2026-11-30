@@ -44,6 +44,9 @@ func TestImagesBillOnlyDeliveredOutputs(t *testing.T) {
 					ImageCountBilling: byImage, ImagePrice2K: &price,
 					ModelPricing: []ChannelModelPricing{{Models: []string{model}, BillingMode: BillingModeToken, InputPrice: &price, OutputPrice: &price, ImageOutputPrice: &price}},
 				}
+				if byImage {
+					group.ModelPricing = nil
+				}
 				logs := &openAIRecordUsageLogRepoStub{inserted: true}
 				debits := &openAIRecordUsageUserRepoStub{}
 				billing := newOpenAIRecordUsageServiceForTest(logs, debits, &openAIRecordUsageSubRepoStub{}, nil)

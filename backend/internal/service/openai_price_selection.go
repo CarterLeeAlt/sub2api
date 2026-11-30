@@ -217,12 +217,8 @@ func (price PlatformModelPrice) modelPricing(tokens UsageTokens, tier, endpoint 
 func (s *BillingService) calculateOpenAIPlatformCost(resolved *ResolvedPricing, input CostInput) (*CostBreakdown, error) {
 	selection, _ := upstreamPricingContext(input.Ctx)
 	contextEnabled := resolved.longContextPricingEnabled
-	if input.LongContextBillingEnabled != nil {
-		if input.Group == nil {
-			contextEnabled = *input.LongContextBillingEnabled
-		} else if *input.LongContextBillingEnabled {
-			contextEnabled = true
-		}
+	if input.LongContextBillingEnabled != nil && len(resolved.Intervals) == 0 {
+		contextEnabled = *input.LongContextBillingEnabled
 	}
 	contextTokens := input.Tokens.contextTokens()
 	if !contextEnabled || (input.DisableModelLongContextPricing && len(resolved.Intervals) == 0) {
@@ -378,7 +374,9 @@ func (s *OpenAIGatewayService) captureOpenAIUsage(ctx context.Context, c *gin.Co
 	snapshot, capturedAt := s.billingService.OpenAIPriceSnapshot(), time.Now()
 	return ctx, func(result *OpenAIForwardResult) {
 		defer release()
-		defer func() { s.finishOpenAIConsumption(invocationID, result, GetActualOpenAIUpstreamEndpoint(c) != "") }()
+		defer func() {
+			s.finishOpenAIConsumption(invocationID, result, GetActualOpenAIUpstreamEndpoint(c) != "", credential)
+		}()
 		if result == nil {
 			return
 		}

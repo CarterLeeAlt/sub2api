@@ -2370,6 +2370,32 @@
         />
       </div>
 
+      <div
+        v-if="account?.platform === 'openai' && (account?.type === 'oauth' || account?.type === 'setup-token' || account?.type === 'apikey')"
+        class="border-t border-gray-200 pt-4 dark:border-dark-600"
+      >
+        <div class="account-setting-row flex items-center justify-between gap-4">
+          <div>
+            <label for="edit-openai-image-billing-mode" class="input-label mb-0">{{ t('admin.accounts.openai.imageBillingMode') }}</label>
+            <p id="edit-openai-image-billing-mode-hint" class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+              {{ t(isSparkShadow ? 'admin.accounts.openai.imageBillingModeShadowHint' : 'admin.accounts.openai.imageBillingModeDesc') }}
+            </p>
+          </div>
+          <select
+            id="edit-openai-image-billing-mode"
+            v-model="openAIImageBillingMode"
+            data-testid="openai-image-billing-mode"
+            :disabled="isSparkShadow"
+            aria-describedby="edit-openai-image-billing-mode-hint"
+            class="input w-52 shrink-0 text-sm disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            <option value="inherit">{{ t('admin.accounts.openai.imageBillingModeInherit') }}</option>
+            <option value="per_image">{{ t('admin.accounts.openai.imageBillingModePerImage') }}</option>
+            <option value="token">{{ t('admin.accounts.openai.imageBillingModeToken') }}</option>
+          </select>
+        </div>
+      </div>
+
       <!-- OpenAI API 长上下文计费开关 -->
       <div
         v-if="account?.platform === 'openai' && !isSparkShadow && !hideAccountLongContextBilling && (account?.type === 'oauth' || account?.type === 'setup-token' || account?.type === 'apikey')"
@@ -3872,6 +3898,7 @@ const openaiPassthroughModelFilterEnabled = ref(false)
 // OpenAI Codex namespace 工具摊平兼容开关（仅 OAuth），缺省关闭即原样保留
 const openaiFlattenNamespacesEnabled = ref(false)
 const openAILongContextBillingEnabled = ref(false)
+const openAIImageBillingMode = ref<'inherit' | 'per_image' | 'token'>('inherit')
 // OpenAI 订阅档位（Plus / Pro 20x / Pro 5x / Business Standard / Business Premium / Free）手动覆盖值,
 // 存于 credentials.plan_type;'' 表示清空/自动识别
 const editPlanType = ref<string>('')
@@ -4393,6 +4420,7 @@ const syncFormFromAccount = (newAccount: Account | null) => {
   openaiPassthroughModelFilterEnabled.value = false
   openaiFlattenNamespacesEnabled.value = false
   openAILongContextBillingEnabled.value = false
+  openAIImageBillingMode.value = 'inherit'
   editPlanType.value = ''
   openAICompactMode.value = 'auto'
   openAIResponsesMode.value = 'auto'
@@ -4414,6 +4442,10 @@ const syncFormFromAccount = (newAccount: Account | null) => {
       newAccount.type === 'oauth' && extra?.openai_responses_flatten_namespaces === true
     const longContextBillingValue = extra?.openai_long_context_billing_enabled
     openAILongContextBillingEnabled.value = longContextBillingValue === true
+    const imageBillingMode = extra?.openai_image_billing_mode
+    openAIImageBillingMode.value = imageBillingMode === 'per_image' || imageBillingMode === 'token'
+      ? imageBillingMode
+      : 'inherit'
     // plan_type 手动覆盖仅 OAuth 有实际调度语义(IsOpenAIChatGPTSubscription 要求 oauth),故只对 oauth 回填
     editPlanType.value = newAccount.type === 'oauth'
       ? readPlanType(newAccount.credentials as Record<string, unknown> | undefined)
@@ -5932,8 +5964,11 @@ const handleSubmit = async () => {
       }
       if (isSparkShadow.value) {
         delete newExtra.openai_long_context_billing_enabled
+        delete newExtra.openai_image_billing_mode
       } else {
         newExtra.openai_long_context_billing_enabled = openAILongContextBillingEnabled.value
+        // 显式提交 inherit，让后端的合并更新清除旧的账号覆盖值。
+        newExtra.openai_image_billing_mode = openAIImageBillingMode.value
       }
       if (openAICompactMode.value === 'auto') {
         delete newExtra.openai_compact_mode

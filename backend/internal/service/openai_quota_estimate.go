@@ -6,6 +6,10 @@ import (
 	"time"
 )
 
+// OpenAIQuotaObservationResetJitter 容纳 WHAM 整数秒倒计时造成的周期边界抖动。
+// 仓储锚定与估算分段共用同一容差。
+const OpenAIQuotaObservationResetJitter = 5 * time.Second
+
 // OpenAIQuotaObservation 将 WHAM 观测与 QueryStarted 前完成的消耗配对，
 // QueryEnded 保留查询期间的不确定边界。
 type OpenAIQuotaObservation struct {
@@ -50,7 +54,8 @@ type OpenAIQuotaEstimate struct {
 
 func quotaObservationSegmentEqual(a, b OpenAIQuotaObservation) bool {
 	return a.MemberIdentity == b.MemberIdentity && a.Pool == b.Pool && a.Window == b.Window &&
-		a.Present && b.Present && a.ResetAt.Equal(b.ResetAt) && a.PeriodStart.Equal(b.PeriodStart) &&
+		a.Present == b.Present && a.ResetAt.Sub(b.ResetAt).Abs() <= OpenAIQuotaObservationResetJitter &&
+		a.PeriodStart.Sub(b.PeriodStart).Abs() <= OpenAIQuotaObservationResetJitter &&
 		a.WindowSeconds == b.WindowSeconds && a.Plan == b.Plan && a.ResetMarker == b.ResetMarker
 }
 
@@ -69,27 +74,36 @@ func quotaWorkloadDelta(a, b OpenAIQuotaObservation) (map[string]float64, bool) 
 	return mix, true
 }
 
-func quotaWorkloadEqual(a, b map[string]float64) bool {
-	if len(a) != len(b) {
+func setOpenAIQuotaCapacity(result *OpenAIQuotaEstimate, cost, percent float64) bool {
+	if cost <= 0 || percent <= 0 {
 		return false
 	}
-	// 型号、档位或价格版本改变时分段。同一组模型的自然比例变化
-	// 通过可观测子区间的容量变化扩大范围，不要求两分钟的费用占比相等。
-	for key := range a {
-		if _, ok := b[key]; !ok {
-			return false
+	total, lower := cost/percent*100, cost/(percent+1)*100
+	if !finiteQuotaNumber(total) || !finiteQuotaNumber(lower) {
+		result.Reason = "unverified_observation"
+		return false
+	}
+	result.Status, result.Reason = "ready", ""
+	result.TotalUSD, result.LowerUSD = &total, &lower
+	result.PercentDelta, result.CostDeltaUSD = percent, cost
+	if percent > 1 {
+		upper := cost / (percent - 1) * 100
+		if finiteQuotaNumber(upper) {
+			result.UpperUSD = &upper
 		}
+	}
+	if result.UpperUSD == nil {
+		result.Reason = "low_percent_delta"
 	}
 	return true
 }
 
-// EstimateOpenAIQuota 用同段增量估算，中途从 40% 接入不会虚构此前的本站消耗。
+// EstimateOpenAIQuota 优先用同段增量估算；只有累计时给出初估，随后用有效增量修正。
 // ±1 个百分点覆盖两次整数百分比之差的量化误差，不代表统计置信区间。
 func EstimateOpenAIQuota(observations []OpenAIQuotaObservation, now time.Time) *OpenAIQuotaEstimate {
 	result := &OpenAIQuotaEstimate{Status: "collecting", Reason: "insufficient_samples"}
 	var base, previous, reliable, bandBase *OpenAIQuotaObservation
 	var historical *OpenAIQuotaEstimate
-	var workload, historicalWorkload map[string]float64
 	samples := 0
 	type capacityBand struct{ lower, upper float64 }
 	var bands []capacityBand
@@ -111,7 +125,7 @@ func EstimateOpenAIQuota(observations []OpenAIQuotaObservation, now time.Time) *
 			if current.MemberIdentity != previous.MemberIdentity || current.Plan != previous.Plan || current.WindowSeconds != previous.WindowSeconds || current.Pool != previous.Pool || current.Window != previous.Window || !current.Present {
 				historical = nil
 			}
-			base, reliable, workload, samples = nil, nil, nil, 0
+			base, reliable, samples = nil, nil, 0
 			bandBase, bands = nil, nil
 			result.Reason = "window_changed"
 		}
@@ -140,8 +154,14 @@ func EstimateOpenAIQuota(observations []OpenAIQuotaObservation, now time.Time) *
 		if reason != "" {
 			result.Reason = reason
 			if reason != "pending_usage" && reason != "boundary_overlap" {
-				base, reliable, workload, samples = nil, nil, nil, 0
+				base, reliable, samples = nil, nil, 0
 				bandBase, bands = nil, nil
+			} else if historical == nil && setOpenAIQuotaCapacity(result, current.CostUSD, current.UsedPercent) {
+				// 边界不确定的观测不参与配对，但已核实累计仍可给出带提示的初估。
+				result.Reason = reason
+				result.SampleFrom, result.SampleTo = &current.QueryEnded, &current.QueryEnded
+				copy := *result
+				historical = &copy
 			}
 			continue
 		}
@@ -151,7 +171,7 @@ func EstimateOpenAIQuota(observations []OpenAIQuotaObservation, now time.Time) *
 			mix, mixValid = quotaWorkloadDelta(*reliable, current)
 		}
 		if reliable != nil && (current.Incomplete != reliable.Incomplete || current.CostUSD < reliable.CostUSD || current.Requests < reliable.Requests || !mixValid || current.CostUSD > reliable.CostUSD && len(mix) == 0) {
-			base, reliable, workload, samples = nil, nil, nil, 0
+			base, reliable, samples = nil, nil, 0
 			bandBase, bands = nil, nil
 			result.Reason = "incomplete_usage"
 		}
@@ -162,21 +182,12 @@ func EstimateOpenAIQuota(observations []OpenAIQuotaObservation, now time.Time) *
 			samples = 1
 			result.Samples = samples
 			result.SampleFrom, result.SampleTo = &base.QueryEnded, &current.QueryEnded
+			if historical == nil && result.Reason != "incomplete_usage" && setOpenAIQuotaCapacity(result, current.CostUSD, current.UsedPercent) {
+				result.Reason = "initial_estimate"
+				copy := *result
+				historical = &copy
+			}
 			continue
-		}
-		if len(workload) > 0 && len(mix) > 0 && !quotaWorkloadEqual(workload, mix) {
-			base = reliable
-			bandBase, bands = reliable, nil
-			samples = 1
-			result.Reason = "workload_changed"
-			historical = nil
-		}
-		if historical != nil && len(mix) > 0 && !quotaWorkloadEqual(historicalWorkload, mix) {
-			historical = nil
-			result.Reason = "workload_changed"
-		}
-		if len(mix) > 0 {
-			workload = mix
 		}
 		reliable = &current
 		samples++
@@ -190,44 +201,32 @@ func EstimateOpenAIQuota(observations []OpenAIQuotaObservation, now time.Time) *
 				bandBase = &current
 			}
 		}
-		if samples < 3 {
-			continue
-		}
 		if percent <= 0 || cost <= 0 {
 			result.Reason = "no_growth"
-			continue
-		}
-		total, lower := cost/percent*100, cost/(percent+1)*100
-		if !finiteQuotaNumber(total) || !finiteQuotaNumber(lower) {
-			result.Reason = "unverified_observation"
-			continue
-		}
-		var upper *float64
-		if percent > 1 {
-			value := cost / (percent - 1) * 100
-			if finiteQuotaNumber(value) {
-				upper = &value
+			if historical == nil && setOpenAIQuotaCapacity(result, current.CostUSD, current.UsedPercent) {
+				result.Reason = "initial_estimate"
+				result.SampleFrom = &current.QueryEnded
+				copy := *result
+				historical = &copy
 			}
+			continue
+		}
+		if !setOpenAIQuotaCapacity(result, cost, percent) {
+			continue
 		}
 		// 只有子区间与长跨度估计的量化范围不相交，才有足够证据说明
 		// 容量随用量结构变化。相交时保留长跨度降低量化误差的好处。
-		aggregateLower := lower
+		aggregateLower, upper := *result.LowerUSD, result.UpperUSD
 		for _, band := range bands {
 			if upper != nil && band.lower > *upper || band.upper < aggregateLower {
-				lower = math.Min(lower, band.lower)
+				*result.LowerUSD = math.Min(*result.LowerUSD, band.lower)
 				if upper != nil {
 					*upper = math.Max(*upper, band.upper)
 				}
 			}
 		}
-		result.Status, result.Reason = "ready", ""
-		if upper == nil {
-			result.Reason = "low_percent_delta"
-		}
-		result.TotalUSD, result.LowerUSD, result.UpperUSD = &total, &lower, upper
 		copy := *result
 		historical = &copy
-		historicalWorkload = workload
 	}
 	if previous != nil && (now.Sub(previous.QueryEnded) > 30*time.Minute || !now.Before(previous.ResetAt)) {
 		result.Status, result.Reason = "collecting", "observation_stale"

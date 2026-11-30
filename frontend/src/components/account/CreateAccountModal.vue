@@ -2825,6 +2825,30 @@
         </div>
       </div>
 
+      <div
+        v-if="form.platform === 'openai' && (accountCategory === 'oauth-based' || accountCategory === 'apikey')"
+        class="border-t border-gray-200 pt-4 dark:border-dark-600"
+      >
+        <div class="account-setting-row flex items-center justify-between gap-4">
+          <div>
+            <label for="create-openai-image-billing-mode" class="input-label mb-0">{{ t('admin.accounts.openai.imageBillingMode') }}</label>
+            <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+              {{ t('admin.accounts.openai.imageBillingModeDesc') }}
+            </p>
+          </div>
+          <select
+            id="create-openai-image-billing-mode"
+            v-model="openAIImageBillingMode"
+            data-testid="openai-image-billing-mode"
+            class="input w-52 shrink-0 text-sm"
+          >
+            <option value="inherit">{{ t('admin.accounts.openai.imageBillingModeInherit') }}</option>
+            <option value="per_image">{{ t('admin.accounts.openai.imageBillingModePerImage') }}</option>
+            <option value="token">{{ t('admin.accounts.openai.imageBillingModeToken') }}</option>
+          </select>
+        </div>
+      </div>
+
       <!-- OpenAI API 长上下文计费开关 -->
       <div
         v-if="form.platform === 'openai' && !hideAccountLongContextBilling && (accountCategory === 'oauth-based' || accountCategory === 'apikey')"
@@ -3841,6 +3865,7 @@ const openaiPassthroughModelFilterEnabled = ref(false)
 const openaiFlattenNamespacesEnabled = ref(false)
 const openAILongContextBillingEnabled = ref(false)
 const openAILongContextBillingTouched = ref(false)
+const openAIImageBillingMode = ref<'inherit' | 'per_image' | 'token'>('inherit')
 const openAICompactMode = ref<OpenAICompactMode>('auto')
 const openAIResponsesMode = ref<OpenAIResponsesMode>('auto')
 // Images 非流式响应缺 b64_json 时由网关下载 url 回填（仅 OpenAI API Key）。
@@ -4767,6 +4792,7 @@ const resetForm = () => {
   openaiFlattenNamespacesEnabled.value = false
   openAILongContextBillingEnabled.value = false
   openAILongContextBillingTouched.value = false
+  openAIImageBillingMode.value = 'inherit'
   openAICompactMode.value = 'auto'
   openAIResponsesMode.value = 'auto'
   openAIEndpointCapabilities.value = ['chat_completions', 'embeddings']
@@ -4858,6 +4884,11 @@ const buildOpenAIExtra = (base?: Record<string, unknown>): Record<string, unknow
     delete extra.openai_responses_flatten_namespaces
   }
   extra.openai_long_context_billing_enabled = openAILongContextBillingEnabled.value
+  if (openAIImageBillingMode.value === 'inherit') {
+    delete extra.openai_image_billing_mode
+  } else {
+    extra.openai_image_billing_mode = openAIImageBillingMode.value
+  }
 
   if (accountCategory.value === 'oauth-based' && codexCLIOnlyEnabled.value) {
     extra.codex_cli_only = true

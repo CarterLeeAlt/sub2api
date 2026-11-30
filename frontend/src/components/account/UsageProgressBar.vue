@@ -112,7 +112,10 @@ const officialDetails = computed(() => {
       } else if (quota.lower_usd != null) {
         lines.push(t('admin.accounts.usageWindow.officialCapacityLowerBound', { lower: quota.lower_usd.toFixed(2) }))
       }
-      lines.push(t('admin.accounts.usageWindow.officialCapacitySamples', { count: quota.samples, percent: quota.percent_delta.toFixed(1) }))
+      if (quota.reason !== 'initial_estimate') {
+        lines.push(t('admin.accounts.usageWindow.officialCapacitySamples', { count: quota.samples, percent: quota.percent_delta.toFixed(1) }))
+        lines.push(t('admin.accounts.usageWindow.officialCapacityCostDelta', { cost: quota.cost_delta_usd.toFixed(4) }))
+      }
       if (quota.sample_from && quota.sample_to) {
         lines.push(`${formatDateTime(quota.sample_from)} — ${formatDateTime(quota.sample_to)}`)
       }
@@ -122,6 +125,9 @@ const officialDetails = computed(() => {
     if (quota.updated_at) lines.push(`${t('admin.accounts.usageWindow.quotaObservedAt')} ${formatDateTime(quota.updated_at)}`)
     if (quota.reason) lines.push(t(`admin.accounts.usageWindow.quotaEstimateReasons.${quota.reason}`))
     if (quota.incomplete_requests) lines.push(t('admin.accounts.usageWindow.officialConsumptionIncomplete', { count: quota.incomplete_requests }))
+  }
+  if (props.estimatedTotalCost != null && quota?.total_usd == null) {
+    lines.push(t('admin.accounts.usageWindow.estimatedTotalCostTooltip'))
   }
   const consumption = props.officialConsumption
   if (consumption?.error) {

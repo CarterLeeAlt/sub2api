@@ -1159,7 +1159,7 @@ func TestApplyAccountStatsCost_LongContextFollowsAccountGate(t *testing.T) {
 	}
 }
 
-// 分组开关只决定客户售价；账号统计成本按账号开关判断上游是否收取长上下文费率。
+// 账号开关同时决定客户售价和账号统计成本的模型长上下文附加费。
 func TestOpenAIGatewayServiceRecordUsage_AccountStatsLongContextFollowsAccountGate(t *testing.T) {
 	baseCost := 300000*2.5e-6 + 2000*15e-6
 	longContextCost := 300000*2.5e-6*2 + 2000*15e-6*1.5
@@ -1170,7 +1170,7 @@ func TestOpenAIGatewayServiceRecordUsage_AccountStatsLongContextFollowsAccountGa
 		wantTotalCost    float64
 		wantAccountCost  float64
 	}{
-		{name: "group_on_account_off", groupLongContext: true, wantTotalCost: longContextCost, wantAccountCost: baseCost},
+		{name: "group_on_account_off", groupLongContext: true, wantTotalCost: baseCost, wantAccountCost: baseCost},
 		{name: "group_off_account_off", wantTotalCost: baseCost, wantAccountCost: baseCost},
 		{
 			name:            "group_off_account_on",

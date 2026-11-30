@@ -159,7 +159,7 @@
           :window-stats="usageInfo.seven_day.window_stats"
           :official-quota="usageInfo.seven_day.official_quota"
           :official-consumption="usageInfo.openai_consumption"
-          :estimated-total-cost="usageInfo.seven_day.official_quota?.total_usd"
+          :estimated-total-cost="usageInfo.seven_day.official_quota?.total_usd ?? estimateWindowTotalCost(usageInfo.seven_day)"
           :show-now-when-idle="true"
           :display-remaining="true"
           color="emerald"

@@ -54,6 +54,9 @@ func BuildOpenAIQuotaObservations(identity *Account, updates map[string]any) []O
 				reading.PeriodStart = *periodStart
 			}
 		}
+		if reading.PeriodStart.After(*started) && reading.PeriodStart.Sub(*started) <= OpenAIQuotaObservationResetJitter {
+			reading.PeriodStart = *started
+		}
 		reading.Verified = known && present && reading.Plan != "" && seconds > 0 && reset != nil && reset.After(*ended) && !reading.PeriodStart.After(*started) && parseExtraInt(updates[prefix+"reported_reset_at"]) > 0 &&
 			quotaIdentityConfirmed(quotaMatchObservation(updates["codex_wham_workspace_matched"])) && quotaIdentityConfirmed(quotaMatchObservation(updates["codex_wham_member_matched"]))
 		observations = append(observations, reading)

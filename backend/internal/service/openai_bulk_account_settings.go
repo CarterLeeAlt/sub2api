@@ -10,6 +10,7 @@ import (
 
 type bulkOpenAISettings struct {
 	longContextBilling      bool
+	imageBillingMode        bool
 	endpointCapabilities    bool
 	responsesMode           bool
 	capabilitiesIncludeChat bool
@@ -17,7 +18,7 @@ type bulkOpenAISettings struct {
 }
 
 func (s bulkOpenAISettings) any() bool {
-	return s.longContextBilling || s.endpointCapabilities || s.responsesMode
+	return s.longContextBilling || s.imageBillingMode || s.endpointCapabilities || s.responsesMode
 }
 
 func normalizeBulkOpenAISettings(input *BulkUpdateAccountsInput) (bulkOpenAISettings, error) {
@@ -30,6 +31,15 @@ func normalizeBulkOpenAISettings(input *BulkUpdateAccountsInput) (bulkOpenAISett
 		settings.longContextBilling = true
 		if err := ValidateOpenAILongContextBillingExtra(PlatformOpenAI, input.Extra); err != nil {
 			return settings, err
+		}
+	}
+	if _, exists := input.Extra[openAIImageBillingModeKey]; exists {
+		settings.imageBillingMode = true
+		if err := ValidateOpenAIImageBillingModeExtra(PlatformOpenAI, input.Extra); err != nil {
+			return settings, err
+		}
+		if (&Account{Platform: PlatformOpenAI, Extra: input.Extra}).GetOpenAIImageBillingMode() == OpenAIImageBillingModeInherit {
+			input.Extra[openAIImageBillingModeKey] = nil
 		}
 	}
 
@@ -173,6 +183,9 @@ func validateBulkOpenAISettingsTargets(
 			if account.IsShadow() {
 				inheritedCount++
 			}
+		}
+		if settings.imageBillingMode && (account.Platform != PlatformOpenAI || !supportsOpenAILongContextBilling(account.Type)) {
+			return 0, invalidBulkOpenAITarget(accountID, "image billing requires an OpenAI OAuth, setup-token, or API-key account")
 		}
 
 		if settings.endpointCapabilities || settings.responsesMode {

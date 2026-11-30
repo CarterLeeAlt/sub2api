@@ -567,6 +567,7 @@ describe('BulkEditAccountModal', () => {
         selectedTypes
       })
       expect(wrapper.find('#bulk-edit-openai-long-context-billing-enabled').exists()).toBe(true)
+      expect(wrapper.find('#bulk-edit-openai-image-billing-mode-enabled').exists()).toBe(true)
       wrapper.unmount()
     }
 
@@ -575,6 +576,7 @@ describe('BulkEditAccountModal', () => {
       selectedTypes: ['apikey']
     })
     expect(mixed.find('#bulk-edit-openai-long-context-billing-enabled').exists()).toBe(false)
+    expect(mixed.find('#bulk-edit-openai-image-billing-mode-enabled').exists()).toBe(false)
     expect(mixed.find('#bulk-edit-openai-endpoint-capabilities-enabled').exists()).toBe(false)
     expect(mixed.find('#bulk-edit-openai-responses-mode-enabled').exists()).toBe(false)
   })
@@ -624,6 +626,75 @@ describe('BulkEditAccountModal', () => {
     expect(adminAPI.accounts.bulkUpdate).toHaveBeenCalledWith([1, 2], {
       extra: { openai_long_context_billing_enabled: false }
     })
+  })
+
+  it.each(['inherit', 'per_image', 'token'])('生图计费独立勾选后提交 %s，跟随分组显式清除旧覆盖值', async (mode) => {
+    const wrapper = mountModal({ selectedPlatforms: ['openai'], selectedTypes: ['oauth', 'setup-token', 'apikey'] })
+    const select = wrapper.get<HTMLSelectElement>('[data-testid="openai-image-billing-mode"]')
+    expect(select.element.value).toBe('inherit')
+    expect(select.element.disabled).toBe(true)
+    await wrapper.get('#bulk-edit-openai-image-billing-mode-enabled').setValue(true)
+    expect(select.element.disabled).toBe(false)
+    await select.setValue(mode)
+    await wrapper.get('#bulk-edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(adminAPI.accounts.bulkUpdate).toHaveBeenCalledTimes(1)
+    expect(adminAPI.accounts.bulkUpdate).toHaveBeenCalledWith([1, 2], {
+      extra: { openai_image_billing_mode: mode }
+    })
+    wrapper.unmount()
+  })
+
+  it('未勾选生图计费时保留账号原值，关闭弹窗后重置勾选与选项', async () => {
+    const wrapper = mountModal({ selectedPlatforms: ['openai'], selectedTypes: ['apikey'] })
+    await wrapper.get('#bulk-edit-openai-image-billing-mode-enabled').setValue(true)
+    await wrapper.get('[data-testid="openai-image-billing-mode"]').setValue('token')
+    await wrapper.get('#bulk-edit-openai-image-billing-mode-enabled').setValue(false)
+    await wrapper.get('#bulk-edit-priority-enabled').setValue(true)
+    await wrapper.get('#bulk-edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(adminAPI.accounts.bulkUpdate).toHaveBeenCalledWith([1, 2], { priority: 1 })
+    await wrapper.setProps({ show: false })
+    await wrapper.setProps({ show: true })
+    expect(wrapper.get<HTMLInputElement>('#bulk-edit-openai-image-billing-mode-enabled').element.checked).toBe(false)
+    expect(wrapper.get<HTMLSelectElement>('[data-testid="openai-image-billing-mode"]').element.value).toBe('inherit')
+    expect(wrapper.get<HTMLSelectElement>('[data-testid="openai-image-billing-mode"]').element.disabled).toBe(true)
+    wrapper.unmount()
+  })
+
+  it.each([
+    { selectedPlatforms: ['openai', 'anthropic'], selectedTypes: ['oauth'] },
+    { selectedPlatforms: ['openai'], selectedTypes: ['service_account'] },
+    { selectedPlatforms: ['openai'], selectedTypes: [] }
+  ])('切换到不支持的目标后忽略生图计费修改：%o', async (target) => {
+    const wrapper = mountModal({ selectedPlatforms: ['openai'], selectedTypes: ['oauth'] })
+    await wrapper.get('#bulk-edit-openai-image-billing-mode-enabled').setValue(true)
+    await wrapper.get('[data-testid="openai-image-billing-mode"]').setValue('token')
+    await wrapper.setProps(target)
+    expect(wrapper.find('[data-testid="openai-image-billing-mode"]').exists()).toBe(false)
+    await wrapper.get('#bulk-edit-account-form').trigger('submit.prevent')
+    expect(adminAPI.accounts.bulkUpdate).not.toHaveBeenCalled()
+    expect(showError).toHaveBeenCalledWith('admin.accounts.bulkEdit.noFieldsSelected')
+    await wrapper.get('#bulk-edit-priority-enabled').setValue(true)
+    await wrapper.get('#bulk-edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(adminAPI.accounts.bulkUpdate).toHaveBeenCalledWith([1, 2], { priority: 1 })
+    wrapper.unmount()
+  })
+
+  it('筛选全量目标支持显式恢复跟随分组的生图计费', async () => {
+    const wrapper = mountModal({
+      accountIds: [], selectedPlatforms: [], selectedTypes: [],
+      target: { mode: 'filtered', filters: { platform: 'openai', type: 'oauth' }, previewCount: 20,
+        selectedPlatforms: ['openai'], selectedTypes: ['oauth'] }
+    })
+    await wrapper.get('#bulk-edit-openai-image-billing-mode-enabled').setValue(true)
+    await wrapper.get('#bulk-edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(adminAPI.accounts.bulkUpdate).toHaveBeenCalledWith({
+      filters: { platform: 'openai', type: 'oauth' }, extra: { openai_image_billing_mode: 'inherit' }
+    })
+    wrapper.unmount()
   })
 
   it('生图尺寸档位独立启用，全选时提交空列表表示不限', async () => {

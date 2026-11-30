@@ -1211,6 +1211,49 @@ describe('EditAccountModal', () => {
     )
   })
 
+  it.each(['oauth', 'setup-token', 'apikey'])('loads and saves all image billing modes for OpenAI %s, explicitly clearing overrides', async (type) => {
+    for (const savedMode of ['per_image', 'token']) {
+      const account = { ...buildAccount(), type, extra: { openai_image_billing_mode: savedMode, preserved: true } }
+      updateAccountMock.mockReset().mockResolvedValue(account)
+      checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
+      const wrapper = mountModal(account)
+      const select = wrapper.get<HTMLSelectElement>('[data-testid="openai-image-billing-mode"]')
+      expect(select.element.value).toBe(savedMode)
+      for (const mode of [savedMode, savedMode === 'token' ? 'per_image' : 'token', 'inherit']) {
+        await select.setValue(mode)
+        await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+        await flushPromises()
+        expect(updateAccountMock.mock.lastCall?.[1]?.extra).toMatchObject({
+          openai_image_billing_mode: mode,
+          openai_long_context_billing_enabled: false,
+          preserved: true
+        })
+      }
+      expect(updateAccountMock).toHaveBeenCalledTimes(3)
+      wrapper.unmount()
+    }
+  })
+
+  it.each([undefined, null, 'inherit', 'invalid', true])('normalizes missing or invalid image billing %s to inherit on edit', async (mode) => {
+    const account = { ...buildAccount(), extra: { openai_image_billing_mode: mode } }
+    updateAccountMock.mockReset().mockResolvedValue(account)
+    checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
+    const wrapper = mountModal(account)
+    expect(wrapper.get<HTMLSelectElement>('[data-testid="openai-image-billing-mode"]').element.value).toBe('inherit')
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    expect(updateAccountMock.mock.lastCall?.[1]?.extra?.openai_image_billing_mode).toBe('inherit')
+    wrapper.unmount()
+  })
+
+  it('reloads image billing when switching accounts and hides it for other platforms', async () => {
+    const wrapper = mountModal({ ...buildAccount(), extra: { openai_image_billing_mode: 'token' } })
+    await wrapper.setProps({ account: { ...buildAccount(), id: 2, extra: {} } })
+    expect(wrapper.get<HTMLSelectElement>('[data-testid="openai-image-billing-mode"]').element.value).toBe('inherit')
+    await wrapper.setProps({ account: { ...buildAccount(), platform: 'anthropic' } })
+    expect(wrapper.find('[data-testid="openai-image-billing-mode"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
   it('defaults legacy OpenAI accounts to long-context billing disabled', async () => {
     const account = buildAccount()
     updateAccountMock.mockReset()
@@ -1231,7 +1274,8 @@ describe('EditAccountModal', () => {
   it('does not render or submit the long-context billing toggle for Spark shadow accounts', async () => {
     const account = buildOpenAISparkShadowAccount()
     account.extra = {
-      openai_long_context_billing_enabled: false
+      openai_long_context_billing_enabled: false,
+      openai_image_billing_mode: 'token'
     }
     updateAccountMock.mockReset()
     checkMixedChannelRiskMock.mockReset()
@@ -1240,6 +1284,8 @@ describe('EditAccountModal', () => {
     const wrapper = mountModal(account)
 
     expect(wrapper.find('[data-testid="openai-long-context-billing-toggle"]').exists()).toBe(false)
+    expect(wrapper.get<HTMLSelectElement>('[data-testid="openai-image-billing-mode"]').element.disabled).toBe(true)
+    expect(wrapper.text()).toContain('admin.accounts.openai.imageBillingModeShadowHint')
 
     await wrapper.get('form#edit-account-form').trigger('submit.prevent')
 
@@ -1247,6 +1293,7 @@ describe('EditAccountModal', () => {
     expect(updateAccountMock.mock.calls[0]?.[1]?.extra).not.toHaveProperty(
       'openai_long_context_billing_enabled'
     )
+    expect(updateAccountMock.mock.calls[0]?.[1]?.extra).not.toHaveProperty('openai_image_billing_mode')
   })
 
   it('preserves an explicit OpenAI long-context billing opt-out', async () => {

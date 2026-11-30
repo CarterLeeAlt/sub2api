@@ -1,16 +1,25 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import UsageProgressBar from '../UsageProgressBar.vue'
+import zhAccounts from '@/i18n/locales/zh/admin/accounts'
 
 vi.mock('vue-i18n', async () => {
   const actual = await vi.importActual<typeof import('vue-i18n')>('vue-i18n')
   return {
     ...actual,
     useI18n: () => ({
-      t: (key: string, params?: { cost?: string }) =>
-        key === 'admin.accounts.usageWindow.estimatedTotalCost' && params?.cost != null
-          ? `T $${params.cost}`
-          : key
+      t: (key: string, params?: { cost?: string }) => {
+        if (key === 'admin.accounts.usageWindow.estimatedTotalCost' && params?.cost != null) {
+          return `T $${params.cost}`
+        }
+        if (key === 'admin.accounts.usageWindow.quotaEstimateReasons.initial_estimate') {
+          return zhAccounts.accounts.usageWindow.quotaEstimateReasons.initial_estimate
+        }
+        if (key === 'admin.accounts.usageWindow.officialCapacityCostDelta') {
+          return zhAccounts.accounts.usageWindow.officialCapacityCostDelta.replace('{cost}', params?.cost ?? '')
+        }
+        return key
+      }
     })
   }
 })
@@ -95,18 +104,48 @@ describe('UsageProgressBar', () => {
     expect(wrapper.get('[data-test="estimated-total-cost"]').text()).toBe('T $50.00')
     expect(wrapper.attributes('title')).toContain('officialCapacityLowerBound')
     expect(wrapper.attributes('title')).toContain('low_percent_delta')
+    expect(wrapper.attributes('title')).toContain('配对观测间已计价官方消耗增量 $0.5000')
     expect(wrapper.text()).not.toContain('Infinity')
     wrapper.unmount()
   })
 
   it.each([undefined, null, { requests: 0, tokens: 0, cost: 0 }])('日志统计缺失或清空时保留后端 T，不虚构 req/A/U', (windowStats) => {
     const wrapper = mount(UsageProgressBar, {
-      props: { label: '7d', utilization: 40, color: 'emerald', windowStats, estimatedTotalCost: 50 }
+      props: {
+        label: '7d', utilization: 40, color: 'emerald', windowStats, estimatedTotalCost: 50,
+        officialQuota: {
+          status: 'collecting', reason: 'initial_estimate', total_usd: 50,
+          samples: 1, percent_delta: 0, cost_delta_usd: 0,
+          window_cost_usd: 20, window_requests: 1, incomplete_requests: 0
+        }
+      }
     })
     expect(wrapper.get('[data-test="estimated-total-cost"]').text()).toBe('T $50.00')
     expect(wrapper.text()).not.toContain('req')
     expect(wrapper.text()).not.toContain('A $')
     expect(wrapper.text()).not.toContain('U $')
+    const title = wrapper.get('[data-test="estimated-total-cost"]').attributes('title')
+    expect(title).toContain('基于当前已记录消耗的初步估算，随后续用量增长自动校准')
+    expect(title).toContain('officialWindowCost')
+    expect(title).toContain('officialCapacityMeaning')
+    expect(title).not.toContain('officialCapacitySamples')
+    expect(title).not.toContain('配对观测间')
+    wrapper.unmount()
+  })
+
+  it('配对估算尚未返回时，T 提示保留前端初估口径与采样状态', () => {
+    const wrapper = mount(UsageProgressBar, {
+      props: {
+        label: '7d', utilization: 1, color: 'emerald', estimatedTotalCost: 50,
+        windowStats: { requests: 1, tokens: 100, cost: 0.5 },
+        officialQuota: { status: 'collecting', reason: 'insufficient_samples', samples: 1,
+          percent_delta: 0, cost_delta_usd: 0, window_cost_usd: 0.5, window_requests: 1, incomplete_requests: 0 }
+      }
+    })
+    expect(wrapper.get('[data-test="estimated-total-cost"]').text()).toBe('T $50.00')
+    const title = wrapper.get('[data-test="estimated-total-cost"]').attributes('title')
+    expect(title).toContain('estimatedTotalCostTooltip')
+    expect(title).toContain('insufficient_samples')
     wrapper.unmount()
   })
 

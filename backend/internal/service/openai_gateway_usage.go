@@ -278,7 +278,7 @@ func (s *OpenAIGatewayService) prepareUsage(ctx context.Context, input *OpenAIRe
 	priceModels := func(models []string) (*CostBreakdown, error) {
 		priceTier := func(tier string) (*CostBreakdown, error) {
 			return s.calculateOpenAIRecordUsageCost(ctx, result, apiKey, models, multiplier, imageMultiplier,
-				videoMultiplier, baseMultiplier, tokens, tier, longContextBillingGate, modelLongContextExempt, pricingAt)
+				videoMultiplier, baseMultiplier, tokens, tier, longContextBillingGate, modelLongContextExempt, pricingAt, billingAccount.GetOpenAIImageBillingMode())
 		}
 		priced, err := priceTier(serviceTier)
 		if err != nil || !freeFast {
@@ -526,7 +526,7 @@ func (s *OpenAIGatewayService) prepareUsage(ctx context.Context, input *OpenAIRe
 	return &preparedOpenAIUsage{log: usageLog,
 		simpleMode: s.cfg != nil && s.cfg.RunMode == config.RunModeSimple && !simpleModeKeyRateLimitOnly,
 		billing: &postUsageBillingParams{
-			OpenAIConsumption:          s.prepareOpenAIConsumption(ctx, result),
+			OpenAIConsumption:          s.prepareOpenAIConsumption(ctx, result, billingAccount),
 			Cost:                       cost,
 			User:                       user,
 			APIKey:                     apiKey,
@@ -630,8 +630,13 @@ func (s *OpenAIGatewayService) calculateOpenAIRecordUsageCost(
 	longContextBillingGate *bool,
 	modelLongContextExempt bool,
 	pricingAt time.Time,
+	imageBillingModes ...OpenAIImageBillingMode,
 ) (*CostBreakdown, error) {
 	billingModel := firstUsageBillingModel(billingModels)
+	imageMode := OpenAIImageBillingModeInherit
+	if len(imageBillingModes) > 0 {
+		imageMode = imageBillingModes[0]
+	}
 	if result != nil && result.WebSearchCalls > 0 {
 		// Codex alpha/search 网页搜索按次计费：上游不返回 usage/token 字段，单价只取
 		// 分组覆盖价（nil 时默认 0.01 = 官方 $10/1000 次），不参与渠道级模型定价。
@@ -661,13 +666,14 @@ func (s *OpenAIGatewayService) calculateOpenAIRecordUsageCost(
 
 	if result != nil && result.Usage.ImageTool != nil {
 		if _, official := upstreamPricingContext(ctx); official {
-			// Responses main-model usage and hosted tool usage are disjoint. The
-			// image endpoint's explicit per-image sale still uses delivered count.
-			if imageCountBillingApplies(apiKey, result.ImageEndpoint) {
+			// A request-level image card owns the entire request. Otherwise price
+			// main-model text and hosted image-tool usage as separate components.
+			requestPricing := s.resolveOpenAIChannelPricing(ctx, billingModel, apiKey)
+			if resolved := requestPricing; resolved != nil &&
+				(resolved.Mode == BillingModeImage || (resolved.Mode != BillingModeToken && (result.ImageEndpoint || result.ImageOutputObserved || result.ImageCount > 0))) {
 				return s.calculateOpenAIImageCost(ctx, billingModel, apiKey, result, imageMultiplier), nil
 			}
-			if resolved := s.resolveOpenAIChannelPricing(ctx, billingModel, apiKey); resolved != nil &&
-				(resolved.Mode == BillingModeImage || (resolved.Mode != BillingModeToken && (result.ImageEndpoint || result.ImageOutputObserved || result.ImageCount > 0))) {
+			if result.ImageEndpoint && openAIImageUsesPerImage(requestPricing, imageMode) {
 				return s.calculateOpenAIImageCost(ctx, billingModel, apiKey, result, imageMultiplier), nil
 			}
 			mainModel := upstreamSentModel(result.Model, result.UpstreamModel)
@@ -679,11 +685,13 @@ func (s *OpenAIGatewayService) calculateOpenAIRecordUsageCost(
 			if err != nil {
 				return nil, err
 			}
-			if toolModel == "" {
-				return main, nil
-			}
 			var tool *CostBreakdown
-			if resolved := s.resolveOpenAIChannelPricing(ctx, toolModel, apiKey); resolved != nil && resolved.Mode != BillingModeToken {
+			resolved := s.resolveOpenAIChannelPricing(ctx, toolModel, apiKey)
+			toolMode := imageMode
+			if requestPricing != nil && requestPricing.Mode == BillingModeToken {
+				toolMode = OpenAIImageBillingModeToken
+			}
+			if openAIImageUsesPerImage(resolved, toolMode) {
 				tool = s.calculateOpenAIImageCost(ctx, toolModel, apiKey, result, imageMultiplier)
 			} else {
 				if resolved == nil && !strings.HasPrefix(toolModel, "gpt-image-") {
@@ -704,20 +712,7 @@ func (s *OpenAIGatewayService) calculateOpenAIRecordUsageCost(
 	}
 
 	if result != nil && (result.ImageEndpoint || result.ImageOutputObserved || result.ImageCount > 0) {
-		// 分组显式开启按张计费且来自图片端点时强制走图片计费；否则渠道 token 定价优先。
-		// 混合的 Responses/Chat/WS 请求即使产出了图片，也不能因开关丢失文本 token 费用。
-		if imageCountBillingApplies(apiKey, result.ImageEndpoint) {
-			return s.calculateOpenAIImageCost(ctx, billingModel, apiKey, result, imageMultiplier), nil
-		}
-		if resolved := s.resolveOpenAIChannelPricing(ctx, billingModel, apiKey); resolved != nil && resolved.Mode != BillingModeToken {
-			return s.calculateOpenAIImageCost(ctx, billingModel, apiKey, result, imageMultiplier), nil
-		}
-		if selection, official := upstreamPricingContext(ctx); official && result.ImageEndpoint &&
-			selection.snapshot.Model(billingModel).Source == "unpriced" && s.resolveOpenAIChannelPricing(ctx, billingModel, apiKey) == nil &&
-			apiKeyHasConfiguredImagePrice(apiKey, NormalizeImageBillingTierOrDefault(result.ImageSize)) {
-			return s.calculateOpenAIImageCost(ctx, billingModel, apiKey, result, imageMultiplier), nil
-		}
-		if _, official := upstreamPricingContext(ctx); !official && s.resolveOpenAIChannelPricing(ctx, billingModel, apiKey) == nil {
+		if openAIImageUsesPerImage(s.resolveOpenAIChannelPricing(ctx, billingModel, apiKey), imageMode) {
 			return s.calculateOpenAIImageCost(ctx, billingModel, apiKey, result, imageMultiplier), nil
 		}
 	}
@@ -798,6 +793,15 @@ func (s *OpenAIGatewayService) calculateOpenAIRecordUsageCost(
 	tokenCost.TotalCost += searchCost.TotalCost
 	tokenCost.ActualCost += searchCost.ActualCost
 	return tokenCost, nil
+}
+
+// Explicit group/channel model cards precede the account choice. Inheritance
+// defaults to delivered-image billing even when official token prices exist.
+func openAIImageUsesPerImage(resolved *ResolvedPricing, mode OpenAIImageBillingMode) bool {
+	if resolved != nil {
+		return resolved.Mode != BillingModeToken
+	}
+	return mode != OpenAIImageBillingModeToken
 }
 
 func isGrokVideoBillingModel(model string) bool {

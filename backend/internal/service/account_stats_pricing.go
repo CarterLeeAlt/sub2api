@@ -55,9 +55,7 @@ func resolveAccountStatsCost(
 		platform = channelService.GetGroupPlatform(ctx, groupID)
 	}
 	if channel == nil {
-		if _, openAI := upstreamPricingContext(ctx); !openAI {
-			return nil
-		}
+		return nil
 	}
 
 	// 优先级 1：自定义规则（始终尝试）

@@ -77,7 +77,7 @@ func (s *OpenAIGatewayService) beginOpenAIConsumption(ctx context.Context, accou
 	return id, nil
 }
 
-func (s *OpenAIGatewayService) finishOpenAIConsumption(id string, result *OpenAIForwardResult, attempted bool) {
+func (s *OpenAIGatewayService) finishOpenAIConsumption(id string, result *OpenAIForwardResult, attempted bool, billingAccounts ...*Account) {
 	if id == "" {
 		return
 	}
@@ -110,7 +110,7 @@ func (s *OpenAIGatewayService) finishOpenAIConsumption(id string, result *OpenAI
 			}
 			if result.PriceSnapshot != nil {
 				priceCtx := withUpstreamPriceContext(context.Background(), PlatformOpenAI, result.UpstreamEndpoint, result.PriceCapturedAt, result.PriceSnapshot)
-				consumption = s.prepareOpenAIConsumption(priceCtx, result)
+				consumption = s.prepareOpenAIConsumption(priceCtx, result, billingAccounts...)
 				if consumption != nil {
 					pool, finished = consumption.Pool, consumption.CompletedAt
 				}

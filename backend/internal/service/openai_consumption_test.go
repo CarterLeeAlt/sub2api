@@ -99,7 +99,7 @@ func TestOpenAIConsumptionIndependentPrice(t *testing.T) {
 		require.InDelta(t, want, entry.CostUSD, 1e-8)
 		for _, count := range []int{0, 1} {
 			result.ImageCount = count
-			got, err := gateway.calculateOpenAIRecordUsageCost(ctx, result, &APIKey{}, []string{price.Model}, 1, 1, 1, 1, usage, "", nil, false, selection.at)
+			got, err := gateway.calculateOpenAIRecordUsageCost(ctx, result, &APIKey{}, []string{price.Model}, 1, 1, 1, 1, usage, "", nil, false, selection.at, OpenAIImageBillingModeToken)
 			require.NoError(t, err)
 			require.InDelta(t, want, got.TotalCost, 1e-12)
 		}

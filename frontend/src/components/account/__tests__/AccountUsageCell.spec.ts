@@ -1,6 +1,7 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import AccountUsageCell from '../AccountUsageCell.vue'
+import UsageProgressBar from '../UsageProgressBar.vue'
 import type { Account, AccountUsageInfo } from '@/types'
 
 const { getUsage, getById } = vi.hoisted(() => ({
@@ -936,6 +937,56 @@ describe('AccountUsageCell', () => {
     expect(wrapper.text()).toContain('5h|17|none')
     expect(wrapper.text()).toContain('7d|50|50')
   })
+
+  it.each([undefined, null, {
+    status: 'collecting', reason: 'insufficient_samples', samples: 1, percent_delta: 0,
+    cost_delta_usd: 0, window_cost_usd: 0.0001, window_requests: 1, incomplete_requests: 0
+  }])('OpenAI 首次请求已有消耗和百分比时立即回退显示 T：%s', async (officialQuota) => {
+    getUsage.mockResolvedValue({
+      seven_day: {
+        utilization: 0.01, resets_at: null, remaining_seconds: 0,
+        window_stats: { requests: 1, tokens: 1, cost: 0.0001, user_cost: 20 },
+        official_quota: officialQuota
+      }
+    })
+    const wrapper = mount(AccountUsageCell, {
+      props: { account: makeAccount({ id: 6790, platform: 'openai', type: 'oauth' }) }
+    })
+    await flushPromises()
+    expect(wrapper.findComponent(UsageProgressBar).props('estimatedTotalCost')).toBe(1)
+    expect(wrapper.find('[data-test="estimated-total-cost"]').exists()).toBe(true)
+    expect(wrapper.text()).toContain('1 req')
+    expect(wrapper.text()).toContain('A $0.00')
+    expect(wrapper.text()).toContain('U $20.00')
+    expect(wrapper.get('[data-test="estimated-total-cost"]').attributes('title')).toContain('estimatedTotalCostTooltip')
+    wrapper.unmount()
+  })
+
+  it.each([undefined, null, { requests: 0, tokens: 0, cost: 0 }, { requests: 1, tokens: 100, cost: 99 }])(
+    'OpenAI 后端初估优先于窗口费用，清日志后仍显示 T 与提示：%o', async (windowStats) => {
+      getUsage.mockResolvedValue({
+        seven_day: {
+          utilization: 1, resets_at: null, remaining_seconds: 0, window_stats: windowStats,
+          official_quota: {
+            total_usd: 50, status: 'collecting', reason: 'initial_estimate',
+            samples: 1, percent_delta: 0, cost_delta_usd: 0,
+            window_cost_usd: 0.5, window_requests: 1, incomplete_requests: 0
+          }
+        }
+      })
+      const wrapper = mount(AccountUsageCell, {
+        props: { account: makeAccount({ id: 6791, platform: 'openai', type: 'oauth' }) }
+      })
+      await flushPromises()
+      expect(wrapper.findComponent(UsageProgressBar).props('estimatedTotalCost')).toBe(50)
+      expect(wrapper.get('[data-test="estimated-total-cost"]').attributes('title')).toContain('initial_estimate')
+      if (!windowStats?.requests) {
+        expect(wrapper.text()).not.toContain('A $')
+        expect(wrapper.text()).not.toContain('U $')
+      }
+      wrapper.unmount()
+    }
+  )
 
   it.each([
     { id: 6801, utilization: 0, cost: 12 },

@@ -231,11 +231,14 @@ async function submitApiKeyAccount(
   return wrapper
 }
 
-async function openCodexImportStep(toggleClicks = 0) {
+async function openCodexImportStep(toggleClicks = 0, imageBillingMode?: string) {
   const wrapper = mountModal()
   await selectButtonByText(wrapper, 'OpenAI')
   for (let click = 0; click < toggleClicks; click += 1) {
     await wrapper.get('[data-testid="openai-long-context-billing-toggle"]').trigger('click')
+  }
+  if (imageBillingMode) {
+    await wrapper.get('[data-testid="openai-image-billing-mode"]').setValue(imageBillingMode)
   }
   await wrapper.get('form#create-account-form input[type="text"]').setValue('Codex import')
   await wrapper.get('form#create-account-form').trigger('submit.prevent')
@@ -859,11 +862,59 @@ describe('CreateAccountModal OpenAI long-context billing', () => {
     expect(createAccountMock.mock.calls[0]?.[0]?.extra?.openai_long_context_billing_enabled).toBe(true)
   })
 
+  it.each(['inherit', 'per_image', 'token'])('creates an OpenAI API Key with independent image billing %s', async (mode) => {
+    const wrapper = mountModal()
+    await selectButtonByText(wrapper, 'API Key')
+    const select = wrapper.get<HTMLSelectElement>('[data-testid="openai-image-billing-mode"]')
+    expect(select.element.value).toBe('inherit')
+    expect(select.findAll('option').map(option => option.attributes('value'))).toEqual(['inherit', 'per_image', 'token'])
+    await select.setValue(mode)
+    await wrapper.get('form#create-account-form input[type="text"]').setValue('Image account')
+    await wrapper.get('form#create-account-form input[type="password"]').setValue('test-api-key')
+    await wrapper.get('form#create-account-form').trigger('submit.prevent')
+    await flushPromises()
+
+    expect(createAccountMock).toHaveBeenCalledTimes(1)
+    expect(createAccountMock.mock.calls[0]?.[0]?.extra?.openai_image_billing_mode).toBe(mode === 'inherit' ? undefined : mode)
+    expect(createAccountMock.mock.calls[0]?.[0]?.extra?.openai_long_context_billing_enabled).toBe(false)
+    wrapper.unmount()
+  })
+
+  it.each(['session', 'pat'])('passes all image billing choices through Codex %s import', async (method) => {
+    for (const mode of ['inherit', 'per_image', 'token']) {
+      const wrapper = await openCodexImportStep(0, mode)
+      await wrapper.get(`[data-testid="import-codex-${method}"]`).trigger('click')
+      await flushPromises()
+      const importer = method === 'session' ? importCodexSessionMock : createOpenAICodexPATMock
+      expect(importer).toHaveBeenCalled()
+      expect(importer.mock.lastCall?.[0]?.extra?.openai_image_billing_mode).toBe(mode === 'inherit' ? undefined : mode)
+      expect(importer.mock.lastCall?.[0]?.extra?.openai_long_context_billing_enabled).toBeUndefined()
+      wrapper.unmount()
+    }
+  })
+
+  it('keeps image billing available with group long-context pricing and resets it when reopened', async () => {
+    const wrapper = mountModal([
+      { id: 1, long_context_pricing_enabled: true },
+      { id: 2, long_context_pricing_enabled: true }
+    ])
+    await wrapper.get('[data-testid="select-pricing-groups"]').trigger('click')
+    expect(wrapper.find('[data-testid="openai-long-context-billing-toggle"]').exists()).toBe(false)
+    await wrapper.get('[data-testid="openai-image-billing-mode"]').setValue('token')
+    await wrapper.setProps({ show: false })
+    await wrapper.setProps({ show: true })
+    expect(wrapper.get<HTMLSelectElement>('[data-testid="openai-image-billing-mode"]').element.value).toBe('inherit')
+    await selectButtonByText(wrapper, 'Anthropic')
+    expect(wrapper.find('[data-testid="openai-image-billing-mode"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
   it('omits the OpenAI setting for non-OpenAI account creation', async () => {
     await submitApiKeyAccount('anthropic')
 
     expect(createAccountMock).toHaveBeenCalledTimes(1)
     expect(createAccountMock.mock.calls[0]?.[0]?.extra?.openai_long_context_billing_enabled).toBeUndefined()
+    expect(createAccountMock.mock.calls[0]?.[0]?.extra?.openai_image_billing_mode).toBeUndefined()
     // 上游倍率探测已放宽到全部 API-key 平台：非 OpenAI 平台与 OpenAI 一致，默认开启。
     expect(createAccountMock.mock.calls[0]?.[0]?.upstream_billing_probe_enabled).toBe(true)
   })

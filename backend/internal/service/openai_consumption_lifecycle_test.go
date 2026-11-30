@@ -118,6 +118,53 @@ func TestOpenAIConsumptionLifecycleRetriesTerminal(t *testing.T) {
 	require.Nil(t, repo.frozen["retry"])
 }
 
+func TestOpenAIConsumptionLifecycleAccountLongContextAndRevalue(t *testing.T) {
+	for _, transport := range []string{"http", "ws"} {
+		for _, enabled := range []bool{false, true} {
+			for _, model := range []string{"gpt-6-astra", "gpt-6.1-sol"} {
+				t.Run(fmt.Sprintf("%s/%t/%s", transport, enabled, model), func(t *testing.T) {
+					billing, _ := consumptionPriceFixture(t)
+					repo := &consumptionLifecycleStub{}
+					account := &Account{ID: 1, Platform: PlatformOpenAI, Type: AccountTypeOAuth,
+						Credentials: map[string]any{"chatgpt_account_id": "workspace", "chatgpt_user_id": "member"},
+						Extra:       map[string]any{openAILongContextBillingEnabledKey: enabled}}
+					gateway := &OpenAIGatewayService{billingService: billing, usageLogRepo: repo}
+					result := &OpenAIForwardResult{Model: model, UpstreamEndpoint: "/v1/responses", Usage: OpenAIUsage{InputTokens: 300000, OutputTokens: 100}}
+					if transport == "http" {
+						_, finish, err := gateway.captureOpenAIUsage(t.Context(), nil, account)
+						require.NoError(t, err)
+						result.UsageCompletedAt = time.Now()
+						finish(result)
+					} else {
+						_, hooks, release, err := gateway.openAIConsumptionHooks(t.Context(), account, nil)
+						require.NoError(t, err)
+						defer release()
+						result.UsageCompletedAt = time.Now()
+						hooks.AfterTurn(1, result, nil)
+					}
+					require.Len(t, repo.started, 1)
+					entry := repo.frozen[repo.started[0]]
+					require.NotNil(t, entry)
+					require.Equal(t, "complete", entry.Status)
+					ctx := withUpstreamPriceContext(t.Context(), PlatformOpenAI, result.UpstreamEndpoint, result.PriceCapturedAt, result.PriceSnapshot)
+					cost, err := billing.CalculateCostUnified(CostInput{Ctx: ctx, Model: model, Tokens: result.Usage.billingUsageTokens(), RateMultiplier: 1,
+						LongContextBillingEnabled: &enabled, DisableModelLongContextPricing: model == "gpt-6.1-sol"})
+					require.NoError(t, err)
+					require.InDelta(t, cost.TotalCost, entry.CostUSD, 1e-8)
+					account.Extra[openAILongContextBillingEnabledKey] = !enabled
+					revalued, err := RevalueOpenAIConsumption(entry)
+					require.NoError(t, err)
+					require.Equal(t, entry.CostUSD, revalued.CostUSD, "historical recalculation retains the captured account exemption")
+					price := result.PriceSnapshot.Model(model)
+					require.Equal(t, price.Rates, entry.Parts[0].Price.Rates, "frozen price table must stay immutable across accounts sharing the same version")
+					require.Equal(t, !enabled || model == "gpt-6.1-sol", entry.Parts[0].LongContextExempt)
+					require.NotNil(t, price.rate("standard", "text", 300000, result.PriceCapturedAt), "freezing effective cells must not mutate shared snapshot")
+				})
+			}
+		}
+	}
+}
+
 func TestOpenAIConsumptionLifecycleOwnerLossReachesHTTP(t *testing.T) {
 	ownerCtx, cancelOwner := context.WithCancel(t.Context())
 	defer cancelOwner()

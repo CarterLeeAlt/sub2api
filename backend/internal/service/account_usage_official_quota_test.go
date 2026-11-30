@@ -5,6 +5,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -19,6 +20,7 @@ type officialQuotaUsageRepo struct {
 	consumptionAccountID int64
 	windowStats          map[time.Time]*usagestats.AccountStats
 	windowErr            error
+	observations         map[string][]OpenAIQuotaObservation
 	windowCalls          []struct {
 		accountID int64
 		start     time.Time
@@ -30,8 +32,15 @@ func (r *officialQuotaUsageRepo) GetOpenAIConsumptionStats(_ context.Context, ac
 	return &OfficialConsumptionStats{CostUSD: 123, Requests: 100}, r.err
 }
 
-func (r *officialQuotaUsageRepo) GetOpenAIQuotaEstimates(_ context.Context, member, pool string, _ time.Time) (map[string]*OpenAIQuotaEstimate, error) {
+func (r *officialQuotaUsageRepo) GetOpenAIQuotaEstimates(_ context.Context, member, pool string, now time.Time) (map[string]*OpenAIQuotaEstimate, error) {
 	r.member, r.pool = member, pool
+	if r.observations != nil {
+		estimates := map[string]*OpenAIQuotaEstimate{}
+		for window, readings := range r.observations {
+			estimates[window] = EstimateOpenAIQuota(readings, now)
+		}
+		return estimates, r.err
+	}
 	total := 50.0
 	return map[string]*OpenAIQuotaEstimate{"5h": {Status: "ready", TotalUSD: &total, WindowCostUSD: 2}, "7d": {Status: "ready", TotalUSD: &total, WindowCostUSD: 10}}, r.err
 }
@@ -149,6 +158,43 @@ func TestAccountUsageOfficialQuotaUsesMemberPoolAndRetainedLedger(t *testing.T) 
 			for i, call := range repo.windowCalls {
 				require.Equal(t, account.ID, call.accountID)
 				require.Equal(t, expectedStarts[i], call.start)
+			}
+		})
+	}
+}
+
+func TestAccountUsageOfficialQuotaImmediateAfterLogsCleared(t *testing.T) {
+	for _, samples := range []int{1, 2} {
+		t.Run(fmt.Sprintf("samples_%d", samples), func(t *testing.T) {
+			now := time.Now().UTC().Truncate(time.Second)
+			account := Account{ID: 56, Platform: PlatformOpenAI, Type: AccountTypeOAuth,
+				Credentials: map[string]any{"chatgpt_account_id": "workspace", "chatgpt_user_id": "member"},
+				Extra: map[string]any{codexWhamPresenceSchemaKey: codexWhamPresenceSchemaV1, codexWhamUsageUpdatedAtKey: formatCodexWhamSnapshotGeneration(now),
+					codexWham5hWindowPresentKey: true, codexWham7dWindowPresentKey: true, codexWham5hUsedPercentKey: 2.0, codexWham7dUsedPercentKey: 2.0,
+					"codex_wham_5h_reset_at": now.Add(time.Hour).Format(time.RFC3339), "codex_wham_7d_reset_at": now.Add(24 * time.Hour).Format(time.RFC3339)}}
+			repo := &officialQuotaUsageRepo{observations: map[string][]OpenAIQuotaObservation{}}
+			for _, window := range []string{"5h", "7d"} {
+				for i := range samples {
+					cost, used := 1.0+float64(i), 2.0+float64(i)*2
+					at := now.Add(time.Duration(i-samples) * time.Minute)
+					repo.observations[window] = append(repo.observations[window], OpenAIQuotaObservation{
+						MemberIdentity: OpenAIConsumptionIdentity(&account), Pool: "main", Window: window, Present: true, Verified: true,
+						QueryStarted: at, QueryEnded: at.Add(time.Second), PeriodStart: now.Add(-time.Hour), ResetAt: now.Add(time.Hour),
+						WindowSeconds: 7200, Plan: "business", CostUSD: cost, UsedPercent: used, Requests: int64(i + 1), Workloads: map[string]float64{"model": cost},
+					})
+				}
+			}
+			svc := &AccountUsageService{accountRepo: &stubOpenAIAccountRepo{accounts: []Account{account}}, usageLogRepo: repo, cache: NewUsageCache(), openAIQuotaService: &OpenAIQuotaService{}}
+			svc.cache.openAIProbeCache.Store(account.ID, now.Add(time.Hour))
+			usage, err := svc.getOpenAIUsage(t.Context(), &account, false)
+			require.NoError(t, err)
+			for _, progress := range []*UsageProgress{usage.FiveHour, usage.SevenDay} {
+				require.NotNil(t, progress)
+				require.NotNil(t, progress.OfficialQuota)
+				require.Equal(t, "ready", progress.OfficialQuota.Status)
+				require.Equal(t, samples, progress.OfficialQuota.Samples)
+				require.NotNil(t, progress.OfficialQuota.TotalUSD)
+				require.InDelta(t, 50, *progress.OfficialQuota.TotalUSD, 1e-9)
 			}
 		})
 	}
