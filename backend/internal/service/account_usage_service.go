@@ -875,7 +875,13 @@ func (s *AccountUsageService) getOpenAIUsage(ctx context.Context, account *Accou
 			s.cache.openAIProbeCache.CompareAndSwap(account.ID, probeLease, time.Now().Add(ttl))
 		}()
 		if s.openAIQuotaService != nil {
-			quotaUsage, err := s.openAIQuotaService.QueryUsageWindows(ctx, account.ID)
+			var quotaUsage *OpenAIQuotaUsage
+			var err error
+			if force {
+				quotaUsage, err = s.openAIQuotaService.QueryUsageWindowsFresh(ctx, account.ID)
+			} else {
+				quotaUsage, err = s.openAIQuotaService.QueryUsageWindows(ctx, account.ID)
+			}
 			if err == nil {
 				if !s.openAIQuotaService.IsResetGenerationCurrent(quotaUsage) {
 					allowThresholdRecovery = false

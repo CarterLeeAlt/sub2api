@@ -304,6 +304,12 @@ func (s *OpenAIQuotaService) QueryUsageWindows(ctx context.Context, accountID in
 	return s.queryUsageWithOptions(ctx, accountID, false, false, false)
 }
 
+// QueryUsageWindowsFresh fetches live Codex usage windows without reset-credit
+// details, bypassing the 15s coalesce cache for explicit force refreshes.
+func (s *OpenAIQuotaService) QueryUsageWindowsFresh(ctx context.Context, accountID int64) (*OpenAIQuotaUsage, error) {
+	return s.queryUsageWithOptions(ctx, accountID, false, true, false)
+}
+
 func cloneOpenAIRateLimit(src *OpenAIRateLimit) *OpenAIRateLimit {
 	if src == nil {
 		return nil
