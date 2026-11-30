@@ -54,18 +54,29 @@ func TestOpenAIAccountImageBillingPriority(t *testing.T) {
 								cost, err := gateway.calculateOpenAIRecordUsageCost(ctx, result, key, []string{result.Model}, 3, 2, 1, 1,
 									result.Usage.billingUsageTokens(), "", nil, false, time.Now(), mode)
 								require.NoError(t, err)
-								perImage := mode != OpenAIImageBillingModeToken
-								if source != "" {
-									perImage = cardMode != BillingModeToken
+								var perImage bool
+								switch mode {
+								case OpenAIImageBillingModePerImage:
+									perImage = true
+								case OpenAIImageBillingModeToken:
+									perImage = false
+								default:
+									if !mixed && groupCount {
+										perImage = true
+									} else if source != "" {
+										perImage = cardMode != BillingModeToken
+									} else {
+										perImage = true
+									}
 								}
 								imageCost := toolTokenCost
 								imageMultiplier := 3.0
 								if perImage {
 									imageMultiplier = 2
-									if source == "" {
-										imageCost = billing.CalculateImageCost("gpt-image-2", "1K", count, nil, 1).TotalCost
-									} else {
+									if source != "" && cardMode != BillingModeToken {
 										imageCost = float64(count) * .25
+									} else {
+										imageCost = billing.CalculateImageCost("gpt-image-2", "1K", count, nil, 1).TotalCost
 									}
 								}
 								require.InDelta(t, mainCost+imageCost, cost.TotalCost, 1e-10)

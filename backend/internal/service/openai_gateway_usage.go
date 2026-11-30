@@ -603,10 +603,15 @@ func openAILongContextBillingGate(account *Account) *bool {
 }
 
 // openAISubscriptionLongContextExempt 按实际凭据和最终发送模型判断订阅豁免。
-// GPT-6.1 Sol / Terra 的订阅请求不再收取模型长上下文附加费；API Key 仍使用 API 价卡。
+// GPT-6.1 Sol / Terra 的订阅请求默认不收取模型长上下文附加费；API Key 仍使用 API 价卡。
+// 若管理员在账号上显式开启了 API 长上下文计费（openai_long_context_billing_enabled = true），
+// 则以账号开关为准，不再静默豁免。
 // 使用发送模型，避免客户别名、渠道计费模型或响应模型计费切换改变上游订阅规则。
 func openAISubscriptionLongContextExempt(account *Account, result *OpenAIForwardResult) bool {
 	if !account.IsOpenAIOAuthLike() || result == nil {
+		return false
+	}
+	if account.IsOpenAILongContextBillingEnabled() {
 		return false
 	}
 	model := strings.TrimSpace(result.UpstreamModel)
@@ -666,14 +671,15 @@ func (s *OpenAIGatewayService) calculateOpenAIRecordUsageCost(
 
 	if result != nil && result.Usage.ImageTool != nil {
 		if _, official := upstreamPricingContext(ctx); official {
-			// A request-level image card owns the entire request. Otherwise price
-			// main-model text and hosted image-tool usage as separate components.
+			// Explicit account modes (per_image / token) take precedence over
+			// group/channel model cards. A request-level image card only owns the
+			// entire request when the account inherits pricing.
 			requestPricing := s.resolveOpenAIChannelPricing(ctx, billingModel, apiKey)
-			if resolved := requestPricing; resolved != nil &&
-				(resolved.Mode == BillingModeImage || (resolved.Mode != BillingModeToken && (result.ImageEndpoint || result.ImageOutputObserved || result.ImageCount > 0))) {
+			if imageMode == OpenAIImageBillingModeInherit && requestPricing != nil &&
+				(requestPricing.Mode == BillingModeImage || (requestPricing.Mode != BillingModeToken && (result.ImageEndpoint || result.ImageOutputObserved || result.ImageCount > 0))) {
 				return s.calculateOpenAIImageCost(ctx, billingModel, apiKey, result, imageMultiplier), nil
 			}
-			if result.ImageEndpoint && openAIImageUsesPerImage(requestPricing, imageMode) {
+			if result.ImageEndpoint && openAIImageUsesPerImage(requestPricing, imageMode, apiKey, true) {
 				return s.calculateOpenAIImageCost(ctx, billingModel, apiKey, result, imageMultiplier), nil
 			}
 			mainModel := upstreamSentModel(result.Model, result.UpstreamModel)
@@ -681,25 +687,28 @@ func (s *OpenAIGatewayService) calculateOpenAIRecordUsageCost(
 				mainModel = result.UsageModel
 			}
 			toolModel := openAIImageToolModel(result)
-			main, err := s.calculateOpenAIRecordUsageTokenCost(ctx, apiKey, mainModel, multiplier, pricingAt, tokens, serviceTier, optionalStringValue(result.ReasoningEffort), longContextBillingGate, modelLongContextExempt)
+			main, err := s.calculateOpenAIRecordUsageTokenCost(ctx, apiKey, mainModel, multiplier, pricingAt, tokens, serviceTier, optionalStringValue(result.ReasoningEffort), longContextBillingGate, modelLongContextExempt, false)
 			if err != nil {
 				return nil, err
 			}
 			var tool *CostBreakdown
 			resolved := s.resolveOpenAIChannelPricing(ctx, toolModel, apiKey)
 			toolMode := imageMode
-			if requestPricing != nil && requestPricing.Mode == BillingModeToken {
+			if imageMode == OpenAIImageBillingModeInherit && requestPricing != nil && requestPricing.Mode == BillingModeToken {
 				toolMode = OpenAIImageBillingModeToken
 			}
-			if openAIImageUsesPerImage(resolved, toolMode) {
+			if openAIImageUsesPerImage(resolved, toolMode, apiKey, false) {
 				tool = s.calculateOpenAIImageCost(ctx, toolModel, apiKey, result, imageMultiplier)
 			} else {
 				if resolved == nil && !strings.HasPrefix(toolModel, "gpt-image-") {
 					return main, nil
 				}
-				input := CostInput{Ctx: ctx, Model: toolModel, RateMultiplier: multiplier, PricingAt: pricingAt, ServiceTier: "standard", Resolved: resolved}
-				if s.resolver != nil && apiKey.Group != nil {
-					input.GroupID, input.Group, input.Resolver = &apiKey.Group.ID, apiKey.Group, s.resolver
+				input := CostInput{Ctx: ctx, Model: toolModel, RateMultiplier: multiplier, PricingAt: pricingAt, ServiceTier: "standard"}
+				if resolved != nil && resolved.Mode == BillingModeToken {
+					input.Resolved = resolved
+					if s.resolver != nil && apiKey.Group != nil {
+						input.GroupID, input.Group, input.Resolver = &apiKey.Group.ID, apiKey.Group, s.resolver
+					}
 				}
 				tool, _, err = s.billingService.calculateOpenAIImageToolCost(input, result.Usage.ImageTool)
 				if err != nil {
@@ -712,7 +721,7 @@ func (s *OpenAIGatewayService) calculateOpenAIRecordUsageCost(
 	}
 
 	if result != nil && (result.ImageEndpoint || result.ImageOutputObserved || result.ImageCount > 0) {
-		if openAIImageUsesPerImage(s.resolveOpenAIChannelPricing(ctx, billingModel, apiKey), imageMode) {
+		if openAIImageUsesPerImage(s.resolveOpenAIChannelPricing(ctx, billingModel, apiKey), imageMode, apiKey, result.ImageEndpoint) {
 			return s.calculateOpenAIImageCost(ctx, billingModel, apiKey, result, imageMultiplier), nil
 		}
 	}
@@ -727,10 +736,13 @@ func (s *OpenAIGatewayService) calculateOpenAIRecordUsageCost(
 				continue
 			}
 			// An explicit image card counts delivered images even when no complete
-			// upstream image was observed. Do not turn zero images into one request.
-			if resolved := s.resolveOpenAIChannelPricing(ctx, candidate, apiKey); result != nil && resolved != nil && resolved.Mode == BillingModeImage {
-				return s.calculateOpenAIImageCost(ctx, candidate, apiKey, result, imageMultiplier), nil
+			// upstream image was observed, unless the account explicitly forces token billing.
+			if imageMode != OpenAIImageBillingModeToken {
+				if resolved := s.resolveOpenAIChannelPricing(ctx, candidate, apiKey); result != nil && resolved != nil && resolved.Mode == BillingModeImage {
+					return s.calculateOpenAIImageCost(ctx, candidate, apiKey, result, imageMultiplier), nil
+				}
 			}
+			ignoreNonTokenCard := imageMode == OpenAIImageBillingModeToken && result != nil && (result.ImageEndpoint || result.ImageOutputObserved || result.ImageCount > 0)
 			cost, err := s.calculateOpenAIRecordUsageTokenCost(
 				ctx,
 				apiKey,
@@ -742,6 +754,7 @@ func (s *OpenAIGatewayService) calculateOpenAIRecordUsageCost(
 				optionalStringValue(result.ReasoningEffort),
 				longContextBillingGate,
 				modelLongContextExempt,
+				ignoreNonTokenCard,
 			)
 			if err == nil {
 				tokenCost = cost
@@ -795,13 +808,24 @@ func (s *OpenAIGatewayService) calculateOpenAIRecordUsageCost(
 	return tokenCost, nil
 }
 
-// Explicit group/channel model cards precede the account choice. Inheritance
-// defaults to delivered-image billing even when official token prices exist.
-func openAIImageUsesPerImage(resolved *ResolvedPricing, mode OpenAIImageBillingMode) bool {
+// Account explicit choice (per_image / token) takes precedence over group/channel
+// model cards. When set to inherit, dedicated image endpoints respect group
+// image_count_billing first, then explicit group/channel model cards, and default
+// to delivered-image billing.
+func openAIImageUsesPerImage(resolved *ResolvedPricing, mode OpenAIImageBillingMode, apiKey *APIKey, imageEndpoint bool) bool {
+	switch mode {
+	case OpenAIImageBillingModePerImage:
+		return true
+	case OpenAIImageBillingModeToken:
+		return false
+	}
+	if imageCountBillingApplies(apiKey, imageEndpoint) {
+		return true
+	}
 	if resolved != nil {
 		return resolved.Mode != BillingModeToken
 	}
-	return mode != OpenAIImageBillingModeToken
+	return true
 }
 
 func isGrokVideoBillingModel(model string) bool {
@@ -846,6 +870,7 @@ func (s *OpenAIGatewayService) calculateOpenAIRecordUsageTokenCost(
 	reasoningEffort string,
 	longContextBillingGate *bool,
 	modelLongContextExempt bool,
+	ignoreNonTokenCard bool,
 ) (*CostBreakdown, error) {
 	input := CostInput{
 		Ctx: ctx, Model: billingModel, Tokens: tokens, RequestCount: 1, RateMultiplier: multiplier,
@@ -853,10 +878,18 @@ func (s *OpenAIGatewayService) calculateOpenAIRecordUsageTokenCost(
 		DisableModelLongContextPricing: modelLongContextExempt,
 	}
 	if s.resolver != nil && apiKey.Group != nil {
-		input.GroupID = &apiKey.Group.ID
-		input.Group = apiKey.Group
-		input.ReasoningEffort = reasoningEffort
-		input.Resolver = s.resolver
+		skipGroupResolver := false
+		if ignoreNonTokenCard {
+			if resolved := s.resolveOpenAIChannelPricing(ctx, billingModel, apiKey); resolved != nil && resolved.Mode != BillingModeToken {
+				skipGroupResolver = true
+			}
+		}
+		if !skipGroupResolver {
+			input.GroupID = &apiKey.Group.ID
+			input.Group = apiKey.Group
+			input.ReasoningEffort = reasoningEffort
+			input.Resolver = s.resolver
+		}
 	}
 	return s.billingService.CalculateCostUnified(input)
 }

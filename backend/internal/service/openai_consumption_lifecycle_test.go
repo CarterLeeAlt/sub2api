@@ -148,7 +148,7 @@ func TestOpenAIConsumptionLifecycleAccountLongContextAndRevalue(t *testing.T) {
 					require.Equal(t, "complete", entry.Status)
 					ctx := withUpstreamPriceContext(t.Context(), PlatformOpenAI, result.UpstreamEndpoint, result.PriceCapturedAt, result.PriceSnapshot)
 					cost, err := billing.CalculateCostUnified(CostInput{Ctx: ctx, Model: model, Tokens: result.Usage.billingUsageTokens(), RateMultiplier: 1,
-						LongContextBillingEnabled: &enabled, DisableModelLongContextPricing: model == "gpt-6.1-sol"})
+						LongContextBillingEnabled: &enabled, DisableModelLongContextPricing: !enabled && model == "gpt-6.1-sol"})
 					require.NoError(t, err)
 					require.InDelta(t, cost.TotalCost, entry.CostUSD, 1e-8)
 					account.Extra[openAILongContextBillingEnabledKey] = !enabled
@@ -157,7 +157,7 @@ func TestOpenAIConsumptionLifecycleAccountLongContextAndRevalue(t *testing.T) {
 					require.Equal(t, entry.CostUSD, revalued.CostUSD, "historical recalculation retains the captured account exemption")
 					price := result.PriceSnapshot.Model(model)
 					require.Equal(t, price.Rates, entry.Parts[0].Price.Rates, "frozen price table must stay immutable across accounts sharing the same version")
-					require.Equal(t, !enabled || model == "gpt-6.1-sol", entry.Parts[0].LongContextExempt)
+					require.Equal(t, !enabled, entry.Parts[0].LongContextExempt)
 					require.NotNil(t, price.rate("standard", "text", 300000, result.PriceCapturedAt), "freezing effective cells must not mutate shared snapshot")
 				})
 			}

@@ -187,6 +187,52 @@
         </div>
       </div>
 
+      <!-- OpenAI image billing mode -->
+      <div
+        v-if="allOpenAIPassthroughCapable"
+        class="border-t border-gray-200 pt-4 dark:border-dark-600"
+      >
+        <div class="mb-3 flex items-center justify-between gap-4">
+          <div class="flex-1">
+            <label
+              id="bulk-edit-openai-image-billing-mode-label"
+              for="bulk-edit-openai-image-billing-mode-enabled"
+              class="input-label mb-0"
+            >
+              {{ t('admin.accounts.openai.imageBillingMode') }}
+            </label>
+            <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+              {{ t('admin.accounts.openai.imageBillingModeDesc') }}
+            </p>
+          </div>
+          <input
+            id="bulk-edit-openai-image-billing-mode-enabled"
+            v-model="enableOpenAIImageBillingMode"
+            type="checkbox"
+            aria-controls="bulk-edit-openai-image-billing-mode"
+            class="rounded border-gray-300 text-primary-600 focus:ring-primary-500"
+          />
+        </div>
+        <select
+          id="bulk-edit-openai-image-billing-mode"
+          v-model="openAIImageBillingMode"
+          data-testid="openai-image-billing-mode"
+          :disabled="!enableOpenAIImageBillingMode"
+          aria-labelledby="bulk-edit-openai-image-billing-mode-label"
+          class="input text-sm disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          <option value="inherit">{{ t('admin.accounts.openai.imageBillingModeInherit') }}</option>
+          <option value="per_image">{{ t('admin.accounts.openai.imageBillingModePerImage') }}</option>
+          <option value="token">{{ t('admin.accounts.openai.imageBillingModeToken') }}</option>
+        </select>
+        <p
+          class="mt-3 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-700 dark:bg-amber-900/20 dark:text-amber-300"
+          data-testid="bulk-edit-openai-image-billing-shadow-hint"
+        >
+          {{ t('admin.accounts.bulkEdit.imageBillingShadowHint') }}
+        </p>
+      </div>
+
       <!-- OpenAI API long-context billing -->
       <div
         v-if="allOpenAIPassthroughCapable"
@@ -245,45 +291,6 @@
         >
           {{ t('admin.accounts.bulkEdit.longContextShadowHint') }}
         </p>
-      </div>
-
-      <div
-        v-if="allOpenAIPassthroughCapable"
-        class="border-t border-gray-200 pt-4 dark:border-dark-600"
-      >
-        <div class="mb-3 flex items-center justify-between gap-4">
-          <div class="flex-1">
-            <label
-              id="bulk-edit-openai-image-billing-mode-label"
-              for="bulk-edit-openai-image-billing-mode-enabled"
-              class="input-label mb-0"
-            >
-              {{ t('admin.accounts.openai.imageBillingMode') }}
-            </label>
-            <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
-              {{ t('admin.accounts.openai.imageBillingModeDesc') }}
-            </p>
-          </div>
-          <input
-            id="bulk-edit-openai-image-billing-mode-enabled"
-            v-model="enableOpenAIImageBillingMode"
-            type="checkbox"
-            aria-controls="bulk-edit-openai-image-billing-mode"
-            class="rounded border-gray-300 text-primary-600 focus:ring-primary-500"
-          />
-        </div>
-        <select
-          id="bulk-edit-openai-image-billing-mode"
-          v-model="openAIImageBillingMode"
-          data-testid="openai-image-billing-mode"
-          :disabled="!enableOpenAIImageBillingMode"
-          aria-labelledby="bulk-edit-openai-image-billing-mode-label"
-          class="input text-sm disabled:cursor-not-allowed disabled:opacity-50"
-        >
-          <option value="inherit">{{ t('admin.accounts.openai.imageBillingModeInherit') }}</option>
-          <option value="per_image">{{ t('admin.accounts.openai.imageBillingModePerImage') }}</option>
-          <option value="token">{{ t('admin.accounts.openai.imageBillingModeToken') }}</option>
-        </select>
       </div>
 
       <!-- OpenAI images: size tier routing -->
@@ -2548,6 +2555,8 @@ const submitBulkUpdate = async (baseUpdates: Record<string, unknown>) => {
       }))
     } else if (error.reason === 'OPENAI_LONG_CONTEXT_PARENT_REQUIRED') {
       appStore.showError(t('admin.accounts.bulkEdit.longContextParentRequired'))
+    } else if (error.reason === 'OPENAI_IMAGE_BILLING_PARENT_REQUIRED') {
+      appStore.showError(t('admin.accounts.bulkEdit.imageBillingParentRequired'))
     } else if (error.reason === 'MODEL_CATALOG_UNSUPPORTED') {
       appStore.showError(t('admin.accounts.modelCatalog.bulkUnsupported'))
     } else if (error.reason === 'CODEX_APP_SERVER_PARENT_REQUIRED') {

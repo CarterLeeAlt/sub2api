@@ -384,7 +384,7 @@ describe('CreateAccountModal OpenAI long-context billing', () => {
     wrapper.unmount()
   })
 
-  it('hides only the redundant account toggle when every selected group enables tier pricing', async () => {
+  it('keeps the account long-context toggle visible even when every selected group enables tier pricing', async () => {
     authIsSimpleMode.value = false
     const wrapper = mountModal([
       { id: 1, long_context_pricing_enabled: true },
@@ -394,7 +394,7 @@ describe('CreateAccountModal OpenAI long-context billing', () => {
     await selectButtonByText(wrapper, 'OpenAI')
     await wrapper.get('[data-testid="select-pricing-groups"]').trigger('click')
 
-    expect(wrapper.find('[data-testid="openai-long-context-billing-toggle"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="openai-long-context-billing-toggle"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="create-openai-ws-mode"]').exists()).toBe(true)
   })
 
@@ -893,13 +893,13 @@ describe('CreateAccountModal OpenAI long-context billing', () => {
     }
   })
 
-  it('keeps image billing available with group long-context pricing and resets it when reopened', async () => {
+  it('keeps both long-context and image billing available with group long-context pricing and resets image billing when reopened', async () => {
     const wrapper = mountModal([
       { id: 1, long_context_pricing_enabled: true },
       { id: 2, long_context_pricing_enabled: true }
     ])
     await wrapper.get('[data-testid="select-pricing-groups"]').trigger('click')
-    expect(wrapper.find('[data-testid="openai-long-context-billing-toggle"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="openai-long-context-billing-toggle"]').exists()).toBe(true)
     await wrapper.get('[data-testid="openai-image-billing-mode"]').setValue('token')
     await wrapper.setProps({ show: false })
     await wrapper.setProps({ show: true })

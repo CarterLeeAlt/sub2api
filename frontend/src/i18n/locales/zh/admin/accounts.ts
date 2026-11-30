@@ -682,6 +682,8 @@ export default {
         rateSyncConflict: '无法修改账号倍率：{count} 个目标账号已开启上游倍率同步。',
         longContextShadowHint: '长上下文计费归母账号所有。选中的影子账号仍跟随母账号，筛选全量目标时同样如此。',
         longContextParentRequired: '选中的账号全部是影子账号，请选择母账号修改长上下文计费。',
+        imageBillingShadowHint: '生图计费方式归母账号所有。选中的影子账号仍跟随母账号，筛选全量目标时同样如此。',
+        imageBillingParentRequired: '选中的账号全部是影子账号，请选择母账号修改生图计费方式。',
         mixedPlatformWarning: '所选账号跨越多个平台（{platforms}）。显示的模型映射预设为合并结果——请确保映射对每个平台都适用。'
       },
       bulkDeleteTitle: '批量删除账号',
@@ -772,7 +774,7 @@ export default {
         longContextBilling: 'API 长上下文计费',
         longContextBillingDesc: '关闭：豁免长上下文附加费，不收官方 2× 阶梯价，同时作用于客户扣费、账号金额与官方消耗；OAuth 订阅账号默认关闭。开启：按官方长上下文阶梯额外计费，可覆盖分组开关。',
         imageBillingMode: '生图计费方式',
-        imageBillingModeDesc: '独立于长上下文计费。跟随分组/默认时，未配置渠道且分组未覆盖则默认按张计费；按量计费使用官方图文 Token 用量。',
+        imageBillingModeDesc: '独立于长上下文计费。显式选择按张或按量时优先于分组/渠道配置；跟随分组/默认时优先按分组/渠道设置，未配置则默认按张计费。',
         imageBillingModeInherit: '跟随分组/默认',
         imageBillingModePerImage: '按张计费',
         imageBillingModeToken: '按量计费（官方图文 Token）',

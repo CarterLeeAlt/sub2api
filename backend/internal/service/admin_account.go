@@ -1369,9 +1369,25 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 	// remain attributable to that account and can be retried without replaying successes.
 	for _, accountID := range input.AccountIDs {
 		entry := BulkUpdateAccountResult{AccountID: accountID}
-		clearImageMode := openAISettings.imageBillingMode && input.Extra[openAIImageBillingModeKey] == nil
+		target := targetsByID[accountID]
+		isShadow := target != nil && target.IsShadow()
+		accountRepoUpdates := repoUpdates
+		clearImageMode := !isShadow && openAISettings.imageBillingMode && input.Extra[openAIImageBillingModeKey] == nil
+		if isShadow && (openAISettings.longContextBilling || openAISettings.imageBillingMode) && len(repoUpdates.Extra) > 0 {
+			filteredExtra := make(map[string]any, len(repoUpdates.Extra))
+			for key, value := range repoUpdates.Extra {
+				if key == openAILongContextBillingEnabledKey || key == openAIImageBillingModeKey {
+					continue
+				}
+				filteredExtra[key] = value
+			}
+			accountRepoUpdates.Extra = filteredExtra
+		}
 		updateAccount := func(updateCtx context.Context) error {
-			rows, err := s.accountRepo.BulkUpdate(updateCtx, []int64{accountID}, repoUpdates)
+			if !hasRemainingAccountBulkUpdate(accountRepoUpdates) && !clearImageMode {
+				return nil
+			}
+			rows, err := s.accountRepo.BulkUpdate(updateCtx, []int64{accountID}, accountRepoUpdates)
 			if err != nil {
 				return err
 			}
@@ -1408,7 +1424,7 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 		}
 
 		entry.Success = true
-		if openAISettings.longContextBilling && targetsByID[accountID].IsShadow() {
+		if (openAISettings.longContextBilling || openAISettings.imageBillingMode) && isShadow {
 			result.LongContextInheritedCount++
 		}
 		result.Success++

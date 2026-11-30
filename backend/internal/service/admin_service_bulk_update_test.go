@@ -603,8 +603,59 @@ func TestAdminServiceBulkUpdateAccounts_ReportsLongContextShadowInheritance(t *t
 	})
 
 	require.NoError(t, err)
+	require.Equal(t, 2, result.Success)
 	require.Equal(t, 1, result.LongContextInheritedCount)
-	require.Equal(t, 2, repo.bulkUpdateCalls)
+	require.Equal(t, 1, repo.bulkUpdateCalls, "shadow account must not receive parent-owned long-context writes")
+}
+
+func TestAdminServiceBulkUpdateAccounts_ImageBillingShadowInheritanceAndParentRequired(t *testing.T) {
+	parentID := int64(10)
+	shadowOnlyRepo := &accountRepoStubForBulkUpdate{getByIDsAccounts: []*Account{
+		{ID: 1, Platform: PlatformOpenAI, Type: AccountTypeOAuth, ParentAccountID: &parentID},
+		{ID: 2, Platform: PlatformOpenAI, Type: AccountTypeOAuth, ParentAccountID: &parentID},
+	}}
+	svc := &adminServiceImpl{accountRepo: shadowOnlyRepo}
+
+	result, err := svc.BulkUpdateAccounts(context.Background(), &BulkUpdateAccountsInput{
+		AccountIDs: []int64{1, 2},
+		Extra:      map[string]any{openAIImageBillingModeKey: "token"},
+	})
+	require.Nil(t, result)
+	requireApplicationErrorReason(t, err, "OPENAI_IMAGE_BILLING_PARENT_REQUIRED")
+	require.Zero(t, shadowOnlyRepo.bulkUpdateCalls)
+
+	mixedRepo := &accountRepoStubForBulkUpdate{getByIDsAccounts: []*Account{
+		{ID: parentID, Platform: PlatformOpenAI, Type: AccountTypeOAuth},
+		{ID: 2, Platform: PlatformOpenAI, Type: AccountTypeOAuth, ParentAccountID: &parentID},
+	}}
+	mixedSvc := &adminServiceImpl{accountRepo: mixedRepo}
+	mixedResult, err := mixedSvc.BulkUpdateAccounts(context.Background(), &BulkUpdateAccountsInput{
+		AccountIDs: []int64{parentID, 2},
+		Extra:      map[string]any{openAIImageBillingModeKey: "token"},
+	})
+	require.NoError(t, err)
+	require.Equal(t, 2, mixedResult.Success)
+	require.Equal(t, 1, mixedResult.LongContextInheritedCount)
+	require.Equal(t, 1, mixedRepo.bulkUpdateCalls, "shadow account must not receive parent-owned image billing writes")
+	require.Equal(t, "token", mixedRepo.lastBulkUpdate.Extra[openAIImageBillingModeKey])
+
+	status := StatusDisabled
+	withOtherFieldRepo := &accountRepoStubForBulkUpdate{getByIDsAccounts: []*Account{
+		{ID: 1, Platform: PlatformOpenAI, Type: AccountTypeOAuth, ParentAccountID: &parentID},
+	}}
+	withOtherSvc := &adminServiceImpl{accountRepo: withOtherFieldRepo}
+	withOtherResult, err := withOtherSvc.BulkUpdateAccounts(context.Background(), &BulkUpdateAccountsInput{
+		AccountIDs: []int64{1},
+		Status:     status,
+		Extra:      map[string]any{openAIImageBillingModeKey: "token"},
+	})
+	require.NoError(t, err)
+	require.Equal(t, 1, withOtherResult.Success)
+	require.Equal(t, 1, withOtherResult.LongContextInheritedCount)
+	require.Equal(t, 1, withOtherFieldRepo.bulkUpdateCalls)
+	require.NotNil(t, withOtherFieldRepo.lastBulkUpdate.Status)
+	require.Equal(t, status, *withOtherFieldRepo.lastBulkUpdate.Status)
+	require.NotContains(t, withOtherFieldRepo.lastBulkUpdate.Extra, openAIImageBillingModeKey)
 }
 
 func TestAdminServiceBulkUpdateAccounts_RequiresParentForShadowOnlyLongContextUpdate(t *testing.T) {

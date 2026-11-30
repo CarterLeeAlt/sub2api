@@ -332,13 +332,13 @@ function buildOpenAIOAuthParentAccount() {
   } as any
 }
 
-function mountModal(account = buildAccount(), renderGroupSelector = false, renderModelSelector = false) {
+function mountModal(account = buildAccount(), renderGroupSelector = false, renderModelSelector = false, groups: any[] = []) {
   return mount(EditAccountModal, {
     props: {
       show: true,
       account,
       proxies: [],
-      groups: []
+      groups
     },
     global: {
       stubs: {
@@ -1025,8 +1025,10 @@ describe('EditAccountModal', () => {
     })
   })
 
-  it('loads and submits the per-account OpenAI long-context billing toggle', async () => {
+  it('loads and submits the per-account OpenAI long-context billing toggle even when all assigned groups enable tier pricing', async () => {
     const account = buildAccount()
+    account.type = 'oauth'
+    account.group_ids = [2]
     account.extra = {
       openai_long_context_billing_enabled: true
     }
@@ -1035,7 +1037,9 @@ describe('EditAccountModal', () => {
     checkMixedChannelRiskMock.mockResolvedValue({ has_risk: false })
     updateAccountMock.mockResolvedValue(account)
 
-    const wrapper = mountModal(account)
+    const wrapper = mountModal(account, false, false, [
+      { id: 2, name: 'OPENAI', platform: 'openai', long_context_pricing_enabled: true }
+    ])
     const toggle = wrapper.get('[data-testid="openai-long-context-billing-toggle"]')
     expect(toggle.attributes('aria-checked')).toBe('true')
 

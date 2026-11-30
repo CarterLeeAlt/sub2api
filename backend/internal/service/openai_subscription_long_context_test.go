@@ -39,6 +39,8 @@ func TestOpenAISubscriptionLongContextExempt(t *testing.T) {
 		{name: "Terra映射离开", account: oauth, result: &OpenAIForwardResult{Model: "gpt-6.1-terra", UpstreamModel: "gpt-5.6-terra"}},
 		{name: "Terra API账号", account: &Account{Platform: PlatformOpenAI, Type: AccountTypeAPIKey}, result: &OpenAIForwardResult{Model: "gpt-6.1-terra"}},
 		{name: "Terra订阅访问令牌", account: &Account{Platform: PlatformOpenAI, Type: AccountTypeSetupToken}, result: &OpenAIForwardResult{Model: "gpt-6.1-terra"}, want: true},
+		{name: "订阅显式开启长上下文", account: &Account{Platform: PlatformOpenAI, Type: AccountTypeOAuth, Extra: map[string]any{openAILongContextBillingEnabledKey: true}}, result: &OpenAIForwardResult{Model: "gpt-6.1-sol"}},
+		{name: "Terra订阅显式开启长上下文", account: &Account{Platform: PlatformOpenAI, Type: AccountTypeOAuth, Extra: map[string]any{openAILongContextBillingEnabledKey: true}}, result: &OpenAIForwardResult{Model: "gpt-6.1-terra"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			require.Equal(t, tt.want, openAISubscriptionLongContextExempt(tt.account, tt.result))
@@ -85,7 +87,7 @@ func TestOpenAIGatewayServiceRecordUsage_GPT61SolSubscriptionLongContext(t *test
 								APIKey: apiKey, User: &User{ID: 2}, Account: account,
 							})
 							require.NoError(t, err)
-							wantLong := accountType == AccountTypeAPIKey && accountEnabled
+							wantLong := accountEnabled
 							inputFactor, outputFactor, tierFactor := 1.0, 1.0, 1.0
 							if wantLong {
 								inputFactor, outputFactor = 2, 1.5
@@ -107,7 +109,7 @@ func TestOpenAIGatewayServiceRecordUsage_GPT61SolSubscriptionLongContext(t *test
 							require.InDelta(t, wantTotal*1.1, userRepo.lastAmount, 1e-12)
 							if groupMode != "无分组" {
 								wantStats := 0.478 * tierFactor
-								if accountType == AccountTypeAPIKey && accountEnabled {
+								if accountEnabled {
 									wantStats = (0.458*2 + 0.02*1.5) * tierFactor
 								}
 								require.NotNil(t, log.AccountStatsCost)
@@ -123,17 +125,19 @@ func TestOpenAIGatewayServiceRecordUsage_GPT61SolSubscriptionLongContext(t *test
 
 func TestOpenAIGatewayServiceRecordUsage_GPT61SolUsesCredentialAndUpstreamModel(t *testing.T) {
 	for _, tt := range []struct {
-		name       string
-		model      string
-		upstream   string
-		parentType string
-		wantTotal  float64
-		wantLong   bool
+		name          string
+		model         string
+		upstream      string
+		parentType    string
+		parentEnabled bool
+		wantTotal     float64
+		wantLong      bool
 	}{
-		{name: "客户别名映射到目标", model: "custom", upstream: "gpt-6.1-sol", parentType: AccountTypeOAuth, wantTotal: 0.62},
-		{name: "请求目标映射到旧模型", model: "gpt-6.1-sol", upstream: "gpt-6-sol", parentType: AccountTypeOAuth, wantTotal: 1.23, wantLong: true},
-		{name: "其他订阅模型", model: "gpt-6-sol", parentType: AccountTypeOAuth, wantTotal: 1.23, wantLong: true},
-		{name: "订阅母账号", model: "gpt-6.1-sol", parentType: AccountTypeOAuth, wantTotal: 0.62},
+		{name: "客户别名映射到目标且母账号默认关闭", model: "custom", upstream: "gpt-6.1-sol", parentType: AccountTypeOAuth, parentEnabled: false, wantTotal: 0.62},
+		{name: "请求目标映射到旧模型且母账号显式开启", model: "gpt-6.1-sol", upstream: "gpt-6-sol", parentType: AccountTypeOAuth, parentEnabled: true, wantTotal: 1.23, wantLong: true},
+		{name: "其他订阅模型且母账号显式开启", model: "gpt-6-sol", parentType: AccountTypeOAuth, parentEnabled: true, wantTotal: 1.23, wantLong: true},
+		{name: "订阅母账号显式开启长上下文生效", model: "gpt-6.1-sol", parentType: AccountTypeOAuth, parentEnabled: true, wantTotal: 1.23, wantLong: true},
+		{name: "订阅母账号关闭长上下文豁免", model: "gpt-6.1-sol", parentType: AccountTypeOAuth, parentEnabled: false, wantTotal: 0.62},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			usageRepo := &openAIRecordUsageLogRepoStub{inserted: true}
@@ -141,7 +145,7 @@ func TestOpenAIGatewayServiceRecordUsage_GPT61SolUsesCredentialAndUpstreamModel(
 			parentID := int64(4)
 			svc.accountRepo = &openAIRecordUsageAccountRepoStub{account: &Account{
 				ID: parentID, Platform: PlatformOpenAI, Type: tt.parentType,
-				Extra: map[string]any{openAILongContextBillingEnabledKey: true},
+				Extra: map[string]any{openAILongContextBillingEnabledKey: tt.parentEnabled},
 			}}
 			err := svc.RecordUsage(context.Background(), &OpenAIRecordUsageInput{
 				Result: &OpenAIForwardResult{RequestID: tt.name, Model: tt.model, UpstreamModel: tt.upstream,
@@ -185,27 +189,29 @@ func TestCalculateCostUnified_ModelLongContextExemptionPreservesCustomIntervals(
 func TestOpenAIGatewayServiceRecordUsage_GPT61SolLongContextBoundary(t *testing.T) {
 	for _, totalInput := range []int{271999, 272000, 272001} {
 		for _, accountType := range []string{AccountTypeOAuth, AccountTypeAPIKey} {
-			t.Run(fmt.Sprintf("%s/%d", accountType, totalInput), func(t *testing.T) {
-				usageRepo := &openAIRecordUsageLogRepoStub{inserted: true}
-				svc := newOpenAIRecordUsageServiceForTest(usageRepo, &openAIRecordUsageUserRepoStub{}, &openAIRecordUsageSubRepoStub{}, nil)
-				err := svc.RecordUsage(context.Background(), &OpenAIRecordUsageInput{
-					Result: &OpenAIForwardResult{RequestID: "boundary", Model: "gpt-6.1-sol", Duration: time.Second,
-						Usage: OpenAIUsage{InputTokens: totalInput, OutputTokens: 1000}},
-					APIKey: openAIRecordUsageAPIKeyWithGroup(svc, 1, true), User: &User{ID: 2},
-					Account: &Account{ID: 3, Platform: PlatformOpenAI, Type: accountType,
-						Extra: map[string]any{openAILongContextBillingEnabledKey: true}},
+			for _, enabled := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/%t/%d", accountType, enabled, totalInput), func(t *testing.T) {
+					usageRepo := &openAIRecordUsageLogRepoStub{inserted: true}
+					svc := newOpenAIRecordUsageServiceForTest(usageRepo, &openAIRecordUsageUserRepoStub{}, &openAIRecordUsageSubRepoStub{}, nil)
+					err := svc.RecordUsage(context.Background(), &OpenAIRecordUsageInput{
+						Result: &OpenAIForwardResult{RequestID: "boundary", Model: "gpt-6.1-sol", Duration: time.Second,
+							Usage: OpenAIUsage{InputTokens: totalInput, OutputTokens: 1000}},
+						APIKey: openAIRecordUsageAPIKeyWithGroup(svc, 1, true), User: &User{ID: 2},
+						Account: &Account{ID: 3, Platform: PlatformOpenAI, Type: accountType,
+							Extra: map[string]any{openAILongContextBillingEnabledKey: enabled}},
+					})
+					require.NoError(t, err)
+					wantLong := enabled && totalInput > 272000
+					wantInput, wantOutput := float64(totalInput)*2e-6, 0.01
+					if wantLong {
+						wantInput *= 2
+						wantOutput *= 1.5
+					}
+					require.Equal(t, wantLong, usageRepo.lastLog.LongContextBillingApplied)
+					require.InDelta(t, wantInput, usageRepo.lastLog.InputCost, 1e-12)
+					require.InDelta(t, wantOutput, usageRepo.lastLog.OutputCost, 1e-12)
 				})
-				require.NoError(t, err)
-				wantLong := accountType == AccountTypeAPIKey && totalInput > 272000
-				wantInput, wantOutput := float64(totalInput)*2e-6, 0.01
-				if wantLong {
-					wantInput *= 2
-					wantOutput *= 1.5
-				}
-				require.Equal(t, wantLong, usageRepo.lastLog.LongContextBillingApplied)
-				require.InDelta(t, wantInput, usageRepo.lastLog.InputCost, 1e-12)
-				require.InDelta(t, wantOutput, usageRepo.lastLog.OutputCost, 1e-12)
-			})
+			}
 		}
 	}
 }
@@ -229,7 +235,7 @@ func TestOpenAIGatewayServiceRecordUsage_GPT61SolExemptionSurvivesRepricing(t *t
 		},
 		APIKey: apiKey, User: &User{ID: 2},
 		Account: &Account{ID: 3, Platform: PlatformOpenAI, Type: AccountTypeOAuth,
-			Extra: map[string]any{openAILongContextBillingEnabledKey: true}},
+			Extra: map[string]any{openAILongContextBillingEnabledKey: false}},
 		ChannelUsageFields: ChannelUsageFields{BillingModelSource: BillingModelSourceResponse},
 	})
 	require.NoError(t, err)
@@ -246,32 +252,34 @@ func TestOpenAIGatewayServiceRecordUsage_GPT61SolExemptionSurvivesRepricing(t *t
 func TestOpenAIGatewayServiceRecordUsage_GPT61TerraLongContextBoundary(t *testing.T) {
 	for _, totalInput := range []int{271999, 272000, 272001} {
 		for _, accountType := range []string{AccountTypeOAuth, AccountTypeSetupToken, AccountTypeAPIKey} {
-			for _, tier := range []string{"", "priority"} {
-				t.Run(fmt.Sprintf("%s/%d/%s", accountType, totalInput, tier), func(t *testing.T) {
-					usageRepo := &openAIRecordUsageLogRepoStub{inserted: true}
-					svc := newOpenAIRecordUsageServiceForTest(usageRepo, &openAIRecordUsageUserRepoStub{}, &openAIRecordUsageSubRepoStub{}, nil)
-					err := svc.RecordUsage(context.Background(), &OpenAIRecordUsageInput{
-						Result: &OpenAIForwardResult{RequestID: "terra-boundary", Model: "gpt-6.1-terra", ServiceTier: &tier, Duration: time.Second,
-							Usage: OpenAIUsage{InputTokens: totalInput, OutputTokens: 1000}},
-						APIKey: openAIRecordUsageAPIKeyWithGroup(svc, 1, true), User: &User{ID: 2},
-						Account: &Account{ID: 3, Platform: PlatformOpenAI, Type: accountType,
-							Extra: map[string]any{openAILongContextBillingEnabledKey: true}},
+			for _, enabled := range []bool{false, true} {
+				for _, tier := range []string{"", "priority"} {
+					t.Run(fmt.Sprintf("%s/%t/%d/%s", accountType, enabled, totalInput, tier), func(t *testing.T) {
+						usageRepo := &openAIRecordUsageLogRepoStub{inserted: true}
+						svc := newOpenAIRecordUsageServiceForTest(usageRepo, &openAIRecordUsageUserRepoStub{}, &openAIRecordUsageSubRepoStub{}, nil)
+						err := svc.RecordUsage(context.Background(), &OpenAIRecordUsageInput{
+							Result: &OpenAIForwardResult{RequestID: "terra-boundary", Model: "gpt-6.1-terra", ServiceTier: &tier, Duration: time.Second,
+								Usage: OpenAIUsage{InputTokens: totalInput, OutputTokens: 1000}},
+							APIKey: openAIRecordUsageAPIKeyWithGroup(svc, 1, true), User: &User{ID: 2},
+							Account: &Account{ID: 3, Platform: PlatformOpenAI, Type: accountType,
+								Extra: map[string]any{openAILongContextBillingEnabledKey: enabled}},
+						})
+						require.NoError(t, err)
+						wantLong := enabled && totalInput > 272000
+						wantInput, wantOutput := float64(totalInput)*1e-6, 1000*5e-6
+						if wantLong {
+							wantInput *= 2
+							wantOutput *= 1.5
+						}
+						if tier == "priority" {
+							wantInput *= 2
+							wantOutput *= 2
+						}
+						require.Equal(t, wantLong, usageRepo.lastLog.LongContextBillingApplied)
+						require.InDelta(t, wantInput, usageRepo.lastLog.InputCost, 1e-12)
+						require.InDelta(t, wantOutput, usageRepo.lastLog.OutputCost, 1e-12)
 					})
-					require.NoError(t, err)
-					wantLong := accountType == AccountTypeAPIKey && totalInput > 272000
-					wantInput, wantOutput := float64(totalInput)*1e-6, 1000*5e-6
-					if wantLong {
-						wantInput *= 2
-						wantOutput *= 1.5
-					}
-					if tier == "priority" {
-						wantInput *= 2
-						wantOutput *= 2
-					}
-					require.Equal(t, wantLong, usageRepo.lastLog.LongContextBillingApplied)
-					require.InDelta(t, wantInput, usageRepo.lastLog.InputCost, 1e-12)
-					require.InDelta(t, wantOutput, usageRepo.lastLog.OutputCost, 1e-12)
-				})
+				}
 			}
 		}
 	}

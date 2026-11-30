@@ -176,16 +176,25 @@ func validateBulkOpenAISettingsTargets(
 			return 0, invalidBulkOpenAITarget(accountID, "account does not exist")
 		}
 
+		shadowInherited := false
 		if settings.longContextBilling {
 			if account.Platform != PlatformOpenAI || !supportsOpenAILongContextBilling(account.Type) {
 				return 0, invalidBulkOpenAITarget(accountID, "long-context billing requires an OpenAI OAuth, setup-token, or API-key account")
 			}
 			if account.IsShadow() {
-				inheritedCount++
+				shadowInherited = true
 			}
 		}
-		if settings.imageBillingMode && (account.Platform != PlatformOpenAI || !supportsOpenAILongContextBilling(account.Type)) {
-			return 0, invalidBulkOpenAITarget(accountID, "image billing requires an OpenAI OAuth, setup-token, or API-key account")
+		if settings.imageBillingMode {
+			if account.Platform != PlatformOpenAI || !supportsOpenAILongContextBilling(account.Type) {
+				return 0, invalidBulkOpenAITarget(accountID, "image billing requires an OpenAI OAuth, setup-token, or API-key account")
+			}
+			if account.IsShadow() {
+				shadowInherited = true
+			}
+		}
+		if shadowInherited {
+			inheritedCount++
 		}
 
 		if settings.endpointCapabilities || settings.responsesMode {
@@ -201,10 +210,18 @@ func validateBulkOpenAISettingsTargets(
 		}
 	}
 
-	if settings.longContextBilling && inheritedCount == len(input.AccountIDs) && bulkUpdateOnlyChangesLongContext(input) {
+	if (settings.longContextBilling || settings.imageBillingMode) &&
+		inheritedCount == len(input.AccountIDs) &&
+		bulkUpdateOnlyChangesParentOwnedOpenAIBilling(input) {
+		if settings.longContextBilling {
+			return 0, infraerrors.BadRequest(
+				"OPENAI_LONG_CONTEXT_PARENT_REQUIRED",
+				"long-context billing is owned by parent accounts; select at least one parent account",
+			)
+		}
 		return 0, infraerrors.BadRequest(
-			"OPENAI_LONG_CONTEXT_PARENT_REQUIRED",
-			"long-context billing is owned by parent accounts; select at least one parent account",
+			"OPENAI_IMAGE_BILLING_PARENT_REQUIRED",
+			"image billing mode is owned by parent accounts; select at least one parent account",
 		)
 	}
 	return inheritedCount, nil
@@ -226,16 +243,28 @@ func invalidBulkOpenAITarget(accountID int64, message string) error {
 	).WithMetadata(map[string]string{"account_id": strconv.FormatInt(accountID, 10)})
 }
 
-func bulkUpdateOnlyChangesLongContext(input *BulkUpdateAccountsInput) bool {
+func bulkUpdateOnlyChangesParentOwnedOpenAIBilling(input *BulkUpdateAccountsInput) bool {
 	if input == nil || input.Name != "" || input.ProxyID != nil || input.Concurrency != nil ||
 		input.Priority != nil || input.RateMultiplier != nil || input.LoadFactor != nil ||
 		input.Status != "" || input.Schedulable != nil || input.GroupIDs != nil ||
 		len(input.Credentials) != 0 || input.ProbeEnabled != nil || input.ModelCatalog != nil || input.ModelRestriction != nil {
 		return false
 	}
-	if len(input.Extra) != 1 {
+	if len(input.Extra) == 0 {
 		return false
 	}
-	_, ok := input.Extra[openAILongContextBillingEnabledKey]
-	return ok
+	for key := range input.Extra {
+		if key != openAILongContextBillingEnabledKey && key != openAIImageBillingModeKey {
+			return false
+		}
+	}
+	return true
+}
+
+func hasRemainingAccountBulkUpdate(updates AccountBulkUpdate) bool {
+	return updates.ModelRestriction != nil || updates.GroupIDs != nil || updates.ModelCatalog != nil ||
+		updates.Name != nil || updates.ProxyID != nil || updates.Concurrency != nil ||
+		updates.Priority != nil || updates.RateMultiplier != nil || updates.LoadFactor != nil ||
+		updates.Status != nil || updates.Schedulable != nil || updates.ProbeEnabled != nil ||
+		len(updates.Credentials) > 0 || len(updates.Extra) > 0 || updates.EnsureCodexFingerprintSeed
 }

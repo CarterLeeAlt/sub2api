@@ -697,6 +697,22 @@ describe('BulkEditAccountModal', () => {
     wrapper.unmount()
   })
 
+  it('生图计费显示影子账号提示、排在长上下文之前，且纯影子错误给出专属提示', async () => {
+    vi.mocked(adminAPI.accounts.bulkUpdate).mockRejectedValueOnce({
+      reason: 'OPENAI_IMAGE_BILLING_PARENT_REQUIRED'
+    })
+    const wrapper = mountModal({ selectedPlatforms: ['openai'], selectedTypes: ['oauth'] })
+    const html = wrapper.html()
+    expect(wrapper.find('[data-testid="bulk-edit-openai-image-billing-shadow-hint"]').exists()).toBe(true)
+    expect(html.indexOf('openai-image-billing-mode')).toBeLessThan(html.indexOf('bulk-edit-openai-long-context-billing-toggle'))
+    await wrapper.get('#bulk-edit-openai-image-billing-mode-enabled').setValue(true)
+    await wrapper.get('[data-testid="openai-image-billing-mode"]').setValue('token')
+    await wrapper.get('#bulk-edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(showError).toHaveBeenCalledWith('admin.accounts.bulkEdit.imageBillingParentRequired')
+    wrapper.unmount()
+  })
+
   it('生图尺寸档位独立启用，全选时提交空列表表示不限', async () => {
     const restricted = mountModal({
       selectedPlatforms: ['openai'],
