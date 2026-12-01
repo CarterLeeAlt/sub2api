@@ -63,6 +63,16 @@ func (s *OpenAIGatewayService) ForwardAlphaSearch(ctx context.Context, c *gin.Co
 	}
 	SetOpsUpstreamModel(c, upstreamModel)
 
+	// 官方 OpenAI 目的地统一在原生与 PAT 回退分流前清洗结构化地域字段，
+	// 避免 settings.user_location 经工具定义或 PAT 回退提示词（Search settings JSON）带出。
+	if account.IsOpenAIPersonalAccessToken() || isOfficialOpenAIResponsesAccount(account) {
+		sanitizedBody, _, sanitizeErr := sanitizeOfficialOpenAIAlphaSearchBody(body)
+		if sanitizeErr != nil {
+			return nil, fmt.Errorf("sanitize alpha search body: %w", sanitizeErr)
+		}
+		body = sanitizedBody
+	}
+
 	// Codex Personal Access Token（at-...）目前可访问 ChatGPT Codex
 	// /responses，但会被 standalone /alpha/search 的 access enforcement
 	// 拒绝为 no_matching_rule。对 PAT 账号使用等价的 hosted web_search
@@ -296,6 +306,7 @@ func (s *OpenAIGatewayService) buildOpenAIAlphaSearchResponsesWebSearchRequest(c
 	applyCodexAccountIdentityHeaders(req.Header, codexAccountIdentitySource(c, account), apiKeyID)
 	enforceCodexIdentityHeadersWithUA(req.Header, s.codexIdentityOverrideUA(account))
 	account.ApplyHeaderOverrides(req.Context(), req.Header)
+	sanitizeOfficialOpenAIRequestHeaders(req)
 	return req, nil
 }
 
@@ -306,12 +317,6 @@ func buildOpenAIAlphaSearchResponsesWebSearchBody(alphaBody []byte, model string
 	tool := map[string]any{"type": "web_search"}
 	if contextSize := strings.TrimSpace(gjson.GetBytes(alphaBody, "settings.search_context_size").String()); contextSize != "" {
 		tool["search_context_size"] = contextSize
-	}
-	if userLocation := gjson.GetBytes(alphaBody, "settings.user_location"); userLocation.IsObject() {
-		var loc map[string]any
-		if err := json.Unmarshal([]byte(userLocation.Raw), &loc); err == nil && len(loc) > 0 {
-			tool["user_location"] = loc
-		}
 	}
 	payload := map[string]any{
 		"model":        model,
@@ -439,6 +444,7 @@ func (s *OpenAIGatewayService) buildOpenAIAlphaSearchRequest(ctx context.Context
 
 	account.ApplyHeaderOverrides(req.Context(), req.Header)
 	stripOpenAIAlphaSearchResponsesHeaders(req.Header)
+	sanitizeOfficialOpenAIRequestHeaders(req)
 	return req, nil
 }
 

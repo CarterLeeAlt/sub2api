@@ -1810,6 +1810,7 @@ func (s *OpenAIGatewayService) FetchCodexModelsManifest(ctx context.Context, acc
 	// client_version 查询参数仍按客户端原值透传（内容协商语义，契约见
 	// TestFetchCodexModelsManifestPassthrough）。
 	headers.Set("Version", identity.version)
+	sanitizeOfficialOpenAIHeadersForURL(requestURL.String(), headers)
 
 	proxyURL := ""
 	if account.ProxyID != nil && account.Proxy != nil {

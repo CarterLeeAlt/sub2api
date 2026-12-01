@@ -130,6 +130,20 @@ func openAIWSAccountScopeFromContext(ctx context.Context) string {
 	return strings.TrimSpace(scope)
 }
 
+var openAIWSDirectHTTPClient = &http.Client{
+	CheckRedirect: openAIWSRedirectPolicy,
+}
+
+func openAIWSRedirectPolicy(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return errors.New("stopped after 10 redirects")
+	}
+	if len(via) > 0 && isOfficialOpenAIRequest(via[0]) != isOfficialOpenAIRequest(req) {
+		return errors.New("refused cross-host websocket redirect across official OpenAI boundary")
+	}
+	return SanitizeOfficialOpenAIRedirectRequest(req)
+}
+
 func (d *coderOpenAIWSClientDialer) Dial(
 	ctx context.Context,
 	wsURL string,
@@ -160,6 +174,8 @@ func (d *coderOpenAIWSClientDialer) Dial(
 			return nil, 0, nil, err
 		}
 		opts.HTTPClient = proxyClient
+	} else {
+		opts.HTTPClient = openAIWSDirectHTTPClient
 	}
 
 	conn, resp, err := coderws.Dial(ctx, targetURL, opts)
@@ -228,7 +244,10 @@ func (d *coderOpenAIWSClientDialer) proxyHTTPClientForAccount(proxy, accountScop
 	if err := proxyutil.ConfigureTransportProxy(transport, parsedProxyURL); err != nil {
 		return nil, fmt.Errorf("configure ws proxy transport: %w", err)
 	}
-	client := &http.Client{Transport: transport}
+	client := &http.Client{
+		Transport:     transport,
+		CheckRedirect: openAIWSRedirectPolicy,
+	}
 	d.proxyClients[cacheKey] = &openAIWSProxyClientEntry{
 		client:           client,
 		lastUsedUnixNano: now,

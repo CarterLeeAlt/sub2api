@@ -1084,6 +1084,13 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 					return payload, nil, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, OpenAIContinuationHistoryUnavailable, nil)
 				}
 			}
+			if !isResponseCreate && eventType == "session.update" && isOfficialOpenAIURL(wsURL) {
+				if geoPayload, geoChanged, geoErr := sanitizeOfficialOpenAIBody(payload); geoErr != nil {
+					return payload, nil, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "invalid websocket request payload", geoErr)
+				} else if geoChanged {
+					payload = geoPayload
+				}
+			}
 			if account.IsOpenAIOAuthLike() && (isResponseCreate || eventType == "session.update") {
 				aliasedBody, reverse, aliased, aliasErr := aliasOpenAIOAuthReservedToolNamesBody(payload)
 				if aliasErr != nil {

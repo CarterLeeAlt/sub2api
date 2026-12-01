@@ -398,7 +398,7 @@ func (s *httpUpstreamService) httpClientForUpstreamRequest(client *http.Client, 
 			return http.ErrUseLastResponse
 		}
 		return &clone
-	case service.HTTPUpstreamPublicHostsOnly(ctx) && client.CheckRedirect == nil:
+	case service.HTTPUpstreamPublicHostsOnly(ctx) && !s.shouldValidateResolvedIP():
 		clone := *client
 		clone.CheckRedirect = s.redirectChecker
 		return &clone
@@ -658,7 +658,10 @@ func (s *httpUpstreamService) getClientEntryWithTLS(proxyURL string, accountID i
 		return nil, fmt.Errorf("build TLS fingerprint transport: %w", err)
 	}
 
-	client := &http.Client{Transport: transport}
+	client := &http.Client{
+		Transport:     transport,
+		CheckRedirect: s.openAIGeoRedirectChecker,
+	}
 	if s.shouldValidateResolvedIP() {
 		client.CheckRedirect = s.redirectChecker
 	}
@@ -710,11 +713,21 @@ func (s *httpUpstreamService) validateRequestHost(req *http.Request) error {
 	return nil
 }
 
+func (s *httpUpstreamService) openAIGeoRedirectChecker(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return errors.New("stopped after 10 redirects")
+	}
+	return service.SanitizeOfficialOpenAIRedirectRequest(req)
+}
+
 func (s *httpUpstreamService) redirectChecker(req *http.Request, via []*http.Request) error {
 	if len(via) >= 10 {
 		return errors.New("stopped after 10 redirects")
 	}
-	return s.validateRequestHost(req)
+	if err := s.validateRequestHost(req); err != nil {
+		return err
+	}
+	return service.SanitizeOfficialOpenAIRedirectRequest(req)
 }
 
 // acquireClient 获取或创建客户端，并标记为进行中请求
@@ -813,7 +826,10 @@ func (s *httpUpstreamService) getClientEntry(proxyURL string, accountID int64, a
 		s.mu.Unlock()
 		return nil, fmt.Errorf("build transport: %w", err)
 	}
-	client := &http.Client{Transport: transport}
+	client := &http.Client{
+		Transport:     transport,
+		CheckRedirect: s.openAIGeoRedirectChecker,
+	}
 	if s.shouldValidateResolvedIP() {
 		client.CheckRedirect = s.redirectChecker
 	}

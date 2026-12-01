@@ -130,4 +130,38 @@ func TestGetSharedReqClient_ImpersonateUsesFirefoxFingerprint(t *testing.T) {
 	// chatgpt.com 的 Cloudflare 会质询 req 内置的 Chrome/120 伪装，必须保持 Firefox 指纹。
 	require.Contains(t, client.Headers.Get("User-Agent"), "Firefox/")
 	require.NotContains(t, client.Headers.Get("User-Agent"), "Chrome/")
+	require.Equal(t, []string{"en-US,en;q=0.5"}, client.Headers.Values("Accept-Language"))
+}
+
+func TestCreatePrivacyReqClient_OverridesFirefoxAcceptLanguageOnWire(t *testing.T) {
+	sharedReqClients = sync.Map{}
+	var capturedHeader http.Header
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		capturedHeader = r.Header.Clone()
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	privacyClient, err := CreatePrivacyReqClientForAccount(101, "")
+	require.NoError(t, err)
+	require.Nil(t, privacyClient.GetClient().Jar)
+
+	resp, err := privacyClient.R().
+		SetHeader("Authorization", "Bearer test-token").
+		SetHeader("Origin", "https://chatgpt.com").
+		Get(server.URL)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.Equal(t, []string{"en-US,en;q=0.5"}, capturedHeader.Values("Accept-Language"))
+	require.NotContains(t, strings.ToLower(strings.Join(capturedHeader.Values("Accept-Language"), ",")), "zh")
+	require.Contains(t, capturedHeader.Get("User-Agent"), "Firefox/")
+
+	// Non-impersonated quota client must not inherit Firefox Accept-Language.
+	capturedHeader = nil
+	quotaClient, err := CreateOpenAICodexQuotaReqClient(101, "")
+	require.NoError(t, err)
+	resp, err = quotaClient.R().Get(server.URL)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.Empty(t, capturedHeader.Values("Accept-Language"))
 }

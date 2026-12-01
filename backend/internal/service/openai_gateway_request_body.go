@@ -1801,6 +1801,14 @@ func normalizeOpenAIResponsesCompatibilityBodyWithOptions(body []byte, account *
 		normalized = triggerBody
 		changed = true
 	}
+	if isOfficialOpenAIResponsesAccount(account) {
+		if geoBody, geoChanged, geoErr := sanitizeOfficialOpenAIBody(normalized); geoErr != nil {
+			return body, false, fmt.Errorf("sanitize websocket geo fields: %w", geoErr)
+		} else if geoChanged {
+			normalized = geoBody
+			changed = true
+		}
+	}
 	return normalized, changed, nil
 }
 

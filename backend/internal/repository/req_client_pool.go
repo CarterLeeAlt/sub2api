@@ -47,6 +47,9 @@ func buildNewReqClient(opts reqClientOptions) (*req.Client, error) {
 		// 订阅到期时间因此长期不更新（见 issue #4825）。Firefox 伪装的 UA/头部组合
 		// 在同一出口 IP 下稳定通过，故改用 Firefox 指纹。
 		client = client.ImpersonateFirefox()
+		// imroc/req 的 ImpersonateFirefox() 硬编码了 zh-CN/zh-TW/zh-HK 语言头，
+		// 显式覆写为英文版 Firefox 默认值，避免向 chatgpt.com 主动暴露 CN 地域标识。
+		client = client.SetCommonHeader("accept-language", "en-US,en;q=0.5")
 		// ImpersonateFirefox 不应恢复共享 CookieJar，再次显式置 nil 防止跨账号 Cookie 污染。
 		client = client.SetCookieJar(nil)
 	}

@@ -185,6 +185,17 @@ func (s *OpenAIGatewayService) buildOpenAIWSHeaders(
 	// 握手头是连接级的：按连接作用域解析变量（不含 request_id），连接池再按
 	// 上报身份分桶（见 normalizeOpenAIWSHandshakeCompatibility）。
 	account.ApplyHeaderOverrides(withHeaderOverrideConnectionScope(ctx), headers)
+	if s != nil {
+		if wsURL, err := s.buildOpenAIResponsesWSURL(account); err == nil {
+			if isOfficialOpenAIURL(wsURL) {
+				stripOpenAIGeoHeaders(headers)
+			}
+		} else if isOfficialOpenAIResponsesAccount(account) {
+			stripOpenAIGeoHeaders(headers)
+		}
+	} else if isOfficialOpenAIResponsesAccount(account) {
+		stripOpenAIGeoHeaders(headers)
+	}
 	setOpenAICodexRoutingHint(headers, account, routingModel, routingServiceTier)
 	logOpenAIRoutingDiagnostics(
 		ctx,
@@ -216,6 +227,9 @@ func (s *OpenAIGatewayService) buildOpenAIWSCreatePayload(reqBody map[string]any
 	// OAuth 默认保持 store=false，避免误依赖服务端历史。
 	if account != nil && account.UsesOpenAICodexProtocol() && !s.isOpenAIWSStoreRecoveryAllowed(account) {
 		payload["store"] = false
+	}
+	if isOfficialOpenAIResponsesAccount(account) {
+		sanitizeOfficialOpenAIPayloadMap(payload)
 	}
 	return payload
 }

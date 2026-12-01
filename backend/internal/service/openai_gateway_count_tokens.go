@@ -448,6 +448,11 @@ func (s *OpenAIGatewayService) buildInputTokensUpstreamRequest(
 		}
 	}
 
+	var geoErr error
+	body, geoErr = sanitizeOfficialOpenAIRequestBodyForURL(targetURL, body)
+	if geoErr != nil {
+		return nil, geoErr
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
@@ -479,6 +484,7 @@ func (s *OpenAIGatewayService) buildInputTokensUpstreamRequest(
 
 	// 账号级请求头覆写（仅 openai api_key 账号启用时生效；OAuth 路径 no-op）
 	account.ApplyHeaderOverrides(req.Context(), req.Header)
+	sanitizeOfficialOpenAIRequestHeaders(req)
 
 	return req, nil
 }

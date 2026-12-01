@@ -35,7 +35,16 @@ func newSSRFSafeHTTPClient(timeout time.Duration) *http.Client {
 		TLSHandshakeTimeout:   monitorTLSHandshakeTimeout,
 		ResponseHeaderTimeout: monitorResponseHeaderTimeout,
 	}
-	return &http.Client{Timeout: timeout, Transport: servertiming.WrapRoundTripper(tr)}
+	return &http.Client{
+		Timeout:   timeout,
+		Transport: servertiming.WrapRoundTripper(tr),
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 10 {
+				return errors.New("stopped after 10 redirects")
+			}
+			return SanitizeOfficialOpenAIRedirectRequest(req)
+		},
+	}
 }
 
 // CheckOptions 承载一次检测的自定义入参。
@@ -505,6 +514,11 @@ func hasNonEmptyBodyValue(v any) bool {
 // postRawJSON 发送 POST + 已序列化好的 JSON 字节，限制响应体大小，返回响应字节、HTTP status、错误。
 // adapter 自行 marshal 是为了精确控制字段顺序与类型，所以这里直接收 []byte 而不是 any。
 func postRawJSON(ctx context.Context, fullURL string, payload []byte, headers map[string]string) ([]byte, int, error) {
+	var geoErr error
+	payload, geoErr = sanitizeOfficialOpenAIRequestBodyForURL(fullURL, payload)
+	if geoErr != nil {
+		return nil, 0, fmt.Errorf("sanitize request body: %w", geoErr)
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, fullURL, bytes.NewReader(payload))
 	if err != nil {
 		return nil, 0, fmt.Errorf("build request: %w", err)
@@ -514,6 +528,7 @@ func postRawJSON(ctx context.Context, fullURL string, payload []byte, headers ma
 	for k, v := range headers {
 		req.Header.Set(k, v)
 	}
+	sanitizeOfficialOpenAIRequestHeaders(req)
 
 	resp, err := monitorHTTPClient.Do(req)
 	if err != nil {

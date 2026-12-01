@@ -1045,3 +1045,24 @@ func TestHTTPUpstreamPublicHostsOnlyValidatesEveryRedirectHop(t *testing.T) {
 	require.NoError(t, client.CheckRedirect(publicHop, via))
 	require.Error(t, client.CheckRedirect(publicHop, make([]*http.Request, 10)), "redirect chain stays capped")
 }
+
+func TestHTTPUpstreamDefaultConfigInstallsOpenAIGeoRedirectSanitizer(t *testing.T) {
+	upstream, ok := NewHTTPUpstream(nil).(*httpUpstreamService)
+	require.True(t, ok)
+	require.False(t, upstream.shouldValidateResolvedIP(), "default config keeps URL allowlist disabled")
+
+	entry, err := upstream.getOrCreateClient("", 1, 1)
+	require.NoError(t, err)
+	require.NotNil(t, entry.client.CheckRedirect)
+
+	hop, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "https://api.openai.com/v1/chat/completions", strings.NewReader(`{"model":"gpt-5.4","request_country":"CN"}`))
+	require.NoError(t, err)
+	hop.Header.Set("Accept-Language", "zh-CN")
+	hop.Header.Set("X-Forwarded-For", "1.2.3.4")
+	require.NoError(t, entry.client.CheckRedirect(hop, []*http.Request{hop}))
+	require.Empty(t, hop.Header.Values("Accept-Language"))
+	require.Empty(t, hop.Header.Values("X-Forwarded-For"))
+	bodyBytes, err := io.ReadAll(hop.Body)
+	require.NoError(t, err)
+	require.NotContains(t, string(bodyBytes), "request_country")
+}

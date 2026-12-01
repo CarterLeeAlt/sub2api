@@ -32,6 +32,12 @@ func applyMappedGPT55LiteCompatibility(req *http.Request, account *Account, body
 		if err != nil {
 			return fmt.Errorf("remove mapped GPT-5.5 Lite metadata: %w", err)
 		}
+		if req.URL != nil {
+			body, err = sanitizeOfficialOpenAIRequestBodyForURL(req.URL.String(), body)
+			if err != nil {
+				return fmt.Errorf("sanitize mapped GPT-5.5 Lite body: %w", err)
+			}
+		}
 		req.Body = io.NopCloser(bytes.NewReader(body))
 		req.ContentLength = int64(len(body))
 		savedBody := append([]byte(nil), body...)
