@@ -272,3 +272,44 @@ func TestOpenAIResetDetailsInvalidPayloadReportsFailure(t *testing.T) {
 		})
 	}
 }
+
+func TestOpenAIUpstreamHealthActiveForQuotaFiltering(t *testing.T) {
+	base := time.Date(2026, 12, 1, 6, 0, 0, 0, time.UTC)
+	earlier := base.Add(-9 * time.Hour)
+	later := base.Add(time.Minute)
+
+	require.True(t, isOpenAIUpstreamHealthActiveForQuota(OpenAIUpstreamHealth{
+		Kind: "auth_invalid", Source: "account_test", ObservedAt: earlier.Format(time.RFC3339Nano),
+	}, &base), "认证失效无论来源或时间均必须生效")
+	require.True(t, isOpenAIUpstreamHealthActiveForQuota(OpenAIUpstreamHealth{
+		Kind: "auth_refresh_required", Source: "reset_credits", ObservedAt: earlier.Format(time.RFC3339Nano),
+	}, &base), "认证需刷新无论来源或时间均必须生效")
+	require.False(t, isOpenAIUpstreamHealthActiveForQuota(OpenAIUpstreamHealth{
+		Kind: "rate_limited", Source: "account_test", ObservedAt: later.Format(time.RFC3339Nano),
+	}, &base), "account_test 的非认证 429 不得污染 quota 状态")
+	require.False(t, isOpenAIUpstreamHealthActiveForQuota(OpenAIUpstreamHealth{
+		Kind: "rate_limited", Source: "quota", ObservedAt: earlier.Format(time.RFC3339Nano),
+	}, &base), "早于最新成功采样的 quota 429 已过期")
+	require.True(t, isOpenAIUpstreamHealthActiveForQuota(OpenAIUpstreamHealth{
+		Kind: "rate_limited", Source: "quota", ObservedAt: later.Format(time.RFC3339Nano),
+	}, &base), "晚于最新成功采样的 quota 429 应生效")
+}
+
+func TestOpenAIQuotaResetSuccessEmitsOKHealthObservation(t *testing.T) {
+	a := &Account{ID: 100, Platform: PlatformOpenAI, Type: AccountTypeOAuth, Credentials: map[string]any{"access_token": "test", "chatgpt_account_id": "workspace"}}
+	repo := &healthQuotaRepo{stubQuotaAccountRepo: stubQuotaAccountRepo{accounts: map[int64]*Account{100: a}}}
+	cache := &stubQuotaTokenCache{tokens: map[string]string{OpenAITokenCacheKey(a): "test"}}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"code":"nothing_to_reset","windows_reset":0}`))
+	}))
+	defer server.Close()
+	svc := NewOpenAIQuotaService(repo, nil, NewOpenAITokenProvider(repo, cache, nil), newQuotaRedirectingFactory(server), nil)
+	res, err := svc.resetCredit(context.Background(), a.ID, "op-key-1", "")
+	require.NoError(t, err)
+	require.Equal(t, "nothing_to_reset", res.Code)
+	require.NotEmpty(t, repo.observations)
+	last := repo.observations[len(repo.observations)-1]
+	require.Equal(t, "ok", last.Kind)
+	require.Equal(t, "quota_reset", last.Source)
+}

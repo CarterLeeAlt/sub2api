@@ -170,7 +170,7 @@ import {
 } from '@/api/admin/accounts'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import { accountsAPI } from '@/api/admin/accounts'
-import { openAIHealth, openAIErrorKind, openAIHealthLabel } from './openaiHealth'
+import { openAIHealthForSource, openAIErrorKind, openAIHealthLabel } from './openaiHealth'
 
 const props = defineProps<{
   account: Account
@@ -205,20 +205,25 @@ const pendingResetKey = ref('')
 watch(() => props.account.id, id => { pendingResetKey.value = localStorage.getItem(resetStorageKey(id)) ?? '' }, { immediate: true })
 const error = ref<string | null>(null)
 const errorKind = ref('request_failed')
-const healthFailure = computed(() => openAIHealth(props.account))
 const data = ref<OpenAIQuotaUsage | null>(null)
 const resetMessage = ref<string | null>(null)
 const resetWarning = ref<string | null>(null)
 const showResetConfirm = ref(false)
 const showResetCreditDetails = ref(false)
 const cachedSnapshotFetchedAt = ref<string | null>(null)
+const cachedCompleteFetchedAt = ref<string | null>(null)
 const cachedSnapshotStale = ref(false)
+const healthFailure = computed(() =>
+  openAIHealthForSource(props.account, ['reset_credits', 'quota_reset'], cachedCompleteFetchedAt.value)
+)
 
 const resetCreditCacheStaleAfterMs = 30 * 60 * 1000
 
 type CachedResetCredits = {
   usage: OpenAIQuotaUsage
   fetchedAt: string | null
+  completeFetchedAt: string | null
+  incomplete: boolean
   stale: boolean
 }
 
@@ -229,10 +234,11 @@ const readCachedResetCredits = (account: Account): CachedResetCredits | null => 
   const cached = account.extra?.codex_reset_credit_snapshot
   if (!cached || typeof cached !== 'object' || Array.isArray(cached)) return null
 
-  const { available_count: count, credits: rawCredits, fetched_at: rawFetchedAt } = cached as {
+  const { available_count: count, credits: rawCredits, fetched_at: rawFetchedAt, incomplete } = cached as {
     available_count?: unknown
     credits?: unknown
     fetched_at?: unknown
+    incomplete?: unknown
   }
   if (typeof count !== 'number' || !Number.isFinite(count)) return null
 
@@ -273,24 +279,30 @@ const readCachedResetCredits = (account: Account): CachedResetCredits | null => 
       }
     },
     fetchedAt,
+    completeFetchedAt: incomplete === true ? null : fetchedAt,
+    incomplete: incomplete === true,
     stale
   }
 }
 
 const hydrateCachedResetCredits = (account: Account) => {
   const cached = readCachedResetCredits(account)
-  // A stale snapshot is useful only for explaining when the last check ran.
+  // A stale or incomplete snapshot is useful only for explaining when the last check ran.
   // It must not supply a count, expiration details, or reset permission.
-  data.value = cached && !cached.stale ? cached.usage : null
+  data.value = cached && !cached.stale && !cached.incomplete ? cached.usage : null
   cachedSnapshotFetchedAt.value = cached?.fetchedAt ?? null
+  cachedCompleteFetchedAt.value = cached?.completeFetchedAt ?? null
   cachedSnapshotStale.value = cached?.stale ?? false
 }
 
-const markResetCreditDataFresh = (usage: OpenAIQuotaUsage) => {
+const markResetCreditDataFresh = (usage: OpenAIQuotaUsage, complete = true) => {
   if (typeof usage.fetched_at !== 'number' || !Number.isFinite(usage.fetched_at) || usage.fetched_at <= 0) {
     cachedSnapshotFetchedAt.value = null
+    if (complete) cachedCompleteFetchedAt.value = null
   } else {
-    cachedSnapshotFetchedAt.value = new Date(usage.fetched_at * 1000).toISOString()
+    const iso = new Date(usage.fetched_at * 1000).toISOString()
+    cachedSnapshotFetchedAt.value = iso
+    if (complete) cachedCompleteFetchedAt.value = iso
   }
   cachedSnapshotStale.value = false
 }
@@ -440,9 +452,12 @@ const handleQuery = async () => {
     }
     // The upstream read succeeded even when the snapshot write was rejected, so
     // the live count and expiration details are always adopted for this view.
-    data.value = result
-    markResetCreditDataFresh(result)
-    if (result.warning) { error.value=result.warning.message;errorKind.value=result.warning.kind }
+    data.value = result.warning ? null : result
+    markResetCreditDataFresh(result, !result.warning)
+    if (result.warning) {
+      error.value = result.warning.message
+      errorKind.value = result.warning.kind
+    }
     if (!result.cache_persisted) {
       resetWarning.value = t('admin.accounts.openaiQuotaReset.refreshCachePersistFailed')
     }
@@ -498,8 +513,12 @@ const confirmReset = async () => {
       result.quota &&
       hasAuthoritativeResetCreditCount(result.quota)
     ) {
-      data.value = result.quota
-      markResetCreditDataFresh(result.quota)
+      data.value = result.quota.warning ? null : result.quota
+      markResetCreditDataFresh(result.quota, !result.quota.warning)
+      if (result.quota.warning) {
+        error.value = result.quota.warning.message
+        errorKind.value = result.quota.warning.kind
+      }
     } else {
       // A completed attempt invalidates the old count, including no-op outcomes.
       // Keep another redemption disabled until an authoritative refresh.
@@ -542,10 +561,9 @@ const confirmReset = async () => {
 watch(
   [() => props.account.id, () => props.account.extra?.codex_reset_credit_snapshot],
   ([accountID], [previousAccountID]) => {
-    // Background refreshes replace or mutate Extra on the same row. Rehydrate
-    // the quota card for both account changes and same-account snapshot changes.
-    hydrateCachedResetCredits(props.account)
+    const previousCompleteAt = cachedCompleteFetchedAt.value
     if (accountID !== previousAccountID) {
+      hydrateCachedResetCredits(props.account)
       error.value = null
       resetMessage.value = null
       resetWarning.value = null
@@ -553,7 +571,31 @@ watch(
       resetting.value = false
       showResetConfirm.value = false
       showResetCreditDetails.value = false
+      return
     }
+    const cached = readCachedResetCredits(props.account)
+    const nextCompleteAt = cached?.completeFetchedAt ?? null
+    const prevMs = previousCompleteAt ? Date.parse(previousCompleteAt) : Number.NaN
+    const nextMs = nextCompleteAt ? Date.parse(nextCompleteAt) : Number.NaN
+    const hasNewerCompleteSnapshot = Boolean(
+      nextCompleteAt &&
+      Number.isFinite(nextMs) &&
+      (previousCompleteAt == null || (Number.isFinite(prevMs) && nextMs > prevMs))
+    )
+    if (error.value) {
+      // 同账号已有本地失败时，仅当收到服务端严格更新的完整成功快照才恢复展示并清错，
+      // 不依赖浏览器本地时钟，也不会用同一份旧快照重新点亮重置按钮。
+      if (!hasNewerCompleteSnapshot) {
+        cachedSnapshotFetchedAt.value = cached?.fetchedAt ?? null
+        cachedCompleteFetchedAt.value = nextCompleteAt
+        cachedSnapshotStale.value = cached?.stale ?? true
+        return
+      }
+      error.value = null
+    }
+    // Background refreshes replace or mutate Extra on the same row. Rehydrate
+    // the quota card for same-account snapshot changes.
+    hydrateCachedResetCredits(props.account)
   },
   { deep: true }
 )

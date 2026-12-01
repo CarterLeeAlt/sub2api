@@ -101,6 +101,37 @@ func TestOpenAIUpstreamHealthPostgresCAS(t *testing.T) {
 	shadowView, err = repo.GetByID(ctx, shadow.ID)
 	require.NoError(t, err)
 	require.NotContains(t, shadowView.Extra, service.OpenAIUpstreamHealthExtraKey)
+	// 非认证类瞬时故障（如 account_test 429）可被任意更晚来源的成功交互自动清除，
+	// 但早于故障时间的 ok 不会误清，且本来无故障时 ok 不产生无意义写盘。
+	noOpOK, err := repo.SaveOpenAIUpstreamHealth(ctx, read(), service.OpenAIUpstreamHealth{
+		Kind: "ok", Source: "quota", ObservedAt: time.Now().UTC().Format(time.RFC3339Nano),
+	})
+	require.NoError(t, err)
+	require.False(t, noOpOK)
+
+	failAt := time.Now().UTC()
+	applied, err = repo.SaveOpenAIUpstreamHealth(ctx, read(), service.OpenAIUpstreamHealth{
+		Kind: "rate_limited", Source: "account_test", Message: "The usage limit has been reached", ObservedAt: failAt.Format(time.RFC3339Nano),
+	})
+	require.NoError(t, err)
+	require.True(t, applied)
+	require.Contains(t, read().Extra, service.OpenAIUpstreamHealthExtraKey)
+
+	// 更早时刻的 ok 不得清除较晚的故障。
+	applied, err = repo.SaveOpenAIUpstreamHealth(ctx, read(), service.OpenAIUpstreamHealth{
+		Kind: "ok", Source: "quota", ObservedAt: failAt.Add(-time.Second).Format(time.RFC3339Nano),
+	})
+	require.NoError(t, err)
+	require.False(t, applied)
+	require.Contains(t, read().Extra, service.OpenAIUpstreamHealthExtraKey)
+
+	// 较晚时刻的另一来源（quota）成功即可清除非认证瞬时故障。
+	applied, err = repo.SaveOpenAIUpstreamHealth(ctx, read(), service.OpenAIUpstreamHealth{
+		Kind: "ok", Source: "quota", ObservedAt: failAt.Add(time.Second).Format(time.RFC3339Nano),
+	})
+	require.NoError(t, err)
+	require.True(t, applied)
+	require.NotContains(t, read().Extra, service.OpenAIUpstreamHealthExtraKey)
 	// Token expiry blocks selection immediately; it must not turn a temporary
 	// credential deadline into a permanent manual scheduling switch.
 	deadline := time.Now().UTC().Truncate(time.Second).Add(-time.Hour)

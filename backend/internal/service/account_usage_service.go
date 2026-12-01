@@ -838,7 +838,7 @@ func (s *AccountUsageService) getOpenAIUsage(ctx context.Context, account *Accou
 
 	whamOnly := s.openAIQuotaService != nil
 	applyExtraToUsage(usage, account.Extra, now, whamOnly)
-	if health := accountOpenAIUpstreamHealth(account); health.Kind != "" {
+	if health := accountOpenAIUpstreamHealth(account); isOpenAIUpstreamHealthActiveForQuota(health, usage.UpdatedAt) {
 		usage.Error = health.Message
 		usage.ErrorCode = health.Kind
 		if health.Source == "quota" {
@@ -886,9 +886,15 @@ func (s *AccountUsageService) getOpenAIUsage(ctx context.Context, account *Accou
 				if !s.openAIQuotaService.IsResetGenerationCurrent(quotaUsage) {
 					allowThresholdRecovery = false
 				} else {
-					usage.Error = ""
-					usage.ErrorCode = ""
-					usage.NeedsReauth = false
+					latestHealth := accountOpenAIUpstreamHealth(account)
+					if quotaUsage.queryIdentity != nil {
+						latestHealth = accountOpenAIUpstreamHealth(quotaUsage.queryIdentity)
+					}
+					if !isOpenAIAuthUpstreamHealth(latestHealth.Kind) {
+						usage.Error = ""
+						usage.ErrorCode = ""
+						usage.NeedsReauth = false
+					}
 					// Order concurrent observations by response completion, not request
 					// start. A request that started earlier but returned later must not
 					// be discarded merely because the upstream call took longer.
@@ -900,9 +906,11 @@ func (s *AccountUsageService) getOpenAIUsage(ctx context.Context, account *Accou
 					return nil, ctx.Err()
 				}
 				allowThresholdRecovery = false
-				usage.Error = err.Error()
-				usage.ErrorCode = openAIQuotaUsageErrorCode(openAIHealthErrorKind(err))
-				usage.NeedsReauth = usage.ErrorCode == "auth_invalid"
+				if accountOpenAIUpstreamHealth(account).Kind != "auth_invalid" {
+					usage.Error = err.Error()
+					usage.ErrorCode = openAIQuotaUsageErrorCode(openAIHealthErrorKind(err))
+					usage.NeedsReauth = usage.ErrorCode == "auth_invalid"
+				}
 				slog.Warn("openai_codex_wham_snapshot_refresh_failed", "account_id", account.ID, "error", err)
 			}
 		}
@@ -1027,8 +1035,19 @@ func (s *AccountUsageService) getOpenAIUsage(ctx context.Context, account *Accou
 			}
 		}
 	}
-	if usage.FiveHour != nil || s.openAIQuotaService == nil {
-		if stats, err := s.usageLogRepo.GetAccountWindowStats(ctx, account.ID, codexWindowStatsStart(usage.FiveHour, 5*time.Hour, now)); err == nil {
+	hasFiveHourStats := usage.FiveHour != nil || s.openAIQuotaService == nil
+	hasSevenDayStats := usage.SevenDay != nil || s.openAIQuotaService == nil
+	var sevenDayStart time.Time
+	if hasSevenDayStats {
+		sevenDayStart = codexWeeklyStatsStart(account.Extra, usage.SevenDay, now)
+	}
+	if hasFiveHourStats {
+		fiveHourStart := codexWindowStatsStart(usage.FiveHour, 5*time.Hour, now)
+		// 短窗（5h）统计区间必须是长窗（7d）的子集，防止 5h 抖动缓冲或 7d 切周期后出现 5h > 7d。
+		if hasSevenDayStats && fiveHourStart.Before(sevenDayStart) {
+			fiveHourStart = sevenDayStart
+		}
+		if stats, err := s.usageLogRepo.GetAccountWindowStats(ctx, account.ID, fiveHourStart); err == nil {
 			if usage.FiveHour == nil {
 				usage.FiveHour = &UsageProgress{UtilizationUnknown: true}
 			}
@@ -1036,9 +1055,8 @@ func (s *AccountUsageService) getOpenAIUsage(ctx context.Context, account *Accou
 		}
 	}
 
-	if usage.SevenDay != nil || s.openAIQuotaService == nil {
-		start := codexWeeklyStatsStart(account.Extra, usage.SevenDay, now)
-		if stats, err := s.usageLogRepo.GetAccountWindowStats(ctx, account.ID, start); err == nil {
+	if hasSevenDayStats {
+		if stats, err := s.usageLogRepo.GetAccountWindowStats(ctx, account.ID, sevenDayStart); err == nil {
 			if usage.SevenDay == nil {
 				usage.SevenDay = &UsageProgress{UtilizationUnknown: true}
 			}
@@ -1487,18 +1505,24 @@ func grokLocalUsageForBilling(
 	if repo == nil || accountID <= 0 {
 		return weekly, monthly
 	}
-	if start, ok := currentGrokBillingWindow(billing, true, now); ok {
-		if stats, err := repo.GetAccountWindowStats(ctx, accountID, start); err == nil {
+	weeklyStart, hasWeekly := currentGrokBillingWindow(billing, true, now)
+	monthlyStart, hasMonthly := currentGrokBillingWindow(billing, false, now)
+	// 跨月周时将 7d 统计起点钳位到月账期起点，避免短窗（7d）请求或金额大于长窗（30d）。
+	if hasWeekly && hasMonthly && weeklyStart.Before(monthlyStart) {
+		weeklyStart = monthlyStart
+	}
+	if hasWeekly {
+		if stats, err := repo.GetAccountWindowStats(ctx, accountID, weeklyStart); err == nil {
 			weekly = windowStatsFromAccountStats(stats)
 		} else {
-			slog.Warn("grok_window_usage_query_failed", "account_id", accountID, "window_start", start, "error", err)
+			slog.Warn("grok_window_usage_query_failed", "account_id", accountID, "window_start", weeklyStart, "error", err)
 		}
 	}
-	if start, ok := currentGrokBillingWindow(billing, false, now); ok {
-		if stats, err := repo.GetAccountWindowStats(ctx, accountID, start); err == nil {
+	if hasMonthly {
+		if stats, err := repo.GetAccountWindowStats(ctx, accountID, monthlyStart); err == nil {
 			monthly = windowStatsFromAccountStats(stats)
 		} else {
-			slog.Warn("grok_monthly_usage_query_failed", "account_id", accountID, "window_start", start, "error", err)
+			slog.Warn("grok_monthly_usage_query_failed", "account_id", accountID, "window_start", monthlyStart, "error", err)
 		}
 	}
 	return weekly, monthly
@@ -1648,56 +1672,94 @@ func (s *AccountUsageService) addWindowStats(ctx context.Context, account *Accou
 	}
 
 	now := time.Now()
-	for _, window := range []struct {
-		progress *UsageProgress
-		duration time.Duration
-	}{
-		{usage.FiveHour, 5 * time.Hour},
-		{usage.SevenDay, 7 * 24 * time.Hour},
-	} {
-		if window.progress == nil {
-			continue
+	resolveStart := func(progress *UsageProgress, duration time.Duration) (time.Time, bool) {
+		if progress == nil {
+			return time.Time{}, false
 		}
-
 		startTime := account.GetCurrentWindowStartTime()
 		if supportsAnthropicPassiveUsage(account) {
 			// Only pair local costs with a known, current upstream quota window.
 			// A rolling lookback or expired sample would produce a misleading estimate.
-			if window.progress.ResetsAt == nil || !now.Before(*window.progress.ResetsAt) {
-				continue
+			if progress.ResetsAt == nil || !now.Before(*progress.ResetsAt) {
+				return time.Time{}, false
 			}
-			startTime = window.progress.ResetsAt.Add(-window.duration)
+			startTime = progress.ResetsAt.Add(-duration)
 			if startTime.After(now) {
-				continue
+				return time.Time{}, false
 			}
-		} else if window.duration != 5*time.Hour {
-			continue
+		} else if duration != 5*time.Hour {
+			return time.Time{}, false
 		}
+		return startTime, true
+	}
 
-		key := windowStatsCacheKey{accountID: account.ID, duration: window.duration}
-		if cached, ok := s.cache.windowStatsCache.Load(key); ok {
-			if cache, ok := cached.(*windowStatsCache); ok && cache.startTime.Equal(startTime) && now.Sub(cache.timestamp) < windowStatsCacheTTL {
-				window.progress.WindowStats = cache.stats
-				continue
+	fiveHourStart, hasFiveHour := resolveStart(usage.FiveHour, 5*time.Hour)
+	sevenDayStart, hasSevenDay := resolveStart(usage.SevenDay, 7*24*time.Hour)
+	// 短窗（5h）统计起点不得早于长窗（7d），保证 5h 始终为 7d 子集。
+	if hasFiveHour && hasSevenDay && fiveHourStart.Before(sevenDayStart) {
+		fiveHourStart = sevenDayStart
+	}
+
+	loadWindowStats := func(duration time.Duration, startTime time.Time, bypassCache bool) (*WindowStats, bool) {
+		key := windowStatsCacheKey{accountID: account.ID, duration: duration}
+		if !bypassCache {
+			if cached, ok := s.cache.windowStatsCache.Load(key); ok {
+				if cache, ok := cached.(*windowStatsCache); ok && cache.startTime.Equal(startTime) && now.Sub(cache.timestamp) < windowStatsCacheTTL {
+					return cache.stats, true
+				}
 			}
 		}
-
 		stats, err := s.usageLogRepo.GetAccountWindowStats(ctx, account.ID, startTime)
 		if err != nil {
 			log.Printf("Failed to get window stats for account %d: %v", account.ID, err)
-			continue
+			return nil, false
 		}
 		if stats == nil {
-			continue
+			return nil, false
 		}
 		windowStats := windowStatsFromAccountStats(stats)
-		window.progress.WindowStats = windowStats
 		s.cache.windowStatsCache.Store(key, &windowStatsCache{
 			stats:     windowStats,
 			timestamp: now,
 			startTime: startTime,
 		})
+		return windowStats, false
 	}
+
+	var fiveHourFromCache bool
+	if hasFiveHour {
+		if ws, fromCache := loadWindowStats(5*time.Hour, fiveHourStart, false); ws != nil {
+			usage.FiveHour.WindowStats = ws
+			fiveHourFromCache = fromCache
+		}
+	}
+	if hasSevenDay {
+		ws, sevenDayFromCache := loadWindowStats(7*24*time.Hour, sevenDayStart, false)
+		// 若 7d 命中了比 5h 更旧的缓存导致 5h > 7d，穿透缓存刷新 7d；刷新失败时不返回已知过时反序的旧缓存。
+		if sevenDayFromCache && ws != nil && usage.FiveHour != nil && windowStatsExceeds(usage.FiveHour.WindowStats, ws) {
+			refreshed, _ := loadWindowStats(7*24*time.Hour, sevenDayStart, true)
+			ws = refreshed
+		}
+		// 若 5h 命中了日志清理前的旧缓存导致 5h > 7d，穿透刷新 5h 保持两窗一致。
+		if fiveHourFromCache && ws != nil && usage.FiveHour != nil && windowStatsExceeds(usage.FiveHour.WindowStats, ws) {
+			refreshed5h, _ := loadWindowStats(5*time.Hour, fiveHourStart, true)
+			usage.FiveHour.WindowStats = refreshed5h
+		}
+		if ws != nil {
+			usage.SevenDay.WindowStats = ws
+		}
+	}
+}
+
+func windowStatsExceeds(shortWindow, longWindow *WindowStats) bool {
+	if shortWindow == nil || longWindow == nil {
+		return false
+	}
+	return shortWindow.Requests > longWindow.Requests ||
+		shortWindow.Tokens > longWindow.Tokens ||
+		shortWindow.Cost > longWindow.Cost ||
+		shortWindow.StandardCost > longWindow.StandardCost ||
+		shortWindow.UserCost > longWindow.UserCost
 }
 
 // GetTodayStats 获取账号今日统计
@@ -1847,7 +1909,11 @@ func buildCodexUsageProgressFromExtra(extra map[string]any, window string, now t
 }
 
 func codexWindowStatsStart(progress *UsageProgress, fallbackWindow time.Duration, now time.Time) time.Time {
-	if progress != nil && progress.ResetsAt != nil && now.Before(*progress.ResetsAt) {
+	if progress != nil && progress.ResetsAt != nil {
+		if !now.Before(*progress.ResetsAt) {
+			// 窗口已过重置时刻且 Utilization 已归零，从该重置时刻起算新周期，不再倒捞上一周期数据。
+			return *progress.ResetsAt
+		}
 		start := progress.ResetsAt.Add(-fallbackWindow)
 		if fallbackWindow == 5*time.Hour && progress.Utilization > 0 {
 			start = start.Add(-OpenAIQuotaObservationResetJitter)
@@ -1858,6 +1924,12 @@ func codexWindowStatsStart(progress *UsageProgress, fallbackWindow time.Duration
 }
 
 func codexWeeklyStatsStart(extra map[string]any, progress *UsageProgress, now time.Time) time.Time {
+	if progress != nil && progress.ResetsAt != nil && !now.Before(*progress.ResetsAt) {
+		if start := parseSchedulingResetAt(extra[OpenAIWeeklyPeriodStartKey]); start != nil && !start.Before(*progress.ResetsAt) && !start.After(now) {
+			return *start
+		}
+		return *progress.ResetsAt
+	}
 	if start := parseSchedulingResetAt(extra[OpenAIWeeklyPeriodStartKey]); progress != nil && start != nil && !start.After(now) {
 		return *start
 	}

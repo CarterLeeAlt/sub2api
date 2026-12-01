@@ -3213,6 +3213,7 @@ func (s *AccountTestService) runOAuthImageTest(ctx context.Context, account, cre
 		return nil, errors.New("no images returned from Codex Responses API")
 	}
 
+	_ = observeOpenAIUpstreamResponse(ctx, s.accountRepo, credentialAccount, "image_test", http.StatusOK, nil)
 	return results, nil
 }
 

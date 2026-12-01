@@ -83,7 +83,9 @@ func TestWeeklyQuotaResetEvidence(t *testing.T) {
 	restored := report(base.Add(4*time.Hour), base.Add(week), 2, true, "team")
 	require.Equal(t, "reading_changed", ApplyOpenAIWeeklyReset(absent, restored).Reason)
 	require.Equal(t, base.Format(time.RFC3339), restored[OpenAIWeeklyPeriodStartKey])
-	require.True(t, base.Equal(codexWeeklyStatsStart(old, &UsageProgress{ResetsAt: &e.Current.ResetAt}, base.Add(week+time.Minute))))
+	// 未过重置时刻沿用已记录的周起点；已过重置时刻时切到重置点，不再倒捞上一周期日志。
+	require.True(t, base.Equal(codexWeeklyStatsStart(old, &UsageProgress{ResetsAt: &e.Current.ResetAt}, base.Add(week-time.Minute))))
+	require.True(t, e.Current.ResetAt.Equal(codexWeeklyStatsStart(old, &UsageProgress{ResetsAt: &e.Current.ResetAt}, base.Add(week+time.Minute))))
 
 	weeklyOnly := report(base.Add(time.Hour), base.Add(week), 30, false, "prolite")
 	ApplyOpenAIWeeklyReset(nil, weeklyOnly)
@@ -118,4 +120,51 @@ func TestWeeklyQuotaEvidenceRecordsIdentityWithoutInferringMissingIDs(t *testing
 	require.False(t, *change.Current.MemberMatched)
 	require.Equal(t, "weekly_identity_mismatched", change.Reason)
 	require.Equal(t, previous[OpenAIWeeklyPeriodStartKey], next[OpenAIWeeklyPeriodStartKey])
+}
+
+func TestWeeklyQuotaSeatTierChangeUsesNewFiveHourStartInGap(t *testing.T) {
+	base := time.Date(2026, 12, 1, 3, 13, 59, 0, time.UTC)
+	fiveHourStart := base.Add(43 * time.Second) // 03:14:42
+	observedAt := base.Add(61 * time.Second)    // 03:15:00
+	weekEnd := time.Date(2026, 12, 1, 15, 46, 39, 0, time.UTC)
+	matched := true
+
+	prolite := buildCodexWhamWindowExtraUpdates(&OpenAIQuotaUsage{
+		PlanType: "self_serve_business_prolite",
+		RateLimit: &OpenAIRateLimit{
+			PrimaryWindow: &OpenAIRateLimitWindow{UsedPercent: 16, LimitWindowSeconds: 604800, ResetAt: base.Add(7 * 24 * time.Hour).Unix()},
+		},
+		weeklyIdentity: "member-21", workspaceMatched: &matched, memberMatched: &matched,
+	}, base, false)
+	require.NotNil(t, ApplyOpenAIWeeklyReset(nil, prolite))
+
+	team := buildCodexWhamWindowExtraUpdates(&OpenAIQuotaUsage{
+		PlanType: "team",
+		RateLimit: &OpenAIRateLimit{
+			PrimaryWindow:   &OpenAIRateLimitWindow{UsedPercent: 13, LimitWindowSeconds: 18000, ResetAt: fiveHourStart.Add(5 * time.Hour).Unix()},
+			SecondaryWindow: &OpenAIRateLimitWindow{UsedPercent: 51, LimitWindowSeconds: 604800, ResetAt: weekEnd.Unix()},
+		},
+		weeklyIdentity: "member-21", workspaceMatched: &matched, memberMatched: &matched,
+	}, observedAt, false)
+	event := ApplyOpenAIWeeklyReset(prolite, team)
+	require.NotNil(t, event)
+	require.Equal(t, "seat_tier_changed", event.Reason)
+	require.Equal(t, "first_confirmed_tier_observation", event.Source)
+	require.True(t, fiveHourStart.Equal(event.Start), "新出现的 5h 窗口起点落在观测间隙内，应作为 7d 切换边界")
+
+	// 当新 7d 排期起点（03:14:50）也落在观测间隙内但晚于新 5h 起点（03:14:42）时，取更早的 5h 起点避免丢掉前 8 秒消耗。
+	newWeekStart := fiveHourStart.Add(8 * time.Second)
+	teamNewSched := buildCodexWhamWindowExtraUpdates(&OpenAIQuotaUsage{
+		PlanType: "team",
+		RateLimit: &OpenAIRateLimit{
+			PrimaryWindow:   &OpenAIRateLimitWindow{UsedPercent: 13, LimitWindowSeconds: 18000, ResetAt: fiveHourStart.Add(5 * time.Hour).Unix()},
+			SecondaryWindow: &OpenAIRateLimitWindow{UsedPercent: 51, LimitWindowSeconds: 604800, ResetAt: newWeekStart.Add(7 * 24 * time.Hour).Unix()},
+		},
+		weeklyIdentity: "member-21", workspaceMatched: &matched, memberMatched: &matched,
+	}, observedAt, false)
+	event2 := ApplyOpenAIWeeklyReset(prolite, teamNewSched)
+	require.NotNil(t, event2)
+	require.Equal(t, "seat_tier_changed", event2.Reason)
+	require.Equal(t, "upstream_weekly_schedule", event2.Source)
+	require.True(t, fiveHourStart.Equal(event2.Start), "新 5h 起点早于新 7d 排期起点时应取更早时刻")
 }

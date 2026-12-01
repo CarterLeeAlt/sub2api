@@ -18,19 +18,21 @@ const OpenAIWeeklyPeriodEndKey = "codex_wham_7d_period_end"
 // readings bracketing that change so a later audit can distinguish the observed
 // interval from an exact boundary supplied by the upstream schedule.
 type weeklyQuotaReading struct {
-	ObservedAt         time.Time `json:"observed_at"`
-	ResetAt            time.Time `json:"next_reset_at"`
-	WindowSeconds      int       `json:"window_seconds,omitempty"`
-	ReportedResetAt    int       `json:"upstream_reset_at,omitempty"`
-	ResetAfterSeconds  int       `json:"reset_after_seconds"`
-	UsedPercent        float64   `json:"used_percent"`
-	Plan               string    `json:"plan,omitempty"`
-	HasFiveHour        bool      `json:"has_five_hour"`
-	WorkspaceMatched   *bool     `json:"workspace_matched,omitempty"`
-	MemberMatched      *bool     `json:"member_matched,omitempty"`
-	CreditRedeemedAt   string    `json:"credit_redeemed_at,omitempty"`
-	CreditWindowsReset int       `json:"credit_windows_reset,omitempty"`
-	Identity           string    `json:"identity,omitempty"`
+	ObservedAt            time.Time  `json:"observed_at"`
+	ResetAt               time.Time  `json:"next_reset_at"`
+	WindowSeconds         int        `json:"window_seconds,omitempty"`
+	ReportedResetAt       int        `json:"upstream_reset_at,omitempty"`
+	ResetAfterSeconds     int        `json:"reset_after_seconds"`
+	UsedPercent           float64    `json:"used_percent"`
+	Plan                  string     `json:"plan,omitempty"`
+	HasFiveHour           bool       `json:"has_five_hour"`
+	FiveHourResetAt       *time.Time `json:"five_hour_reset_at,omitempty"`
+	FiveHourWindowSeconds int        `json:"five_hour_window_seconds,omitempty"`
+	WorkspaceMatched      *bool      `json:"workspace_matched,omitempty"`
+	MemberMatched         *bool      `json:"member_matched,omitempty"`
+	CreditRedeemedAt      string     `json:"credit_redeemed_at,omitempty"`
+	CreditWindowsReset    int        `json:"credit_windows_reset,omitempty"`
+	Identity              string     `json:"identity,omitempty"`
 }
 
 type weeklyQuotaTracking struct {
@@ -92,18 +94,26 @@ func readWeeklyQuota(extra map[string]any) *weeklyQuotaReading {
 	}
 	plan, _ := extra["codex_wham_plan_type"].(string)
 	hasFiveHour, _ := extra[codexWham5hWindowPresentKey].(bool)
+	var fiveHourResetAt *time.Time
+	var fiveHourWindowSeconds int
+	if hasFiveHour {
+		fiveHourResetAt = parseSchedulingResetAt(extra["codex_wham_5h_reset_at"])
+		fiveHourWindowSeconds = parseExtraInt(extra["codex_wham_5h_window_seconds"])
+	}
 	redeemedAt, _ := extra["codex_wham_credit_redeemed_at"].(string)
 	identity, _ := extra[weeklyQuotaIdentityKey].(string)
 	return &weeklyQuotaReading{
 		ObservedAt: at, ResetAt: *end, UsedPercent: used, Plan: plan, HasFiveHour: hasFiveHour,
-		WindowSeconds:      parseExtraInt(extra["codex_wham_7d_window_seconds"]),
-		ReportedResetAt:    parseExtraInt(extra["codex_wham_7d_reported_reset_at"]),
-		ResetAfterSeconds:  parseExtraInt(extra["codex_wham_7d_reset_after_seconds"]),
-		WorkspaceMatched:   quotaMatchObservation(extra["codex_wham_workspace_matched"]),
-		MemberMatched:      quotaMatchObservation(extra["codex_wham_member_matched"]),
-		CreditRedeemedAt:   redeemedAt,
-		CreditWindowsReset: parseExtraInt(extra["codex_wham_credit_windows_reset"]),
-		Identity:           identity,
+		FiveHourResetAt:       fiveHourResetAt,
+		FiveHourWindowSeconds: fiveHourWindowSeconds,
+		WindowSeconds:         parseExtraInt(extra["codex_wham_7d_window_seconds"]),
+		ReportedResetAt:       parseExtraInt(extra["codex_wham_7d_reported_reset_at"]),
+		ResetAfterSeconds:     parseExtraInt(extra["codex_wham_7d_reset_after_seconds"]),
+		WorkspaceMatched:      quotaMatchObservation(extra["codex_wham_workspace_matched"]),
+		MemberMatched:         quotaMatchObservation(extra["codex_wham_member_matched"]),
+		CreditRedeemedAt:      redeemedAt,
+		CreditWindowsReset:    parseExtraInt(extra["codex_wham_credit_windows_reset"]),
+		Identity:              identity,
 	}
 }
 
@@ -257,10 +267,29 @@ func selectWeeklyQuotaBoundary(previous, current *weeklyQuotaReading, saved *tim
 		current.effectiveTier() != "" && current.effectiveTier() != lastTier.effectiveTier() {
 		event.Previous = lastTier
 		event.ObservedAfter, event.ObservedBy = &lastTier.ObservedAt, &current.ObservedAt
+		var fiveHourCandidate *time.Time
+		// 从无 5h 套餐切入带 5h 套餐时，若新 5h 窗口起点落在两次观测间隙内，
+		// 说明新套餐最迟在 5h 开窗时已生效，采用更早时刻避免漏记切换间隙内的新周期消耗。
+		if !lastTier.HasFiveHour && current.HasFiveHour && current.FiveHourResetAt != nil {
+			fiveHourDur := time.Duration(current.FiveHourWindowSeconds) * time.Second
+			if fiveHourDur <= 0 {
+				fiveHourDur = 5 * time.Hour
+			}
+			if candidate := current.FiveHourResetAt.Add(-fiveHourDur); candidate.After(lastTier.ObservedAt) && !candidate.After(current.ObservedAt) && candidate.After(*saved) {
+				fiveHourCandidate = &candidate
+			}
+		}
 		if newSchedule && start.After(lastTier.ObservedAt) && !start.After(current.ObservedAt) && start.After(*saved) {
+			if fiveHourCandidate != nil && fiveHourCandidate.Before(start) {
+				start = *fiveHourCandidate
+			}
 			event.Start, event.Reason, event.Source = start, "seat_tier_changed", "upstream_weekly_schedule"
 		} else {
-			event.Start, event.Reason, event.Source = current.ObservedAt, "seat_tier_changed", "first_confirmed_tier_observation"
+			tierStart := current.ObservedAt
+			if fiveHourCandidate != nil {
+				tierStart = *fiveHourCandidate
+			}
+			event.Start, event.Reason, event.Source = tierStart, "seat_tier_changed", "first_confirmed_tier_observation"
 			tracking.ResetAfter, tracking.ResetBy = event.ObservedAfter, event.ObservedBy
 		}
 	} else if receipt := confirmedWeeklyQuotaReceipt(previous, current, *saved); receipt != nil {

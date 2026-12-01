@@ -127,7 +127,7 @@
 
     <!-- OpenAI OAuth accounts: single source from /usage API -->
     <template v-else-if="account.platform === 'openai' && account.type === 'oauth'">
-      <p v-if="account.extra?.openai_upstream_health" class="max-w-[250px] text-[11px] text-amber-700 dark:text-amber-400" :title="usageInfo?.error || error || ''">{{ t('admin.accounts.openaiHealth.historical') }}</p>
+      <p v-if="openAIQuotaHealthFailure" class="max-w-[250px] text-[11px] text-amber-700 dark:text-amber-400" :title="openAIQuotaHealthFailure.message || usageInfo?.error || error || ''">{{ t('admin.accounts.openaiHealth.historical') }}</p>
       <div
         v-else-if="error || usageInfo?.error || usageInfo?.error_code"
         role="alert"
@@ -635,6 +635,7 @@ import GrokQuotaProbeCell from './GrokQuotaProbeCell.vue'
 import CNProviderQuotaCell from './CNProviderQuotaCell.vue'
 import CNProviderBalanceCell from './CNProviderBalanceCell.vue'
 import OllamaCloudUsageCell from './OllamaCloudUsageCell.vue'
+import { isOpenAIHealthActiveForSource, type OpenAIHealth } from './openaiHealth'
 import {
   cnQuotaCellVisible as cnQuotaCellVisibleFn,
   cnBalanceCellVisible as cnBalanceCellVisibleFn,
@@ -740,6 +741,16 @@ const hasOpenAIUsageFallback = computed(() => {
 const hasOpenAIQuotaObservation = computed(() => {
   const windows = [usageInfo.value?.five_hour, usageInfo.value?.seven_day]
   return windows.some(window => window && !window.utilization_unknown)
+})
+
+const openAIQuotaHealthFailure = computed<OpenAIHealth | null>(() => {
+  const health = props.account.extra?.openai_upstream_health as OpenAIHealth | undefined
+  const latestSuccessAt =
+    usageInfo.value?.updated_at ??
+    (typeof props.account.extra?.codex_wham_usage_updated_at === 'string'
+      ? props.account.extra.codex_wham_usage_updated_at
+      : null)
+  return isOpenAIHealthActiveForSource(health, ['quota'], latestSuccessAt) ? health ?? null : null
 })
 
 const openAISevenDayEstimatedTotalCost = computed(() => {

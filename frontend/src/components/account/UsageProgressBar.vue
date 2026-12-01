@@ -2,28 +2,26 @@
   <div :title="officialDetails || undefined">
     <!-- Window stats row (above progress bar) -->
     <div
-      v-if="(windowStats && (windowStats.requests > 0 || windowStats.tokens > 0)) || displayedTotalCost != null"
+      v-if="hasWindowStats"
       class="mb-0.5 flex items-center"
     >
       <div class="flex items-center gap-1.5 text-[9px] text-gray-500 dark:text-gray-400">
-        <template v-if="windowStats && (windowStats.requests > 0 || windowStats.tokens > 0)">
-          <span class="rounded bg-gray-100 px-1.5 py-0.5 dark:bg-gray-800">
-            {{ formatRequests }} req
-          </span>
-          <span class="rounded bg-gray-100 px-1.5 py-0.5 dark:bg-gray-800">
-            {{ formatTokens }}
-          </span>
-          <span class="rounded bg-gray-100 px-1.5 py-0.5 dark:bg-gray-800" :title="t('usage.accountBilled')">
-            A ${{ formatAccountCost }}
-          </span>
-          <span
-            v-if="windowStats?.user_cost != null"
-            class="rounded bg-gray-100 px-1.5 py-0.5 dark:bg-gray-800"
-            :title="t('usage.userBilled')"
-          >
-            U ${{ formatUserCost }}
-          </span>
-        </template>
+        <span class="rounded bg-gray-100 px-1.5 py-0.5 dark:bg-gray-800">
+          {{ formatRequests }} req
+        </span>
+        <span class="rounded bg-gray-100 px-1.5 py-0.5 dark:bg-gray-800">
+          {{ formatTokens }}
+        </span>
+        <span class="rounded bg-gray-100 px-1.5 py-0.5 dark:bg-gray-800" :title="t('usage.accountBilled')">
+          A ${{ formatAccountCost }}
+        </span>
+        <span
+          v-if="windowStats?.user_cost != null"
+          class="rounded bg-gray-100 px-1.5 py-0.5 dark:bg-gray-800"
+          :title="t('usage.userBilled')"
+        >
+          U ${{ formatUserCost }}
+        </span>
         <span
           v-if="displayedTotalCost != null"
           data-test="estimated-total-cost"
@@ -99,6 +97,10 @@ const props = withDefaults(
 )
 
 const { t } = useI18n()
+
+const hasWindowStats = computed(() =>
+  Boolean(props.windowStats && (props.windowStats.requests > 0 || props.windowStats.tokens > 0))
+)
 
 const displayedTotalCost = computed(() => {
   if (props.estimatedTotalCost == null) return null

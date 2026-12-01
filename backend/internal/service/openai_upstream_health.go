@@ -75,7 +75,8 @@ func classifyOpenAIUpstreamHealth(account *Account, source string, status int, b
 
 // observeOpenAIUpstreamResponse uses the credential snapshot that actually sent the
 // request. The repository compares it atomically; a late error cannot disable a
-// newly authorized account. Success clears only this source's diagnostic.
+// newly authorized account. Success clears any older non-authentication diagnostic
+// regardless of source, while authentication failures still require credential recovery.
 func observeOpenAIUpstreamResponse(ctx context.Context, repo AccountRepository, account *Account, source string, status int, body []byte) error {
 	if account == nil || !account.IsOpenAIOAuth() {
 		return nil
@@ -149,4 +150,28 @@ func accountOpenAIUpstreamHealth(account *Account) OpenAIUpstreamHealth {
 		state.ObservedAt, _ = value["observed_at"].(string)
 	}
 	return state
+}
+
+func isOpenAIAuthUpstreamHealth(kind string) bool {
+	return kind == "auth_invalid" || kind == "auth_refresh_required"
+}
+
+// isOpenAIUpstreamHealthActiveForQuota 判断持久化诊断是否仍适用于当前额度展示：
+// 认证类故障始终生效；非认证瞬时故障仅归属 quota 来源且须晚于最近一次成功采样。
+func isOpenAIUpstreamHealthActiveForQuota(health OpenAIUpstreamHealth, latestSuccessAt *time.Time) bool {
+	if health.Kind == "" {
+		return false
+	}
+	if isOpenAIAuthUpstreamHealth(health.Kind) {
+		return true
+	}
+	if health.Source != "" && health.Source != "quota" {
+		return false
+	}
+	if latestSuccessAt != nil && health.ObservedAt != "" {
+		if observedAt, err := parseTime(health.ObservedAt); err == nil && !observedAt.After(*latestSuccessAt) {
+			return false
+		}
+	}
+	return true
 }

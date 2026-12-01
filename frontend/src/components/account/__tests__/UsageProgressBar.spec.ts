@@ -109,26 +109,26 @@ describe('UsageProgressBar', () => {
     wrapper.unmount()
   })
 
-  it.each([undefined, null, { requests: 0, tokens: 0, cost: 0 }])('日志统计缺失或清空时保留后端 T，不虚构 req/A/U', (windowStats) => {
+  it.each([undefined, null, { requests: 0, tokens: 0, cost: 0 }])('无窗口统计（零消耗或日志为空）时不孤立渲染 T 徽标，悬停提示保留官方估值', (windowStats) => {
     const wrapper = mount(UsageProgressBar, {
       props: {
-        label: '7d', utilization: 40, color: 'emerald', windowStats, estimatedTotalCost: 50,
+        label: '7d', utilization: 0, color: 'emerald', windowStats, estimatedTotalCost: 66.23,
         officialQuota: {
-          status: 'ready', reason: '', total_usd: 50,
+          status: 'collecting', reason: 'insufficient_samples', historical: true, total_usd: 66.23,
           samples: 3, percent_delta: 40, cost_delta_usd: 20,
-          window_cost_usd: 20, window_requests: 1, incomplete_requests: 0
+          window_cost_usd: 0, window_requests: 0, incomplete_requests: 0
         }
       }
     })
-    expect(wrapper.get('[data-test="estimated-total-cost"]').text()).toBe('T $50.00')
+    expect(wrapper.find('[data-test="estimated-total-cost"]').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('T $')
     expect(wrapper.text()).not.toContain('req')
     expect(wrapper.text()).not.toContain('A $')
     expect(wrapper.text()).not.toContain('U $')
-    const title = wrapper.get('[data-test="estimated-total-cost"]').attributes('title')
+    const title = wrapper.attributes('title')
+    expect(title).toContain(zhAccounts.accounts.usageWindow.officialCapacityHistorical)
+    expect(title).toContain('officialCapacity')
     expect(title).toContain('officialWindowCost')
-    expect(title).toContain('officialCapacityMeaning')
-    expect(title).toContain('officialCapacitySamples')
-    expect(title).toContain('配对观测间已计价官方消耗增量 $20.0000')
     wrapper.unmount()
   })
 
@@ -171,7 +171,8 @@ describe('UsageProgressBar', () => {
   ])('显示 ready 官方金额与合法边界，不受旧估算影响 (%o)', ({ total, lower, upper, reason }) => {
     const wrapper = mount(UsageProgressBar, {
       props: {
-        label: '5h', utilization: 1, color: 'indigo', estimatedTotalCost: 999,
+        label: '5h', utilization: 1, color: 'indigo',
+        windowStats: { requests: 3, tokens: 100, cost: 0.5 }, estimatedTotalCost: 999,
         officialQuota: {
           status: 'ready', reason, total_usd: total, lower_usd: lower, upper_usd: upper,
           samples: 3, percent_delta: 1, cost_delta_usd: 0.5,
@@ -194,7 +195,10 @@ describe('UsageProgressBar', () => {
       percent_delta: 0, cost_delta_usd: 0, window_cost_usd: 0, window_requests: 0, incomplete_requests: 0
     }
     const wrapper = mount(UsageProgressBar, {
-      props: { label: '7d', utilization: 40, color: 'emerald', estimatedTotalCost: 999, officialQuota: collecting }
+      props: {
+        label: '7d', utilization: 40, color: 'emerald',
+        windowStats: { requests: 3, tokens: 100, cost: 10 }, estimatedTotalCost: 999, officialQuota: collecting
+      }
     })
     expect(wrapper.find('[data-test="estimated-total-cost"]').exists()).toBe(false)
     const sampleFrom = '2026-03-15T22:00:00Z'

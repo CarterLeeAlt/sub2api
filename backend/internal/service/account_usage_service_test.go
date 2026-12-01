@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/usagestats"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/xai"
 	"github.com/stretchr/testify/require"
 )
 
@@ -903,4 +905,163 @@ func TestBuildCodexUsageProgressFromExtra_ZerosExpiredWindow(t *testing.T) {
 			t.Fatalf("expected Utilization=0 for expired 7d window, got %v", progress.Utilization)
 		}
 	})
+}
+
+type dynamicWindowStatsRepo struct {
+	UsageLogRepository
+	starts []time.Time
+	fn     func(start time.Time) (*usagestats.AccountStats, error)
+}
+
+func (r *dynamicWindowStatsRepo) GetAccountWindowStats(_ context.Context, _ int64, start time.Time) (*usagestats.AccountStats, error) {
+	r.starts = append(r.starts, start)
+	if r.fn != nil {
+		return r.fn(start)
+	}
+	return &usagestats.AccountStats{Requests: 1, Tokens: 100, Cost: 1}, nil
+}
+
+func TestOpenAIWindowStatsClampsFiveHourToSevenDayAndExpiredReset(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+
+	t.Run("5h start before 7d start is clamped to 7d start", func(t *testing.T) {
+		sevenDayStart := now.Add(-10 * time.Minute)
+		fiveHourStart := sevenDayStart.Add(-18 * time.Second) // 模拟 seat_tier_changed 导致 5h 起点更早且再减 5s 抖动
+		account := Account{ID: 21, Platform: PlatformOpenAI, Type: AccountTypeOAuth}
+		account.Extra = buildCodexWhamWindowExtraUpdates(&OpenAIQuotaUsage{RateLimit: &OpenAIRateLimit{
+			PrimaryWindow:   &OpenAIRateLimitWindow{UsedPercent: 100, LimitWindowSeconds: 18000, ResetAt: fiveHourStart.Add(5 * time.Hour).Unix()},
+			SecondaryWindow: &OpenAIRateLimitWindow{UsedPercent: 68, LimitWindowSeconds: 604800, ResetAt: now.Add(11 * time.Hour).Unix()},
+		}}, now.Add(-time.Minute), false)
+		account.Extra[OpenAIWeeklyPeriodStartKey] = sevenDayStart.Format(time.RFC3339Nano)
+
+		logs := &dynamicWindowStatsRepo{}
+		svc := &AccountUsageService{
+			accountRepo:        &stubOpenAIAccountRepo{accounts: []Account{account}},
+			usageLogRepo:       logs,
+			cache:              NewUsageCache(),
+			openAIQuotaService: &OpenAIQuotaService{},
+		}
+		svc.cache.openAIProbeCache.Store(account.ID, now.Add(openAIProbeCacheTTL))
+		usage, err := svc.GetUsage(t.Context(), account.ID)
+		require.NoError(t, err)
+		require.NotNil(t, usage.FiveHour)
+		require.NotNil(t, usage.SevenDay)
+		require.Len(t, logs.starts, 2)
+		require.True(t, logs.starts[0].Equal(sevenDayStart), "5h 统计起点应钳位到 7d 起点，避免 5h > 7d")
+		require.True(t, logs.starts[1].Equal(sevenDayStart))
+	})
+
+	t.Run("expired 5h and 7d windows start from reset_at instead of rolling lookback", func(t *testing.T) {
+		expired5h := now.Add(-2 * time.Minute)
+		expired7d := now.Add(-5 * time.Minute)
+		require.Equal(t, expired5h, codexWindowStatsStart(&UsageProgress{Utilization: 0, ResetsAt: &expired5h}, 5*time.Hour, now))
+		require.Equal(t, expired7d, codexWindowStatsStart(&UsageProgress{Utilization: 0, ResetsAt: &expired7d}, 7*24*time.Hour, now))
+
+		oldPeriodStart := expired7d.Add(-7 * 24 * time.Hour)
+		extra := map[string]any{OpenAIWeeklyPeriodStartKey: oldPeriodStart.Format(time.RFC3339)}
+		require.Equal(t, expired7d, codexWeeklyStatsStart(extra, &UsageProgress{Utilization: 0, ResetsAt: &expired7d}, now))
+	})
+}
+
+func TestAnthropicAddWindowStatsClampsFiveHourAndRefreshesStaleSevenDayCache(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	account := &Account{ID: 77, Platform: PlatformAnthropic, Type: AccountTypeOAuth}
+	// 7d 重置后仅过 20 分钟，5h 起点若未钳位会早于 7d 起点
+	sevenDayReset := now.Add(7*24*time.Hour - 20*time.Minute)
+	sevenDayStart := sevenDayReset.Add(-7 * 24 * time.Hour)
+	fiveHourReset := now.Add(4 * time.Hour) // 原始起点 now - 1h，早于 sevenDayStart (now - 20m)
+
+	calls := 0
+	logs := &dynamicWindowStatsRepo{
+		fn: func(start time.Time) (*usagestats.AccountStats, error) {
+			calls++
+			return &usagestats.AccountStats{Requests: int64(10 + calls), Tokens: 1000, Cost: 5}, nil
+		},
+	}
+	svc := &AccountUsageService{usageLogRepo: logs, cache: NewUsageCache()}
+	// 预塞一条比最新 5h 略旧的 7d 缓存（Requests=3）
+	svc.cache.windowStatsCache.Store(windowStatsCacheKey{accountID: account.ID, duration: 7 * 24 * time.Hour}, &windowStatsCache{
+		stats:     &WindowStats{Requests: 3, Tokens: 300, Cost: 1},
+		timestamp: now.Add(-30 * time.Second),
+		startTime: sevenDayStart,
+	})
+
+	usage := &UsageInfo{
+		FiveHour: &UsageProgress{Utilization: 10, ResetsAt: &fiveHourReset},
+		SevenDay: &UsageProgress{Utilization: 5, ResetsAt: &sevenDayReset},
+	}
+	svc.addWindowStats(t.Context(), account, usage)
+	require.NotNil(t, usage.FiveHour.WindowStats)
+	require.NotNil(t, usage.SevenDay.WindowStats)
+	require.Len(t, logs.starts, 2, "应查询 5h 并因 5h > 缓存 7d 穿透刷新 7d")
+	require.True(t, logs.starts[0].Equal(sevenDayStart), "Anthropic 5h 起点应钳位到 7d 起点")
+	require.True(t, logs.starts[1].Equal(sevenDayStart))
+	require.LessOrEqual(t, usage.FiveHour.WindowStats.Requests, usage.SevenDay.WindowStats.Requests)
+
+	// 穿透刷新 7d 报错时不得返回已知过时反序的旧缓存（3 req < 11 req）。
+	failCalls := 0
+	failLogs := &dynamicWindowStatsRepo{
+		fn: func(start time.Time) (*usagestats.AccountStats, error) {
+			failCalls++
+			if failCalls == 1 {
+				return &usagestats.AccountStats{Requests: 11, Tokens: 1000, Cost: 5}, nil
+			}
+			return nil, errors.New("db temporarily unavailable")
+		},
+	}
+	failSvc := &AccountUsageService{usageLogRepo: failLogs, cache: NewUsageCache()}
+	failSvc.cache.windowStatsCache.Store(windowStatsCacheKey{accountID: account.ID, duration: 7 * 24 * time.Hour}, &windowStatsCache{
+		stats:     &WindowStats{Requests: 3, Tokens: 300, Cost: 1},
+		timestamp: now.Add(-30 * time.Second),
+		startTime: sevenDayStart,
+	})
+	failUsage := &UsageInfo{
+		FiveHour: &UsageProgress{Utilization: 10, ResetsAt: &fiveHourReset},
+		SevenDay: &UsageProgress{Utilization: 5, ResetsAt: &sevenDayReset},
+	}
+	failSvc.addWindowStats(t.Context(), account, failUsage)
+	require.NotNil(t, failUsage.FiveHour.WindowStats)
+	require.Nil(t, failUsage.SevenDay.WindowStats, "7d 穿透刷新失败时不得返回已知反序的旧缓存")
+
+	// 5h 命中日志清理前的旧缓存（11 req）、7d 缓存失效查得最新值（4 req）时，应穿透刷新 5h 保持 5h <= 7d。
+	stale5hLogs := &dynamicWindowStatsRepo{
+		fn: func(start time.Time) (*usagestats.AccountStats, error) {
+			return &usagestats.AccountStats{Requests: 4, Tokens: 400, Cost: 2}, nil
+		},
+	}
+	stale5hSvc := &AccountUsageService{usageLogRepo: stale5hLogs, cache: NewUsageCache()}
+	stale5hSvc.cache.windowStatsCache.Store(windowStatsCacheKey{accountID: account.ID, duration: 5 * time.Hour}, &windowStatsCache{
+		stats:     &WindowStats{Requests: 11, Tokens: 1100, Cost: 5},
+		timestamp: now.Add(-30 * time.Second),
+		startTime: sevenDayStart,
+	})
+	stale5hUsage := &UsageInfo{
+		FiveHour: &UsageProgress{Utilization: 10, ResetsAt: &fiveHourReset},
+		SevenDay: &UsageProgress{Utilization: 5, ResetsAt: &sevenDayReset},
+	}
+	stale5hSvc.addWindowStats(t.Context(), account, stale5hUsage)
+	require.NotNil(t, stale5hUsage.FiveHour.WindowStats)
+	require.NotNil(t, stale5hUsage.SevenDay.WindowStats)
+	require.Equal(t, int64(4), stale5hUsage.FiveHour.WindowStats.Requests)
+	require.Equal(t, int64(4), stale5hUsage.SevenDay.WindowStats.Requests)
+}
+
+func TestGrokLocalUsageForBillingClampsWeeklyStartToMonthlyStart(t *testing.T) {
+	now := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+	monthStart := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	crossMonthWeekStart := time.Date(2026, 11, 29, 0, 0, 0, 0, time.UTC)
+	billing := &xai.BillingSummary{
+		PeriodType:         "weekly",
+		PeriodStart:        crossMonthWeekStart.Format(time.RFC3339),
+		PeriodEnd:          crossMonthWeekStart.Add(7 * 24 * time.Hour).Format(time.RFC3339),
+		BillingPeriodStart: monthStart.Format(time.RFC3339),
+		BillingPeriodEnd:   monthStart.Add(31 * 24 * time.Hour).Format(time.RFC3339),
+	}
+	logs := &dynamicWindowStatsRepo{}
+	weekly, monthly := grokLocalUsageForBilling(t.Context(), logs, 99, billing, now)
+	require.NotNil(t, weekly)
+	require.NotNil(t, monthly)
+	require.Len(t, logs.starts, 2)
+	require.True(t, logs.starts[0].Equal(monthStart), "跨月周 7d 统计起点应钳位到月账期起点，避免 7d > 30d")
+	require.True(t, logs.starts[1].Equal(monthStart))
 }

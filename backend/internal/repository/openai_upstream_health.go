@@ -80,10 +80,10 @@ func (r *accountRepository) SaveOpenAIUpstreamHealth(ctx context.Context, accoun
 	 AND credentials=$2::jsonb AND proxy_id IS NOT DISTINCT FROM $6
 	 AND (extra->'openai_upstream_health'->>'observed_at' IS NULL OR (extra->'openai_upstream_health'->>'observed_at')::timestamptz<$7::timestamptz)
 	 AND ($4='auth_invalid' OR COALESCE(extra->'openai_upstream_health'->>'kind','')<>'auth_invalid')
-	 AND ($4<>'ok' OR (extra->'openai_upstream_health'->>'source'=$8 AND extra->'openai_upstream_health'->>'kind' NOT IN ('auth_invalid','auth_refresh_required')))
+	 AND ($4<>'ok' OR (extra ? 'openai_upstream_health' AND extra->'openai_upstream_health'->>'kind' NOT IN ('auth_invalid','auth_refresh_required')))
 	 AND ($4 IN ('auth_invalid','auth_refresh_required') OR COALESCE(extra->'openai_upstream_health'->>'kind','') NOT IN ('auth_invalid','auth_refresh_required'))
 	 RETURNING id
-	) INSERT INTO scheduler_outbox(event_type,account_id,payload) SELECT 'account_changed',id,'{}'::jsonb FROM changed`, account.ID, string(credentials), string(payload), state.Kind, state.Message, proxy, state.ObservedAt, state.Source)
+	) INSERT INTO scheduler_outbox(event_type,account_id,payload) SELECT 'account_changed',id,'{}'::jsonb FROM changed`, account.ID, string(credentials), string(payload), state.Kind, state.Message, proxy, state.ObservedAt)
 	if err != nil {
 		return false, err
 	}

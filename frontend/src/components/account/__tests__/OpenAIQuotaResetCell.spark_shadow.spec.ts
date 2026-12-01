@@ -601,4 +601,193 @@ describe('OpenAIQuotaResetCell — 外审 F6:影子禁用重置', () => {
     expect(wrapper.emitted('account-updated')).toBeUndefined()
     wrapper.unmount()
   })
+
+  it('忽略其他来源（如 account_test）或早于最新成功快照的非认证 429，不误报错也不吞掉到期时间', () => {
+    const accountFromOtherSource = makeAccount({
+      parent_account_id: null,
+      extra: {
+        openai_upstream_health: {
+          kind: 'rate_limited',
+          source: 'account_test',
+          message: 'The usage limit has been reached',
+          observed_at: '2026-11-30T20:53:18Z',
+        },
+        codex_reset_credit_snapshot: {
+          available_count: 2,
+          credits: [{ expires_at: FUTURE_EXPIRY_EARLY }],
+          fetched_at: FRESH_FETCHED_AT,
+        },
+      },
+    })
+    const wrapper1 = mount(OpenAIQuotaResetCell, { props: { account: accountFromOtherSource } })
+    expect(wrapper1.find('[data-testid="openai-health-error"]').exists()).toBe(false)
+    expect(wrapper1.text()).toContain('admin.accounts.openaiQuotaReset.expiresAt:')
+    expect(resetButton(wrapper1).attributes('disabled')).toBeUndefined()
+    wrapper1.unmount()
+
+    const newerFailureTime = new Date(new Date(FRESH_FETCHED_AT).getTime() + 60_000).toISOString()
+    const accountFromResetSource = makeAccount({
+      parent_account_id: null,
+      extra: {
+        openai_upstream_health: {
+          kind: 'rate_limited',
+          source: 'reset_credits',
+          message: 'rate limited',
+          observed_at: newerFailureTime,
+        },
+        codex_reset_credit_snapshot: {
+          available_count: 2,
+          credits: [{ expires_at: FUTURE_EXPIRY_EARLY }],
+          fetched_at: FRESH_FETCHED_AT,
+        },
+      },
+    })
+    const wrapper2 = mount(OpenAIQuotaResetCell, { props: { account: accountFromResetSource } })
+    expect(wrapper2.get('[data-testid="openai-health-error"]').text()).toContain('rate_limited')
+    expect(wrapper2.text()).not.toContain('admin.accounts.openaiQuotaReset.expiresAt:')
+    wrapper2.unmount()
+
+    const olderFailureTime = new Date(new Date(FRESH_FETCHED_AT).getTime() - 60_000).toISOString()
+    const accountRecovered = makeAccount({
+      parent_account_id: null,
+      extra: {
+        openai_upstream_health: {
+          kind: 'rate_limited',
+          source: 'reset_credits',
+          message: 'stale rate limit',
+          observed_at: olderFailureTime,
+        },
+        codex_reset_credit_snapshot: {
+          available_count: 2,
+          credits: [{ expires_at: FUTURE_EXPIRY_EARLY }],
+          fetched_at: FRESH_FETCHED_AT,
+        },
+      },
+    })
+    const wrapper3 = mount(OpenAIQuotaResetCell, { props: { account: accountRecovered } })
+    expect(wrapper3.find('[data-testid="openai-health-error"]').exists()).toBe(false)
+    expect(wrapper3.text()).toContain('admin.accounts.openaiQuotaReset.expiresAt:')
+    wrapper3.unmount()
+
+    // 部分失败快照（incomplete: true）即使 fetched_at 晚于故障时间，也不得压掉真实 reset_credits 故障。
+    const accountIncomplete = makeAccount({
+      parent_account_id: null,
+      extra: {
+        openai_upstream_health: {
+          kind: 'request_failed',
+          source: 'reset_credits',
+          message: 'details malformed',
+          observed_at: olderFailureTime,
+        },
+        codex_reset_credit_snapshot: {
+          available_count: 2,
+          incomplete: true,
+          fetched_at: FRESH_FETCHED_AT,
+        },
+      },
+    })
+    const wrapper4 = mount(OpenAIQuotaResetCell, { props: { account: accountIncomplete } })
+    expect(wrapper4.get('[data-testid="openai-health-error"]').text()).toContain('details malformed')
+    expect(resetButton(wrapper4).attributes('disabled')).toBeDefined()
+    wrapper4.unmount()
+
+    // 部分失败快照（incomplete: true）即使无持久化故障，也不得恢复次数或启用重置按钮。
+    const accountIncompleteCleared = makeAccount({
+      parent_account_id: null,
+      extra: {
+        codex_reset_credit_snapshot: {
+          available_count: 2,
+          incomplete: true,
+          fetched_at: FRESH_FETCHED_AT,
+        },
+      },
+    })
+    const wrapper4b = mount(OpenAIQuotaResetCell, { props: { account: accountIncompleteCleared } })
+    expect(resetButton(wrapper4b).attributes('disabled')).toBeDefined()
+    wrapper4b.unmount()
+
+    // status: 'error' 账号即使带有非重置卡来源的瞬时故障，仍必须回退显示 account_error。
+    const errorAccountWithTestLimit = makeAccount({
+      parent_account_id: null,
+      status: 'error',
+      error_message: 'account disabled',
+      extra: {
+        openai_upstream_health: {
+          kind: 'rate_limited',
+          source: 'account_test',
+          message: 'limit',
+          observed_at: '2026-11-30T20:53:18Z',
+        },
+        codex_reset_credit_snapshot: {
+          available_count: 2,
+          credits: [{ expires_at: FUTURE_EXPIRY_EARLY }],
+          fetched_at: FRESH_FETCHED_AT,
+        },
+      },
+    })
+    const wrapper5 = mount(OpenAIQuotaResetCell, { props: { account: errorAccountWithTestLimit } })
+    expect(wrapper5.get('[data-testid="openai-health-error"]').text()).toContain('account disabled')
+    expect(resetButton(wrapper5).attributes('disabled')).toBeDefined()
+    wrapper5.unmount()
+  })
+
+  it('同账号手动查询失败后，后续收到更新的完整成功快照会自动清除本地残留 error', async () => {
+    vi.mocked(refreshOpenAIQuota).mockRejectedValueOnce({ status: 502, message: 'temporary failure' })
+    const initialAccount = makeAccount({
+      id: 707,
+      parent_account_id: null,
+      extra: {
+        codex_reset_credit_snapshot: {
+          available_count: 2,
+          credits: [{ expires_at: FUTURE_EXPIRY_EARLY }],
+          fetched_at: FRESH_FETCHED_AT,
+        },
+      },
+    })
+    vi.mocked(accountsAPI.getById).mockResolvedValueOnce(initialAccount)
+    const wrapper = mount(OpenAIQuotaResetCell, { props: { account: initialAccount } })
+    await wrapper.findAll('button')[0].trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="openai-health-error"]').text()).toContain('temporary failure')
+    expect(resetButton(wrapper).attributes('disabled')).toBeDefined()
+
+    // 同一份旧快照重新传入时不得恢复旧次数或清错。
+    await wrapper.setProps({
+      account: makeAccount({
+        id: 707,
+        parent_account_id: null,
+        extra: {
+          codex_reset_credit_snapshot: {
+            available_count: 2,
+            credits: [{ expires_at: FUTURE_EXPIRY_EARLY }],
+            fetched_at: FRESH_FETCHED_AT,
+          },
+        },
+      }),
+    })
+    await flushPromises()
+    expect(wrapper.get('[data-testid="openai-health-error"]').text()).toContain('temporary failure')
+    expect(resetButton(wrapper).attributes('disabled')).toBeDefined()
+
+    // 服务端时间戳严格更新（即使早于浏览器本地时钟）的完整快照到达时，清错并恢复展示。
+    const recoveredFetchedAt = new Date(new Date(FRESH_FETCHED_AT).getTime() + 5_000).toISOString()
+    await wrapper.setProps({
+      account: makeAccount({
+        id: 707,
+        parent_account_id: null,
+        extra: {
+          codex_reset_credit_snapshot: {
+            available_count: 2,
+            credits: [{ expires_at: FUTURE_EXPIRY_EARLY }],
+            fetched_at: recoveredFetchedAt,
+          },
+        },
+      }),
+    })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="openai-health-error"]').exists()).toBe(false)
+    expect(wrapper.text()).toContain('admin.accounts.openaiQuotaReset.expiresAt:')
+    expect(resetButton(wrapper).attributes('disabled')).toBeUndefined()
+    wrapper.unmount()
+  })
 })

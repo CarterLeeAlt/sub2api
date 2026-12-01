@@ -986,7 +986,7 @@ describe('AccountUsageCell', () => {
   })
 
   it.each([undefined, null, { requests: 0, tokens: 0, cost: 0 }, { requests: 1, tokens: 100, cost: 99 }])(
-    'OpenAI 后端配对估计优先于窗口费用，清日志后仍显示 T 与提示：%o', async (windowStats) => {
+    'OpenAI 后端配对估计在有统计行时同行显示 T，无统计行时不孤立渲染 T 但保留悬停提示：%o', async (windowStats) => {
       getUsage.mockResolvedValue({
         seven_day: {
           utilization: 1, resets_at: null, remaining_seconds: 0, window_stats: windowStats,
@@ -1001,11 +1001,16 @@ describe('AccountUsageCell', () => {
         props: { account: makeAccount({ id: 6791, platform: 'openai', type: 'oauth' }) }
       })
       await flushPromises()
-      expect(wrapper.findComponent(UsageProgressBar).props('estimatedTotalCost')).toBe(50)
-      expect(wrapper.get('[data-test="estimated-total-cost"]').attributes('title')).toContain('low_percent_delta')
+      const bar = wrapper.findComponent(UsageProgressBar)
+      expect(bar.props('estimatedTotalCost')).toBe(50)
       if (!windowStats?.requests) {
+        expect(wrapper.find('[data-test="estimated-total-cost"]').exists()).toBe(false)
+        expect(bar.attributes('title')).toContain('low_percent_delta')
         expect(wrapper.text()).not.toContain('A $')
         expect(wrapper.text()).not.toContain('U $')
+      } else {
+        expect(wrapper.get('[data-test="estimated-total-cost"]').text()).toBe('T $50.00')
+        expect(wrapper.get('[data-test="estimated-total-cost"]').attributes('title')).toContain('low_percent_delta')
       }
       wrapper.unmount()
     }
@@ -2441,5 +2446,57 @@ describe('AccountUsageCell', () => {
     expect(wrapper.text()).toContain('7d|56')
     expect(wrapper.text()).not.toContain('7d S')
     expect(wrapper.text()).not.toContain('7d F')
+  })
+
+  it('OpenAI 顶部历史故障提示忽略非 quota 来源或已过期瞬时 429，保留最新 quota 失败与认证故障', async () => {
+    const updatedAt = '2026-12-01T06:05:11Z'
+    getUsage.mockResolvedValue({
+      updated_at: updatedAt,
+      five_hour: { utilization: 0, resets_at: '2026-12-01T11:05:11Z', remaining_seconds: 18000 },
+      seven_day: { utilization: 68, resets_at: '2026-12-01T07:46:39Z', remaining_seconds: 6000 }
+    })
+
+    for (const tc of [
+      {
+        name: 'account_test 429 ignored',
+        health: { kind: 'rate_limited', source: 'account_test', message: 'limit', observed_at: '2026-11-30T20:53:18Z' },
+        wantVisible: false
+      },
+      {
+        name: 'stale quota 429 before updated_at ignored',
+        health: { kind: 'rate_limited', source: 'quota', message: 'stale', observed_at: '2026-12-01T06:00:00Z' },
+        wantVisible: false
+      },
+      {
+        name: 'newer quota 429 after updated_at shown',
+        health: { kind: 'rate_limited', source: 'quota', message: 'fresh', observed_at: '2026-12-01T06:06:00Z' },
+        wantVisible: true
+      },
+      {
+        name: 'auth_invalid always shown',
+        health: { kind: 'auth_invalid', source: 'account_test', message: 'revoked', observed_at: '2026-11-30T20:53:18Z' },
+        wantVisible: true
+      }
+    ]) {
+      const wrapper = mount(AccountUsageCell, {
+        props: {
+          account: makeAccount({
+            id: 6999,
+            platform: 'openai',
+            type: 'oauth',
+            extra: {
+              codex_wham_usage_updated_at: updatedAt,
+              openai_upstream_health: tc.health
+            }
+          })
+        },
+        global: {
+          stubs: { OpenAIQuotaResetCell: true }
+        }
+      })
+      await flushPromises()
+      expect(wrapper.text().includes('admin.accounts.openaiHealth.historical'), tc.name).toBe(tc.wantVisible)
+      wrapper.unmount()
+    }
   })
 })

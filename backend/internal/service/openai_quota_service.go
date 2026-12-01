@@ -1247,6 +1247,7 @@ func (s *OpenAIQuotaService) resetCredit(ctx context.Context, accountID int64, r
 		"code", payload.Code,
 		"windows_reset", payload.WindowsReset,
 	)
+	_ = observeOpenAIUpstreamResponse(ctx, s.accountRepo, identity, "quota_reset", http.StatusOK, nil)
 	payload.memberIdentity = weeklyQuotaIdentity(identity, chatGPTAccountID)
 	payload.requestIdentity = identity
 	s.bumpResetGenAndInvalidate(quotaCacheIdentity(identity, chatGPTAccountID))
