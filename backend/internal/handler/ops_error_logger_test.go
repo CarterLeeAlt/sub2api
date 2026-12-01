@@ -108,6 +108,7 @@ func TestOpsDeliveryHTTPFirstContentMatchesClientReceive(t *testing.T) {
 	entered := make(chan struct{})
 	bodyRead := make(chan struct{})
 	prepared := make(chan struct{})
+	firstFlushed := make(chan struct{})
 	router.POST("/v1/responses", func(c *gin.Context) {
 		setOpsRequestContext(c, "model", true)
 		close(entered)
@@ -124,6 +125,7 @@ func TestOpsDeliveryHTTPFirstContentMatchesClientReceive(t *testing.T) {
 		c.Header("Content-Type", "text/event-stream")
 		_, _ = c.Writer.WriteString("data: {\"type\":\"response.reasoning_text.delta\",\"delta\":\"thinking\"}\n\n")
 		c.Writer.Flush()
+		close(firstFlushed)
 		select {
 		case <-resume:
 		case <-c.Request.Context().Done():
@@ -157,7 +159,9 @@ func TestOpsDeliveryHTTPFirstContentMatchesClientReceive(t *testing.T) {
 	line, err := reader.ReadString('\n')
 	require.NoError(t, err)
 	require.Contains(t, line, "thinking")
+	<-firstFlushed
 	firstReceived := time.Now()
+	time.Sleep(10 * time.Millisecond)
 	close(resume)
 	rest, err := io.ReadAll(reader)
 	require.NoError(t, err)
