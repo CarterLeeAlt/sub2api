@@ -64,7 +64,23 @@ type AccountHandler struct {
 	grokImportProber        grokImportProber
 	upstreamBillingProbe    *service.UpstreamBillingProbeService
 	ollamaCloudUsage        *service.OllamaCloudUsageService
+	cnProviderQuota         cnProviderQuotaReader
+	cnProviderBalance       cnProviderBalanceReader
 	cfg                     *config.Config
+}
+
+type cnProviderQuotaReader interface {
+	QueryUsage(ctx context.Context, accountID int64) (*service.CNProviderQuotaProbeResult, error)
+}
+
+type cnProviderBalanceReader interface {
+	QueryBalance(ctx context.Context, accountID int64) (*service.CNProviderBalanceResult, error)
+}
+
+// SetCNProviderServices attaches optional CN provider quota/balance services for live summary probes.
+func (h *AccountHandler) SetCNProviderServices(quota cnProviderQuotaReader, balance cnProviderBalanceReader) {
+	h.cnProviderQuota = quota
+	h.cnProviderBalance = balance
 }
 
 // SetUpstreamBillingProbeService attaches the optional remote billing probe service.

@@ -97,6 +97,14 @@ func (h *AccountHandler) ScopedAdminKeyAccounts(c *gin.Context) {
 		h.GetAntigravityDefaultModelMapping(c)
 		return
 	}
+	if path == base+"/quota-summary" && c.Request.Method == "GET" {
+		if !adminaccess.RouteAllowed(principal.Policy, c.Request.Method, path) {
+			response.Error(c, 403, "账户脱敏额度汇总读取未授权")
+			return
+		}
+		h.GetQuotaSummary(c)
+		return
+	}
 	if path == base+"/import/codex-session" && c.Request.Method == "POST" {
 		h.scopedAdminImportCodexSession(c)
 		return

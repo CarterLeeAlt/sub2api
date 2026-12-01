@@ -22,6 +22,11 @@ type ScopedAdminAccounts interface {
 	ScopedAdminWrite(context.Context, int64, string, map[string]json.RawMessage, func(context.Context, *Account) (*Account, error)) (*Account, error)
 }
 
+// ScopedAdminQuotaSummaryAccounts 提供受限管理密钥读取脱敏额度与花费汇总的分页查询。
+type ScopedAdminQuotaSummaryAccounts interface {
+	ScopedAdminListQuotaSummary(context.Context, pagination.PaginationParams, string, string, string, int64) ([]Account, int64, error)
+}
+
 func scopedAccountResource(a *Account) adminaccess.Account {
 	return adminaccess.Account{ID: a.ID, GroupIDs: a.GroupIDs, Type: a.Type, Platform: a.Platform}
 }
@@ -146,6 +151,16 @@ func (s *adminServiceImpl) ScopedAdminList(ctx context.Context, p pagination.Pag
 		return nil, 0, fmt.Errorf("受限账户查询不可用")
 	}
 	return repo.ScopedAdminList(ctx, p, platform, kind, status, search, groupID)
+}
+
+func (s *adminServiceImpl) ScopedAdminListQuotaSummary(ctx context.Context, p pagination.PaginationParams, platform, kind, status string, groupID int64) ([]Account, int64, error) {
+	repo, ok := s.accountRepo.(interface {
+		ScopedAdminListQuotaSummary(context.Context, pagination.PaginationParams, string, string, string, int64) ([]Account, int64, error)
+	})
+	if !ok {
+		return nil, 0, fmt.Errorf("受限账户额度汇总查询不可用")
+	}
+	return repo.ScopedAdminListQuotaSummary(ctx, p, platform, kind, status, groupID)
 }
 
 func (s *adminServiceImpl) ScopedAdminWrite(ctx context.Context, id int64, action string, fields map[string]json.RawMessage, run func(context.Context, *Account) (*Account, error)) (*Account, error) {

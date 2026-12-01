@@ -210,6 +210,8 @@ func ProvideAccountHandler(
 	rpmCache service.RPMCache,
 	tokenCacheInvalidator service.TokenCacheInvalidator,
 	grokQuotaService *service.GrokQuotaService,
+	cnProviderQuotaService *service.CNProviderQuotaService,
+	cnProviderBalanceService *service.CNProviderBalanceService,
 ) *AccountHandler {
 	handler := NewAccountHandler(
 		adminService,
@@ -227,6 +229,12 @@ func ProvideAccountHandler(
 		tokenCacheInvalidator,
 	)
 	handler.grokImportProber = grokQuotaService
+	if cnProviderQuotaService != nil {
+		handler.cnProviderQuota = cnProviderQuotaService
+	}
+	if cnProviderBalanceService != nil {
+		handler.cnProviderBalance = cnProviderBalanceService
+	}
 	handler.cfg = cfg
 	return handler
 }

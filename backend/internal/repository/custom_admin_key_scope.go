@@ -172,6 +172,206 @@ func (r *accountRepository) ScopedAdminList(ctx context.Context, p pagination.Pa
 	return accounts, int64(total), nil
 }
 
+// quotaSummaryExtraProjectionKeys 限定受限额度汇总在 SQL 层允许投影的 extra 子键，
+// 禁止加载整列 extra 或任何无关/内部扩展字段。
+var quotaSummaryExtraProjectionKeys = []string{
+	"email",
+	"model_catalog",
+	"openai_passthrough", "openai_oauth_passthrough",
+	"grok_needs_reauth",
+	"session_window_utilization",
+	"quota_limit", "quota_used",
+	"quota_daily_limit", "quota_daily_used", "quota_daily_start",
+	"quota_daily_reset_mode", "quota_daily_reset_hour", "quota_daily_reset_at",
+	"quota_weekly_limit", "quota_weekly_used", "quota_weekly_start",
+	"quota_weekly_reset_mode", "quota_weekly_reset_day", "quota_weekly_reset_hour", "quota_weekly_reset_at",
+	"quota_reset_timezone",
+	"codex_5h_used_percent", "codex_5h_reset_at", "codex_5h_reset_after_seconds",
+	"codex_7d_used_percent", "codex_7d_reset_at", "codex_7d_reset_after_seconds",
+	"codex_usage_updated_at",
+	"codex_wham_5h_window_present", "codex_wham_7d_window_present",
+	"codex_wham_5h_used_percent", "codex_wham_7d_used_percent",
+	"codex_wham_5h_reset_at", "codex_wham_7d_reset_at",
+	"codex_wham_usage_updated_at", "codex_wham_presence_schema",
+	"openai_upstream_health",
+	"passive_usage_5h_utilization", "passive_usage_5h_reset",
+	"passive_usage_7d_utilization", "passive_usage_7d_reset",
+	"passive_usage_7d_oi_utilization", "passive_usage_7d_oi_reset",
+	"passive_usage_sampled_at",
+	"grok_usage_snapshot", "grok_billing_snapshot",
+	"zhipu_5h_used_percent", "zhipu_5h_reset_at",
+	"zhipu_weekly_used_percent", "zhipu_weekly_reset_at",
+	"zhipu_monthly_used_percent", "zhipu_monthly_reset_at",
+	"zhipu_usage_updated_at",
+	"deepseek_balance", "deepseek_balance_currency",
+	"deepseek_balance_available", "deepseek_balance_updated_at", "deepseek_balances",
+}
+
+// quotaSummaryJSONBChunkSize 每段 jsonb_build_object 最多 40 个键（80 个参数），
+// 严格低于 PostgreSQL 默认 FUNC_MAX_ARGS=100 的函数参数上限。
+const quotaSummaryJSONBChunkSize = 40
+
+func buildQuotaSummaryExtraProjectionSQL(extraCol string) string {
+	chunks := make([]string, 0, (len(quotaSummaryExtraProjectionKeys)+quotaSummaryJSONBChunkSize-1)/quotaSummaryJSONBChunkSize)
+	for start := 0; start < len(quotaSummaryExtraProjectionKeys); start += quotaSummaryJSONBChunkSize {
+		end := min(start+quotaSummaryJSONBChunkSize, len(quotaSummaryExtraProjectionKeys))
+		parts := make([]string, 0, end-start)
+		for _, key := range quotaSummaryExtraProjectionKeys[start:end] {
+			parts = append(parts, "'"+key+"', "+extraCol+"->'"+key+"'")
+		}
+		chunks = append(chunks, "jsonb_strip_nulls(jsonb_build_object("+strings.Join(parts, ", ")+"))")
+	}
+	return "(" + strings.Join(chunks, " || ") + ") AS safe_extra"
+}
+
+// ScopedAdminListQuotaSummary 在数据库层按 accounts.quota_summary.read 规则分页筛选账户，
+// 只投影脱敏摘要与本地/被动额度计算必需的字段子集，绝不加载上游凭证原文或整列 extra。
+func (r *accountRepository) ScopedAdminListQuotaSummary(ctx context.Context, p pagination.PaginationParams, platform, kind, status string, groupID int64) ([]service.Account, int64, error) {
+	principal := adminaccess.FromContext(ctx)
+	if principal == nil {
+		return nil, 0, fmt.Errorf("缺少受限身份")
+	}
+	readPolicy := principal.Policy
+	if groupID > 0 {
+		readPolicy.Rules = nil
+		for _, rule := range principal.Policy.RulesFor("accounts.quota_summary.read") {
+			if rule.AllGroups || slices.Contains(rule.GroupIDs, groupID) {
+				readPolicy.Rules = append(readPolicy.Rules, rule)
+			}
+		}
+	}
+	alternatives := scopedAdminAccountPredicates(readPolicy, "accounts.quota_summary.read")
+	if len(alternatives) == 0 {
+		return []service.Account{}, 0, nil
+	}
+	q := r.accountListFilteredQuery(platform, kind, status, "", groupID, "").Where(dbaccount.Or(alternatives...))
+	total, err := q.Clone().Count(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+	var rows []struct {
+		ID                     int64           `json:"id"`
+		Name                   string          `json:"name"`
+		Platform               string          `json:"platform"`
+		Type                   string          `json:"type"`
+		Status                 string          `json:"status"`
+		Schedulable            bool            `json:"schedulable"`
+		AutoPauseOnExpired     bool            `json:"auto_pause_on_expired"`
+		ExpiresAt              *time.Time      `json:"expires_at"`
+		RateLimitResetAt       *time.Time      `json:"rate_limit_reset_at"`
+		OverloadUntil          *time.Time      `json:"overload_until"`
+		TempUnschedulableUntil *time.Time      `json:"temp_unschedulable_until"`
+		SessionWindowStart     *time.Time      `json:"session_window_start"`
+		SessionWindowEnd       *time.Time      `json:"session_window_end"`
+		SessionWindowStatus    *string         `json:"session_window_status"`
+		ParentAccountID        *int64          `json:"parent_account_id"`
+		SafeExtra              json.RawMessage `json:"safe_extra"`
+		SafeCredentials        json.RawMessage `json:"safe_credentials"`
+	}
+	err = q.Offset(p.Offset()).Limit(p.Limit()).Order(dbaccount.ByID()).
+		Select(
+			dbaccount.FieldID,
+			dbaccount.FieldName,
+			dbaccount.FieldPlatform,
+			dbaccount.FieldType,
+			dbaccount.FieldStatus,
+			dbaccount.FieldSchedulable,
+			dbaccount.FieldAutoPauseOnExpired,
+			dbaccount.FieldExpiresAt,
+			dbaccount.FieldRateLimitResetAt,
+			dbaccount.FieldOverloadUntil,
+			dbaccount.FieldTempUnschedulableUntil,
+			dbaccount.FieldSessionWindowStart,
+			dbaccount.FieldSessionWindowEnd,
+			dbaccount.FieldSessionWindowStatus,
+			dbaccount.FieldParentAccountID,
+		).
+		Aggregate(
+			func(s *entsql.Selector) string {
+				return buildQuotaSummaryExtraProjectionSQL(s.C(dbaccount.FieldExtra))
+			},
+			func(s *entsql.Selector) string {
+				creds := s.C(dbaccount.FieldCredentials)
+				return "jsonb_strip_nulls(jsonb_build_object('email', " + creds + "->'email', 'account_mode', " + creds + "->'account_mode')) AS safe_credentials"
+			},
+		).Scan(ctx, &rows)
+	if err != nil {
+		return nil, 0, err
+	}
+	if len(rows) == 0 {
+		return []service.Account{}, int64(total), nil
+	}
+
+	accountIDs := make([]int64, 0, len(rows))
+	for _, row := range rows {
+		accountIDs = append(accountIDs, row.ID)
+	}
+	groupIDsByAccount, err := r.loadAccountGroupIDsBatch(ctx, accountIDs)
+	if err != nil {
+		return nil, 0, err
+	}
+
+	accounts := make([]service.Account, 0, len(rows))
+	for _, row := range rows {
+		var safeCreds map[string]any
+		if len(row.SafeCredentials) > 0 {
+			_ = json.Unmarshal(row.SafeCredentials, &safeCreds)
+		}
+		var extra map[string]any
+		if len(row.SafeExtra) > 0 {
+			_ = json.Unmarshal(row.SafeExtra, &extra)
+		}
+		sessionStatus := ""
+		if row.SessionWindowStatus != nil {
+			sessionStatus = *row.SessionWindowStatus
+		}
+		accounts = append(accounts, service.Account{
+			ID:                     row.ID,
+			Name:                   row.Name,
+			Platform:               row.Platform,
+			Type:                   row.Type,
+			Status:                 row.Status,
+			Schedulable:            row.Schedulable,
+			AutoPauseOnExpired:     row.AutoPauseOnExpired,
+			ExpiresAt:              row.ExpiresAt,
+			RateLimitResetAt:       row.RateLimitResetAt,
+			OverloadUntil:          row.OverloadUntil,
+			TempUnschedulableUntil: row.TempUnschedulableUntil,
+			SessionWindowStart:     row.SessionWindowStart,
+			SessionWindowEnd:       row.SessionWindowEnd,
+			SessionWindowStatus:    sessionStatus,
+			ParentAccountID:        row.ParentAccountID,
+			GroupIDs:               groupIDsByAccount[row.ID],
+			Credentials:            safeCreds,
+			Extra:                  extra,
+		})
+	}
+	return accounts, int64(total), nil
+}
+
+func (r *accountRepository) loadAccountGroupIDsBatch(ctx context.Context, accountIDs []int64) (map[int64][]int64, error) {
+	result := make(map[int64][]int64, len(accountIDs))
+	if len(accountIDs) == 0 {
+		return result, nil
+	}
+	var pairs []struct {
+		AccountID int64 `json:"account_id"`
+		GroupID   int64 `json:"group_id"`
+	}
+	err := r.client.AccountGroup.Query().
+		Where(dbaccountgroup.AccountIDIn(accountIDs...)).
+		Order(dbaccountgroup.ByPriority(), dbaccountgroup.ByGroupID()).
+		Select(dbaccountgroup.FieldAccountID, dbaccountgroup.FieldGroupID).
+		Scan(ctx, &pairs)
+	if err != nil {
+		return nil, err
+	}
+	for _, pair := range pairs {
+		result[pair.AccountID] = append(result[pair.AccountID], pair.GroupID)
+	}
+	return result, nil
+}
+
 // ScopedAdminCommitted 提交后按实际操作删除或更新缓存，避免对已删除账户读取快照。
 func (r *accountRepository) ScopedAdminCommitted(ctx context.Context, id int64, deleted bool) {
 	if deleted {

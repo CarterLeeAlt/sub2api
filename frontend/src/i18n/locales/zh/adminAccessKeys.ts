@@ -90,6 +90,10 @@ export default {
       "label": "读取账户用量与费用统计",
       "category": "账户"
     },
+    "accounts_dquota_usummary_dread": {
+      "label": "读取账户脱敏额度与花费汇总",
+      "category": "账户"
+    },
     "openai_dquota_dread": {
       "label": "查询 OpenAI 上游额度与重置次数",
       "category": "OpenAI"

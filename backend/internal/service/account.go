@@ -205,13 +205,17 @@ func (a *Account) EffectiveLoadFactor() int {
 }
 
 func (a *Account) IsSchedulable() bool {
+	return a.IsSchedulableAt(time.Now())
+}
+
+// IsSchedulableAt 报告账号在指定时刻 now 是否可参与调度（供调度器与只读摘要共用单一口径）。
+func (a *Account) IsSchedulableAt(now time.Time) bool {
 	if a.ModelCatalogPending() {
 		return false
 	}
 	if !a.IsActive() || !a.Schedulable {
 		return false
 	}
-	now := time.Now()
 	if a.AutoPauseOnExpired && a.ExpiresAt != nil && !now.Before(*a.ExpiresAt) {
 		return false
 	}

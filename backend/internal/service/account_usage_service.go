@@ -107,9 +107,11 @@ type windowStatsCacheKey struct {
 	duration  time.Duration
 }
 
-// antigravityUsageCache 缓存 Antigravity 额度数据
+// antigravityUsageCache 缓存 Antigravity 额度数据。
+// lastGood 独立保留最近一次成功获取的快照，避免单次探测失败覆盖先前有效额度。
 type antigravityUsageCache struct {
 	usageInfo *UsageInfo
+	lastGood  *UsageInfo
 	timestamp time.Time
 }
 
@@ -425,7 +427,7 @@ func batchUsageErrorMessage(err error) string {
 }
 
 func (s *AccountUsageService) getUsageForAccount(ctx context.Context, account *Account, forceProbe bool) (*UsageInfo, error) {
-	if err := scopedAccountAccess(ctx, s.accountRepo, account, "accounts.usage.read", true); err != nil {
+	if err := scopedAccountAccess(ctx, s.accountRepo, account, scopedAccountOperation(ctx, "accounts.usage.read"), true); err != nil {
 		return nil, err
 	}
 	if account == nil {
@@ -466,6 +468,8 @@ func (s *AccountUsageService) getUsageForAccount(ctx context.Context, account *A
 	// 只有oauth类型账号可以通过API获取usage（有profile scope）
 	if account.CanGetUsage() {
 		var apiResp *ClaudeUsageResponse
+		var observedAt *time.Time
+		cacheHit := false
 
 		// 1. 检查缓存（成功响应 3 分钟 / 错误响应 1 分钟）
 		if cached, ok := s.cache.apiCache.Load(accountID); ok {
@@ -477,6 +481,9 @@ func (s *AccountUsageService) getUsageForAccount(ctx context.Context, account *A
 				}
 				if cache.response != nil && age < apiCacheTTL {
 					apiResp = cache.response
+					ts := cache.timestamp
+					observedAt = &ts
+					cacheHit = true
 				}
 			}
 		}
@@ -528,16 +535,21 @@ func (s *AccountUsageService) getUsageForAccount(ctx context.Context, account *A
 			apiResp, _ = result.(*ClaudeUsageResponse)
 		}
 
-		// 3. 构建 UsageInfo（每次都重新计算 RemainingSeconds）
-		now := time.Now()
-		usage := s.buildUsageInfo(apiResp, &now)
+		// 3. 构建 UsageInfo（缓存命中时沿用缓存观测时间，新抓取时使用当前时间）
+		if observedAt == nil {
+			now := time.Now()
+			observedAt = &now
+		}
+		usage := s.buildUsageInfo(apiResp, observedAt)
 
 		// 4. 添加窗口统计（有独立缓存，1 分钟）
 		s.addWindowStats(ctx, account, usage)
 
-		// 5. 将主动查询结果同步到被动缓存，下次 passive 加载即为最新值；
-		// 其中还会在上游明确给出已回落的 7d_oi 用量时撤销窗口耗尽写入的模型级限流。
-		s.syncActiveToPassive(ctx, account, usage)
+		// 5. 仅在新拉取上游响应时同步到被动缓存，避免缓存命中反复用当前时间覆盖采样时间；
+		// 其中还会在非受限管理员路径下、上游明确给出已回落的 7d_oi 用量时撤销模型级限流。
+		if !cacheHit {
+			s.syncActiveToPassive(ctx, account, usage)
+		}
 
 		// 6. 上游 usage API 目前不一定下发 Fable 7d 窗口；缺失时回填被动采样
 		// （7d_oi 响应头）的数据，避免主动查询后 7d F 进度条丢失。
@@ -632,8 +644,9 @@ func (s *AccountUsageService) GetUsageBatch(ctx context.Context, accountIDs []in
 	}
 
 	if adminaccess.RestrictedFromContext(ctx) != nil {
+		action := scopedAccountOperation(ctx, "accounts.usage.read")
 		for _, id := range uniqueIDs {
-			if err := scopedAccountAccess(ctx, s.accountRepo, accountsByID[id], "accounts.usage.read", true); err != nil {
+			if err := scopedAccountAccess(ctx, s.accountRepo, accountsByID[id], action, true); err != nil {
 				return nil, nil, nil, err
 			}
 		}
@@ -702,31 +715,14 @@ func (s *AccountUsageService) GetPassiveUsage(ctx context.Context, accountID int
 }
 
 func (s *AccountUsageService) getPassiveUsageForAccount(ctx context.Context, account *Account) (*UsageInfo, error) {
-	if err := scopedAccountAccess(ctx, s.accountRepo, account, "accounts.usage.read", false); err != nil {
+	if err := scopedAccountAccess(ctx, s.accountRepo, account, scopedAccountOperation(ctx, "accounts.usage.read"), false); err != nil {
 		return nil, err
 	}
 	if !supportsAnthropicPassiveUsage(account) {
 		return nil, fmt.Errorf("passive usage only supported for Anthropic OAuth/SetupToken accounts")
 	}
 
-	// 复用 estimateSetupTokenUsage 构建 5h 窗口（OAuth 和 SetupToken 逻辑一致）
-	info := s.estimateSetupTokenUsage(account)
-	info.Source = "passive"
-
-	// 设置采样时间
-	if raw, ok := account.Extra["passive_usage_sampled_at"]; ok {
-		if str, ok := raw.(string); ok {
-			if t, err := time.Parse(time.RFC3339, str); err == nil {
-				info.UpdatedAt = &t
-			}
-		}
-	}
-
-	// 构建 7d 窗口（从被动采样数据）
-	info.SevenDay = buildPassiveUsageWindow(account.Extra, "passive_usage_7d_utilization", "passive_usage_7d_reset")
-
-	// 构建 7d Fable 窗口（从被动采样的 7d_oi 响应头数据）
-	info.SevenDayFable = buildPassiveUsageWindow(account.Extra, "passive_usage_7d_oi_utilization", "passive_usage_7d_oi_reset")
+	info := s.buildAnthropicPassiveUsageNoStats(account)
 
 	// 添加窗口统计
 	s.addWindowStats(ctx, account, info)
@@ -735,6 +731,25 @@ func (s *AccountUsageService) getPassiveUsageForAccount(ctx context.Context, acc
 	}
 
 	return info, nil
+}
+
+// buildAnthropicPassiveUsageNoStats 从账号 Extra 与 session_window 构建 Anthropic 被动快照，不触发 DB 统计查询。
+func (s *AccountUsageService) buildAnthropicPassiveUsageNoStats(account *Account) *UsageInfo {
+	// 复用 estimateSetupTokenUsage 构建 5h 窗口（OAuth 和 SetupToken 逻辑一致）
+	info := s.estimateSetupTokenUsage(account)
+	info.Source = "passive"
+
+	if raw, ok := account.Extra["passive_usage_sampled_at"]; ok {
+		if str, ok := raw.(string); ok {
+			if t, err := time.Parse(time.RFC3339, str); err == nil {
+				info.UpdatedAt = &t
+			}
+		}
+	}
+
+	info.SevenDay = buildPassiveUsageWindow(account.Extra, "passive_usage_7d_utilization", "passive_usage_7d_reset")
+	info.SevenDayFable = buildPassiveUsageWindow(account.Extra, "passive_usage_7d_oi_utilization", "passive_usage_7d_oi_reset")
+	return info
 }
 
 func applySyntheticWindowStats(info *UsageInfo, extra map[string]any) {
@@ -823,7 +838,8 @@ func (s *AccountUsageService) syncActiveToPassive(ctx context.Context, account *
 		}
 	}
 
-	if usage.SevenDayFable != nil {
+	// 额度只读受限管理密钥不允许隐式解除模型级限流。
+	if adminaccess.RestrictedFromContext(ctx) == nil && usage.SevenDayFable != nil {
 		recoverAnthropicFableWindowLimit(ctx, s.accountRepo, account, usage.SevenDayFable.Utilization/100)
 	}
 }
@@ -846,7 +862,7 @@ func (s *AccountUsageService) getOpenAIUsage(ctx context.Context, account *Accou
 		}
 		usage.NeedsReauth = health.Kind == "auth_invalid"
 	}
-	ctx = WithScopedAdminAccountOperation(ctx, "accounts.usage.read")
+	ctx = WithScopedAdminAccountOperation(ctx, scopedAccountOperation(ctx, "accounts.usage.read"))
 	shouldRefreshSnapshot := force || shouldRefreshOpenAICodexSnapshot(account, usage, now)
 	allowThresholdRecovery := adminaccess.RestrictedFromContext(ctx) == nil
 	// Older lightweight deployments may not wire OpenAIQuotaService. Preserve
@@ -1225,7 +1241,7 @@ func (s *AccountUsageService) persistOpenAICodexProbeSnapshot(ctx context.Contex
 	}
 	updateCtx, updateCancel := context.WithTimeout(ctx, 5*time.Second)
 	defer updateCancel()
-	if err := scopedAccountIDAccess(updateCtx, s.accountRepo, accountID, "accounts.usage.read", true); err != nil {
+	if err := scopedAccountIDAccess(updateCtx, s.accountRepo, accountID, scopedAccountOperation(updateCtx, "accounts.usage.read"), true); err != nil {
 		return false, err
 	}
 	if expectedWhamUpdatedAt := codexWhamSnapshotGeneration(updates); expectedWhamUpdatedAt != "" {
@@ -1342,21 +1358,81 @@ func hasOpenAIQuotaObservation(updates map[string]any) bool {
 // set: a manual refresh (the usage cell's query button, force=true) must reach Google, or an
 // account upgraded or reset upstream keeps showing the old figures for the cache TTL.
 func (s *AccountUsageService) cachedAntigravityUsage(accountID int64, force bool) (*UsageInfo, bool) {
-	if force {
+	if force || s == nil || s.cache == nil {
 		return nil, false
 	}
 	cached, ok := s.cache.antigravityCache.Load(accountID)
 	if !ok {
 		return nil, false
 	}
-	cache, ok := cached.(*antigravityUsageCache)
-	if !ok || time.Since(cache.timestamp) >= antigravityCacheTTL(cache.usageInfo) {
+	entry, ok := cached.(*antigravityUsageCache)
+	if !ok || entry == nil || entry.usageInfo == nil || time.Since(entry.timestamp) >= antigravityCacheTTL(entry.usageInfo) {
 		return nil, false
 	}
-	usage := cache.usageInfo
-	// 重新计算 RemainingSeconds，避免返回过时的剩余秒数
-	recalcAntigravityRemainingSeconds(usage)
-	return usage, true
+	// 在浅拷贝副本上重算 RemainingSeconds，保持共享缓存对象不可变，避免并发读写竞态。
+	cloned := cloneUsageInfoForCountdown(entry.usageInfo)
+	recalcAntigravityRemainingSeconds(cloned)
+	return cloned, true
+}
+
+func cloneUsageInfoForCountdown(src *UsageInfo) *UsageInfo {
+	if src == nil {
+		return nil
+	}
+	cloned := *src
+	if src.FiveHour != nil {
+		fh := *src.FiveHour
+		cloned.FiveHour = &fh
+	}
+	return &cloned
+}
+
+// peekCachedAntigravityUsage 只读返回缓存的成功 Antigravity 快照，不修改共享对象字段。
+// 若最近一次探测失败，仍返回保留的 lastGood 成功快照。
+func (s *AccountUsageService) peekCachedAntigravityUsage(accountID int64) (*UsageInfo, bool) {
+	if s == nil || s.cache == nil {
+		return nil, false
+	}
+	cached, ok := s.cache.antigravityCache.Load(accountID)
+	if !ok {
+		return nil, false
+	}
+	entry, ok := cached.(*antigravityUsageCache)
+	if !ok || entry == nil {
+		return nil, false
+	}
+	if entry.usageInfo != nil && entry.usageInfo.Error == "" && time.Since(entry.timestamp) < antigravityCacheTTL(entry.usageInfo) {
+		return entry.usageInfo, true
+	}
+	if entry.lastGood != nil {
+		return entry.lastGood, true
+	}
+	return nil, false
+}
+
+func (s *AccountUsageService) loadPreviousAntigravityGood(accountID int64) *UsageInfo {
+	if s == nil || s.cache == nil {
+		return nil
+	}
+	cached, ok := s.cache.antigravityCache.Load(accountID)
+	if !ok {
+		return nil
+	}
+	entry, ok := cached.(*antigravityUsageCache)
+	if !ok || entry == nil {
+		return nil
+	}
+	if entry.lastGood != nil {
+		return entry.lastGood
+	}
+	if isHealthyAntigravityUsage(entry.usageInfo) {
+		return entry.usageInfo
+	}
+	return nil
+}
+
+func isHealthyAntigravityUsage(u *UsageInfo) bool {
+	return u != nil && u.Error == "" && !u.IsForbidden && !u.IsBanned && !u.NeedsReauth
 }
 
 // getAntigravityUsage 获取 Antigravity 账户额度；force 跳过缓存（仍经 singleflight 合并并发请求）。
@@ -1390,14 +1466,20 @@ func (s *AccountUsageService) getAntigravityUsage(ctx context.Context, account *
 			enrichUsageWithAccountError(degraded, account)
 			s.cache.antigravityCache.Store(account.ID, &antigravityUsageCache{
 				usageInfo: degraded,
+				lastGood:  s.loadPreviousAntigravityGood(account.ID),
 				timestamp: time.Now(),
 			})
 			return degraded, nil
 		}
 
 		enrichUsageWithAccountError(fetchResult.UsageInfo, account)
+		lastGood := s.loadPreviousAntigravityGood(account.ID)
+		if isHealthyAntigravityUsage(fetchResult.UsageInfo) {
+			lastGood = fetchResult.UsageInfo
+		}
 		s.cache.antigravityCache.Store(account.ID, &antigravityUsageCache{
 			usageInfo: fetchResult.UsageInfo,
+			lastGood:  lastGood,
 			timestamp: time.Now(),
 		})
 		return fetchResult.UsageInfo, nil
@@ -1783,16 +1865,47 @@ func (s *AccountUsageService) GetTodayStats(ctx context.Context, accountID int64
 
 // GetTodayStatsBatch 批量获取账号今日统计，优先走批量 SQL，失败时回退单账号查询。
 func (s *AccountUsageService) GetTodayStatsBatch(ctx context.Context, accountIDs []int64) (map[int64]*WindowStats, error) {
+	return s.GetWindowStatsBatch(ctx, accountIDs, timezone.Today())
+}
+
+// GetWindowStatsBatch 批量获取指定起点至今的账号本地用量统计，优先走批量 SQL，失败时回退单账号查询。
+func (s *AccountUsageService) GetWindowStatsBatch(ctx context.Context, accountIDs []int64, startTime time.Time) (map[int64]*WindowStats, error) {
 	if adminaccess.RestrictedFromContext(ctx) != nil {
 		if len(accountIDs) > 100 {
 			return nil, fmt.Errorf("账户数量超过限制")
 		}
+		action := scopedAccountOperation(ctx, "accounts.stats.read")
 		for _, id := range accountIDs {
-			if err := scopedAccountIDAccess(ctx, s.accountRepo, id, "accounts.stats.read", false); err != nil {
+			if err := scopedAccountIDAccess(ctx, s.accountRepo, id, action, false); err != nil {
 				return nil, err
 			}
 		}
 	}
+	return s.queryWindowStatsBatch(ctx, accountIDs, startTime, false)
+}
+
+// GetWindowStatsBatchForAccounts 对已加载且已验权的账号列表批量查询本地花费统计。
+// 受限调用仅校验传入账号对象本身，不再逐账号 GetByID 加载完整凭证与代理配置；查询失败时显式返回错误。
+func (s *AccountUsageService) GetWindowStatsBatchForAccounts(ctx context.Context, accounts []Account, startTime time.Time) (map[int64]*WindowStats, error) {
+	if adminaccess.RestrictedFromContext(ctx) != nil {
+		if len(accounts) > 100 {
+			return nil, fmt.Errorf("账户数量超过限制")
+		}
+		action := scopedAccountOperation(ctx, "accounts.stats.read")
+		for i := range accounts {
+			if err := scopedAccountAccess(ctx, s.accountRepo, &accounts[i], action, false); err != nil {
+				return nil, err
+			}
+		}
+	}
+	accountIDs := make([]int64, 0, len(accounts))
+	for i := range accounts {
+		accountIDs = append(accountIDs, accounts[i].ID)
+	}
+	return s.queryWindowStatsBatch(ctx, accountIDs, startTime, true)
+}
+
+func (s *AccountUsageService) queryWindowStatsBatch(ctx context.Context, accountIDs []int64, startTime time.Time, failOnError bool) (map[int64]*WindowStats, error) {
 	uniqueIDs := make([]int64, 0, len(accountIDs))
 	seen := make(map[int64]struct{}, len(accountIDs))
 	for _, accountID := range accountIDs {
@@ -1811,7 +1924,6 @@ func (s *AccountUsageService) GetTodayStatsBatch(ctx context.Context, accountIDs
 		return result, nil
 	}
 
-	startTime := timezone.Today()
 	if batchReader, ok := s.usageLogRepo.(accountWindowStatsBatchReader); ok {
 		statsByAccount, err := batchReader.GetAccountWindowStatsBatch(ctx, uniqueIDs, startTime)
 		if err == nil {
@@ -1820,9 +1932,15 @@ func (s *AccountUsageService) GetTodayStatsBatch(ctx context.Context, accountIDs
 			}
 			return result, nil
 		}
+		if failOnError {
+			return nil, fmt.Errorf("get window stats batch failed: %w", err)
+		}
 	}
 
-	var mu sync.Mutex
+	var (
+		mu       sync.Mutex
+		firstErr error
+	)
 	g, gctx := errgroup.WithContext(ctx)
 	g.SetLimit(8)
 
@@ -1831,6 +1949,14 @@ func (s *AccountUsageService) GetTodayStatsBatch(ctx context.Context, accountIDs
 		g.Go(func() error {
 			stats, err := s.usageLogRepo.GetAccountWindowStats(gctx, id, startTime)
 			if err != nil {
+				if failOnError {
+					mu.Lock()
+					if firstErr == nil {
+						firstErr = err
+					}
+					mu.Unlock()
+					return err
+				}
 				return nil
 			}
 			mu.Lock()
@@ -1840,7 +1966,12 @@ func (s *AccountUsageService) GetTodayStatsBatch(ctx context.Context, accountIDs
 		})
 	}
 
-	_ = g.Wait()
+	if err := g.Wait(); err != nil && failOnError {
+		if firstErr != nil {
+			return nil, fmt.Errorf("get window stats failed: %w", firstErr)
+		}
+		return nil, fmt.Errorf("get window stats failed: %w", err)
+	}
 
 	for _, accountID := range uniqueIDs {
 		if _, ok := result[accountID]; !ok {
@@ -1848,6 +1979,63 @@ func (s *AccountUsageService) GetTodayStatsBatch(ctx context.Context, accountIDs
 		}
 	}
 	return result, nil
+}
+
+// BuildCachedOrPassiveUsage 仅从本地缓存与账号 Extra 被动快照构造 UsageInfo，不发起任何上游网络请求或数据库查询。
+func (s *AccountUsageService) BuildCachedOrPassiveUsage(account *Account, now time.Time) *UsageInfo {
+	if s == nil || account == nil {
+		return nil
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+
+	switch {
+	case account.Platform == PlatformOpenAI && account.Type == AccountTypeOAuth:
+		usage := &UsageInfo{Source: "passive"}
+		applyExtraToUsage(usage, account.Extra, now, s.openAIQuotaService != nil)
+		if health := accountOpenAIUpstreamHealth(account); isOpenAIUpstreamHealthActiveForQuota(health, usage.UpdatedAt) {
+			usage.NeedsReauth = health.Kind == "auth_invalid"
+		}
+		return usage
+
+	case account.Platform == PlatformAntigravity:
+		if usage, ok := s.peekCachedAntigravityUsage(account.ID); ok {
+			return usage
+		}
+		return nil
+
+	case account.Platform == PlatformGrok:
+		if s.grokQuotaFetcher == nil {
+			return nil
+		}
+		usage := s.grokQuotaFetcher.BuildUsageInfo(account)
+		enrichUsageWithAccountError(usage, account)
+		return usage
+
+	case supportsAnthropicPassiveUsage(account):
+		if s.cache != nil {
+			if cached, ok := s.cache.apiCache.Load(account.ID); ok {
+				if entry, ok := cached.(*apiUsageCache); ok && entry.err == nil && entry.response != nil && time.Since(entry.timestamp) < apiCacheTTL {
+					ts := entry.timestamp
+					usage := s.buildUsageInfo(entry.response, &ts)
+					if usage.SevenDayFable == nil {
+						usage.SevenDayFable = buildPassiveUsageWindow(account.Extra, "passive_usage_7d_oi_utilization", "passive_usage_7d_oi_reset")
+					}
+					return usage
+				}
+			}
+		}
+		info := s.buildAnthropicPassiveUsageNoStats(account)
+		// 若账号既无采样 5h 利用率也无会话窗口起止，不伪造 0% 窗口。
+		if _, has5hSample := account.Extra["session_window_utilization"]; !has5hSample && account.SessionWindowStart == nil && account.SessionWindowEnd == nil {
+			info.FiveHour = nil
+		}
+		return info
+
+	default:
+		return nil
+	}
 }
 
 func windowStatsFromAccountStats(stats *usagestats.AccountStats) *WindowStats {

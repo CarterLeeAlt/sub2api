@@ -74,6 +74,98 @@ func TestScopedAdminAccountListScopesCountAndPageInSQL(t *testing.T) {
 	}
 }
 
+func TestScopedAdminListQuotaSummaryScopesCountAndPageInSQL(t *testing.T) {
+	var countScope string
+	matcher := sqlmock.QueryMatcherFunc(func(expected, actual string) error {
+		switch expected {
+		case "count":
+			if !strings.Contains(actual, `"type"`) || !strings.Contains(actual, `"account_groups"`) || !strings.Contains(actual, " OR ") {
+				return fmt.Errorf("count 缺少完整规则: %s", actual)
+			}
+			where := actual[strings.Index(actual, " WHERE "):]
+			countScope = where
+		case "page":
+			where := actual[strings.Index(actual, " WHERE "):]
+			if i := strings.Index(where, " ORDER BY "); i >= 0 {
+				where = where[:i]
+			}
+			if where != countScope {
+				return fmt.Errorf("分页和统计范围不同:\ncount=%s\npage=%s", countScope, where)
+			}
+			// 禁止读取整列 credentials 或整列 extra；仅允许白名单子键投影。
+			if strings.Contains(actual, `"accounts"."credentials",`) || strings.Contains(actual, `"accounts"."extra",`) {
+				return fmt.Errorf("读取了完整 credentials 或 extra 列: %s", actual)
+			}
+			if !strings.Contains(actual, `AS safe_extra`) || !strings.Contains(actual, `AS safe_credentials`) {
+				return fmt.Errorf("缺少白名单 JSONB 子键投影: %s", actual)
+			}
+			// 校验每个 jsonb_build_object(...) 调用的参数个数严格不超过 PostgreSQL FUNC_MAX_ARGS(100)
+			const marker = "jsonb_build_object("
+			rest := actual
+			for {
+				idx := strings.Index(rest, marker)
+				if idx < 0 {
+					break
+				}
+				rest = rest[idx+len(marker):]
+				end := strings.IndexByte(rest, ')')
+				if end < 0 {
+					return fmt.Errorf("未闭合的 jsonb_build_object: %s", actual)
+				}
+				argCount := strings.Count(rest[:end], ",") + 1
+				if argCount > 100 {
+					return fmt.Errorf("jsonb_build_object 参数数 %d 超过 PostgreSQL 100 上限", argCount)
+				}
+				rest = rest[end+1:]
+			}
+			if !strings.Contains(actual, `"auto_pause_on_expired"`) {
+				return fmt.Errorf("缺少 auto_pause_on_expired 列: %s", actual)
+			}
+		case "groups":
+			if !strings.Contains(actual, `"account_groups"`) || !strings.Contains(actual, `IN (`) {
+				return fmt.Errorf("应使用批量 IN 查询加载分组: %s", actual)
+			}
+		}
+		return nil
+	})
+
+	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(matcher))
+	require.NoError(t, err)
+	client := dbent.NewClient(dbent.Driver(entsql.OpenDB(dialect.Postgres, db)))
+	defer func() { mock.ExpectClose(); require.NoError(t, client.Close()) }()
+
+	repo := newAccountRepositoryWithSQL(client, db, nil)
+	mock.ExpectQuery("count").WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
+	mock.ExpectQuery("page").WillReturnRows(sqlmock.NewRows([]string{
+		"id", "name", "platform", "type", "status", "schedulable", "auto_pause_on_expired",
+		"expires_at", "rate_limit_reset_at", "overload_until", "temp_unschedulable_until",
+		"session_window_start", "session_window_end", "session_window_status", "parent_account_id",
+		"safe_extra", "safe_credentials",
+	}).AddRow(
+		int64(7), "主力-alice@example.com", "openai", "oauth", "active", true, true,
+		nil, nil, nil, nil,
+		nil, nil, nil, nil,
+		[]byte(`{"codex_5h_used_percent":25}`),
+		[]byte(`{"email":"alice@example.com"}`),
+	))
+	mock.ExpectQuery("groups").WillReturnRows(sqlmock.NewRows([]string{"account_id", "group_id"}).AddRow(int64(7), int64(1)).AddRow(int64(7), int64(9)))
+
+	principal := &adminaccess.Principal{Policy: adminaccess.Policy{Rules: []adminaccess.Rule{
+		{Permissions: []string{"accounts.quota_summary.read"}, GroupIDs: []int64{1}, AccountTypes: []string{"oauth"}, Platforms: []string{"openai"}},
+		{Permissions: []string{"accounts.quota_summary.read"}, GroupIDs: []int64{2}, AccountTypes: []string{"apikey"}},
+	}}}
+	rows, total, err := repo.ScopedAdminListQuotaSummary(adminaccess.WithPrincipal(context.Background(), principal), pagination.PaginationParams{Page: 1, PageSize: 20}, "", "", "", 0)
+	require.NoError(t, err)
+	require.Equal(t, int64(1), total)
+	require.Len(t, rows, 1)
+	require.Equal(t, int64(7), rows[0].ID)
+	require.True(t, rows[0].AutoPauseOnExpired)
+	require.Equal(t, []int64{1, 9}, rows[0].GroupIDs)
+	require.Equal(t, "alice@example.com", rows[0].Credentials["email"])
+	require.Equal(t, float64(25), rows[0].Extra["codex_5h_used_percent"])
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
 func TestScopedAdminAccountListPostgresRulesAndPagination(t *testing.T) {
 	dsn := os.Getenv("SCOPED_ADMIN_TEST_DSN")
 	if dsn == "" {

@@ -97,6 +97,9 @@ func (s *CNProviderBalanceService) QueryBalanceForAccount(ctx context.Context, a
 	if s == nil || s.accountRepo == nil || s.httpUpstream == nil {
 		return nil, infraerrors.New(http.StatusInternalServerError, "CN_BALANCE_NOT_CONFIGURED", "cn provider balance service is not configured")
 	}
+	if err := scopedAccountAccess(ctx, s.accountRepo, account, scopedAccountOperation(ctx, "accounts.usage.read"), false); err != nil {
+		return nil, err
+	}
 	if err := validatePayGAccount(account); err != nil {
 		return nil, err
 	}
@@ -244,6 +247,9 @@ func (s *CNProviderBalanceService) loadPayGAccount(ctx context.Context, accountI
 	account, err := s.accountRepo.GetByID(ctx, accountID)
 	if err != nil {
 		return nil, infraerrors.Newf(http.StatusNotFound, "CN_BALANCE_ACCOUNT_NOT_FOUND", "account not found: %v", err)
+	}
+	if err := scopedAccountAccess(ctx, s.accountRepo, account, scopedAccountOperation(ctx, "accounts.usage.read"), false); err != nil {
+		return nil, err
 	}
 	if err := validatePayGAccount(account); err != nil {
 		return nil, err
