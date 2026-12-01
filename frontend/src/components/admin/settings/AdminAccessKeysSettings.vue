@@ -36,7 +36,19 @@
       </div>
     </div>
     <div v-if="draft" class="space-y-4 rounded-lg border border-gray-200 p-4 dark:border-dark-700">
-      <h3 class="font-semibold">{{ editingID ? t('adminAccessKeys.editTitle') : t('adminAccessKeys.createTitle') }}</h3>
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <h3 class="font-semibold">{{ editingID ? t('adminAccessKeys.editTitle') : t('adminAccessKeys.createTitle') }}</h3>
+        <button
+          v-if="hasQuotaSummaryPermission"
+          type="button"
+          data-test="preset-quota-summary"
+          class="btn btn-secondary btn-sm"
+          :disabled="busy || fullAccessPrompt"
+          @click="applyQuotaSummaryPreset"
+        >
+          {{ t('adminAccessKeys.applyQuotaSummaryPreset') }}
+        </button>
+      </div>
       <label class="block">{{ t('adminAccessKeys.name') }}<input v-model="draft.name" data-test="name" class="input mt-1" maxlength="100" /></label>
       <label class="block">{{ t('adminAccessKeys.description') }}<textarea v-model="draft.description" class="input mt-1" maxlength="1000" /></label>
       <label class="block">{{ t('adminAccessKeys.expiration') }}<input v-model="expiration" type="datetime-local" class="input mt-1" /></label>
@@ -119,6 +131,8 @@ const fullAccessPrompt = ref(false)
 const fullAccessPhrase = ref('')
 const fullAccessConfirmed = ref(false)
 const accountTypes = ['oauth', 'setup-token', 'apikey', 'upstream', 'bedrock', 'service_account']
+const QUOTA_SUMMARY_PERMISSION = 'accounts.quota_summary.read'
+const hasQuotaSummaryPermission = computed(() => permissions.value.some(p => p.id === QUOTA_SUMMARY_PERMISSION))
 const accountPermissions = computed(() => permissions.value.filter(p => p.scope === 'account'))
 const groupPermissions = computed(() => permissions.value.filter(p => p.scope === 'group'))
 const globalCategories = computed(() => {
@@ -148,6 +162,26 @@ function ruleSummary(rule: AccessRule): string {
   return t('adminAccessKeys.ruleSummary', { groups: groupLabel, types, platforms, count: rule.permissions.length })
 }
 function emptyRule(): AccessRule { return { permissions: [], group_ids: [], all_groups: false, include_ungrouped: false, account_types: [], platforms: [] } }
+function applyQuotaSummaryPreset() {
+  if (!draft.value || busy.value || fullAccessPrompt.value || !hasQuotaSummaryPermission.value) return
+  cancelFullAccess()
+  fullAccessConfirmed.value = false
+  if (!draft.value.name.trim()) draft.value.name = t('adminAccessKeys.quotaSummaryPresetName')
+  draft.value.policy = {
+    full_access: false,
+    global_permissions: [],
+    rules: [{
+      permissions: [QUOTA_SUMMARY_PERMISSION],
+      group_ids: [],
+      all_groups: true,
+      include_ungrouped: true,
+      account_types: [...accountTypes],
+      platforms: []
+    }]
+  }
+  error.value = ''
+  notice.value = t('adminAccessKeys.quotaSummaryPresetApplied')
+}
 function report(e: unknown) { if (!isStepUpCancelled(e)) error.value = (e as { message?: string })?.message || t('adminAccessKeys.operationFailed') }
 async function load() {
   loading.value = true
