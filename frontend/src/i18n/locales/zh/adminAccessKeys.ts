@@ -82,31 +82,31 @@ export default {
   "unknownPermission": "未知权限（{id}）",
   "permissions": {
     "accounts_didentity_dread": {
-      "label": "读取账户邮箱、套餐及创建时间（不含令牌）",
+      "label": "读取账户邮箱与套餐",
       "category": "账户"
     },
     "accounts_dusage_dread": {
-      "label": "读取及主动刷新授权账户额度与快照",
+      "label": "读取与刷新账户额度",
       "category": "账户"
     },
     "accounts_dstats_dread": {
-      "label": "读取账户用量与费用统计",
+      "label": "读取账户用量与费用",
       "category": "账户"
     },
     "accounts_dquota_usummary_dread": {
-      "label": "读取账户脱敏额度与花费汇总",
+      "label": "读取脱敏额度与花费",
       "category": "账户"
     },
     "openai_dquota_dread": {
-      "label": "查询 OpenAI 上游额度与重置次数",
+      "label": "查询 OpenAI 额度及重置次数",
       "category": "OpenAI"
     },
     "openai_dquota_dreset": {
-      "label": "消耗 OpenAI 重置次数恢复额度",
+      "label": "重置 OpenAI 额度（消耗次数）",
       "category": "OpenAI"
     },
     "openai_dreferrals_dread": {
-      "label": "查询 OpenAI 邀请资格与次数",
+      "label": "查询 OpenAI 邀请资格",
       "category": "OpenAI"
     },
     "openai_dreferrals_dinvite": {
@@ -114,7 +114,7 @@ export default {
       "category": "OpenAI"
     },
     "accounts_doptions_dwrite": {
-      "label": "写入 OpenAI OAuth 身份与连接选项",
+      "label": "配置 OpenAI OAuth 选项",
       "category": "账户"
     },
     "accounts_drate_dwrite": {
@@ -122,15 +122,15 @@ export default {
       "category": "账户"
     },
     "groups_dlist_dread": {
-      "label": "读取所选分组基本信息（名称、平台、状态）",
+      "label": "读取分组基本信息",
       "category": "分组"
     },
     "groups_dcapacity_dread": {
-      "label": "读取所选分组容量（整个分组，不按账户类型过滤）",
+      "label": "读取分组容量（整组）",
       "category": "分组"
     },
     "openai_dtokens_drefresh": {
-      "label": "刷新调用方提供的 OpenAI 令牌（返回令牌，可使用所选代理）",
+      "label": "刷新 OpenAI 令牌（返回原文）",
       "category": "OAuth"
     },
     "accounts_dread": {
@@ -146,15 +146,15 @@ export default {
       "category": "账户"
     },
     "accounts_dcredentials": {
-      "label": "写入凭证（不包含读取）",
+      "label": "写入凭证（不含读取）",
       "category": "账户"
     },
     "accounts_dmodels_dwrite": {
-      "label": "编辑账户白名单模型 ID 与映射",
+      "label": "编辑账户模型白名单",
       "category": "账户"
     },
     "accounts_dnetwork": {
-      "label": "修改接入地址、代理与连接选项",
+      "label": "修改接入地址与代理",
       "category": "账户"
     },
     "accounts_dstatus": {
@@ -162,7 +162,7 @@ export default {
       "category": "账户"
     },
     "accounts_dschedule": {
-      "label": "修改并发、优先级与有效期",
+      "label": "修改并发、优先级与效期",
       "category": "账户"
     },
     "accounts_drefresh": {
@@ -170,11 +170,11 @@ export default {
       "category": "账户"
     },
     "accounts_drecover": {
-      "label": "清除账户错误与限流状态",
+      "label": "清除账户错误与限流",
       "category": "账户"
     },
     "accounts_ddelete": {
-      "label": "删除账户（影响共享分组）",
+      "label": "删除账户（含共享分组）",
       "category": "账户"
     },
     "accounts_dgroups": {
@@ -182,19 +182,19 @@ export default {
       "category": "账户"
     },
     "groups_dmodels_dread": {
-      "label": "读取所选分组模型白名单与候选 ID",
+      "label": "读取分组模型白名单",
       "category": "分组模型"
     },
     "groups_dmodels_dwrite": {
-      "label": "编辑所选分组模型白名单（影响整个分组）",
+      "label": "编辑分组模型白名单（整组）",
       "category": "分组模型"
     },
     "proxies_dread": {
-      "label": "读取代理 IP 候选（分页，不含认证凭证）",
+      "label": "读取代理列表（不含密码）",
       "category": "代理"
     },
     "models_ddefaults_dread": {
-      "label": "读取默认白名单模型 ID（含默认映射）",
+      "label": "读取默认模型白名单",
       "category": "模型"
     },
     "dashboard_dread": {
@@ -202,11 +202,11 @@ export default {
       "category": "报表"
     },
     "users_dread": {
-      "label": "读取全站用户资料（含联系方式）",
+      "label": "读取用户资料（含联系方式）",
       "category": "用户"
     },
     "users_dbalance_dread": {
-      "label": "读取全站用户余额及流水",
+      "label": "读取用户余额与流水",
       "category": "财务"
     },
     "users_dbalance_dwrite": {
@@ -214,11 +214,11 @@ export default {
       "category": "财务"
     },
     "users_dquotas_dread": {
-      "label": "读取全站用户平台额度",
+      "label": "读取用户平台额度",
       "category": "用户"
     },
     "users_dquotas_dwrite": {
-      "label": "修改与重置全站用户平台额度",
+      "label": "修改与重置用户额度",
       "category": "用户"
     },
     "groups_dread": {
@@ -226,11 +226,11 @@ export default {
       "category": "分组"
     },
     "usage_dread": {
-      "label": "读取全站用量明细及用户用量",
+      "label": "读取全站用量明细",
       "category": "报表"
     },
     "payment_dread": {
-      "label": "读取全站支付订单与报表",
+      "label": "读取支付订单与报表",
       "category": "财务"
     },
     "payment_dcancel": {
@@ -242,7 +242,7 @@ export default {
       "category": "财务"
     },
     "payment_drefund": {
-      "label": "发起退款及确认退款结果",
+      "label": "发起与确认退款",
       "category": "财务"
     },
     "payment_dplans_dread": {
@@ -250,7 +250,7 @@ export default {
       "category": "财务"
     },
     "payment_dplans_dwrite": {
-      "label": "创建、修改和删除支付套餐",
+      "label": "增删改支付套餐",
       "category": "财务"
     },
     "subscriptions_dread": {
@@ -278,11 +278,11 @@ export default {
       "category": "订阅"
     },
     "announcements_dread": {
-      "label": "读取所有公告与阅读记录",
+      "label": "读取公告与阅读记录",
       "category": "内容"
     },
     "announcements_dwrite": {
-      "label": "创建、发布与修改公告",
+      "label": "发布与修改公告",
       "category": "内容"
     },
     "announcements_ddelete": {
@@ -290,11 +290,11 @@ export default {
       "category": "内容"
     },
     "promo_dread": {
-      "label": "读取优惠码及使用记录",
+      "label": "读取优惠码与记录",
       "category": "财务"
     },
     "promo_dwrite": {
-      "label": "创建与修改优惠码权益",
+      "label": "创建与修改优惠码",
       "category": "财务"
     },
     "promo_ddelete": {
@@ -306,7 +306,7 @@ export default {
       "category": "监控"
     },
     "ops_derrors_dread": {
-      "label": "读取全站请求错误详情（敏感）",
+      "label": "读取请求错误详情（敏感）",
       "category": "监控"
     },
     "ops_derrors_dresolve": {
@@ -314,15 +314,15 @@ export default {
       "category": "监控"
     },
     "ops_dalerts_dread": {
-      "label": "读取全站告警规则与事件",
+      "label": "读取告警规则与事件",
       "category": "监控"
     },
     "ops_dalerts_dwrite": {
-      "label": "修改告警规则、状态与静默",
+      "label": "管理告警规则、状态与静默",
       "category": "监控"
     },
     "system_dread": {
-      "label": "读取系统版本与可更新版本",
+      "label": "读取系统版本信息",
       "category": "系统"
     }
   },

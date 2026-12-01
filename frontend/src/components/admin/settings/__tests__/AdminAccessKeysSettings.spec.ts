@@ -313,12 +313,12 @@ describe('全权确认失败与重复开启', () => {
 })
 
 describe('脱敏额度监控一键预设', () => {
-  it('权限目录含 accounts.quota_summary.read 时可一键填好默认范围并仅授予脱敏汇总权限', async () => {
+  it('权限目录含 accounts.quota_summary.read 时可一键填好默认范围并仅授予脱敏汇总权限，取消后清除提示', async () => {
     mocks.list.mockResolvedValueOnce({
       items: [],
       permissions: [
         { id: 'accounts.read', label: '查看账户（脱敏）', scope: 'account', category: '账户' },
-        { id: 'accounts.quota_summary.read', label: '读取账户脱敏额度与花费汇总', scope: 'account', category: '账户' }
+        { id: 'accounts.quota_summary.read', label: '读取脱敏额度与花费', scope: 'account', category: '账户' }
       ]
     })
     mocks.create.mockResolvedValueOnce({ key: 'once-quota-secret', item: { id: 'q-1', name: '账号额度监控', policy: { rules: [], global_permissions: [] } } })
@@ -327,7 +327,13 @@ describe('脱敏额度监控一键预设', () => {
     await wrapper.get('[data-test="create"]').trigger('click')
     await wrapper.get('[data-test="preset-quota-summary"]').trigger('click')
     expect(wrapper.get<HTMLInputElement>('[data-test="name"]').element.value).toBe('账号额度监控')
-    expect(wrapper.get('[role="status"]').text()).toBe(zh.quotaSummaryPresetApplied)
+    expect(wrapper.get('[data-test="draft-notice"]').text()).toBe(zh.quotaSummaryPresetApplied)
+    await wrapper.get('[data-test="cancel-draft"]').trigger('click')
+    expect(wrapper.find('[data-test="draft-notice"]').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain(zh.quotaSummaryPresetApplied)
+
+    await wrapper.get('[data-test="create"]').trigger('click')
+    await wrapper.get('[data-test="preset-quota-summary"]').trigger('click')
     await wrapper.get('[data-test="save"]').trigger('click')
     await flushPromises()
     const input = mocks.create.mock.calls[0]![0]
@@ -346,21 +352,57 @@ describe('脱敏额度监控一键预设', () => {
     })
   })
 
-  it('已填名称时保留原名称，且目录不含该权限时隐藏预设按钮', async () => {
+  it('已填名称时保留原名称，目录不含该权限时隐藏按钮，编辑全权密钥套用预设会清除旧权限', async () => {
     const wrapperWithout = mountSettings()
     await flushPromises()
     await wrapperWithout.get('[data-test="create"]').trigger('click')
     expect(wrapperWithout.find('[data-test="preset-quota-summary"]').exists()).toBe(false)
 
+    const fullItem = {
+      id: 'full-1',
+      name: '我的监控面板',
+      description: '',
+      enabled: true,
+      key_prefix: 'adm_sc_f',
+      expires_at: null,
+      allowed_ips: [],
+      policy: {
+        full_access: true,
+        global_permissions: ['users.read'],
+        rules: [
+          { permissions: ['accounts.read'], group_ids: [7], all_groups: false, include_ungrouped: false, account_types: ['oauth'], platforms: ['openai'] },
+          { permissions: ['accounts.delete'], group_ids: [8], all_groups: false, include_ungrouped: false, account_types: ['apikey'], platforms: [] }
+        ]
+      },
+      revoked_at: null
+    }
     mocks.list.mockResolvedValueOnce({
-      items: [],
-      permissions: [{ id: 'accounts.quota_summary.read', label: '读取账户脱敏额度与花费汇总', scope: 'account', category: '账户' }]
+      items: [fullItem],
+      permissions: [{ id: 'accounts.quota_summary.read', label: '读取脱敏额度与花费', scope: 'account', category: '账户' }]
     })
+    mocks.update.mockResolvedValueOnce({ ...fullItem, policy: { full_access: false, global_permissions: [], rules: [] } })
     const wrapperWith = mountSettings()
     await flushPromises()
-    await wrapperWith.get('[data-test="create"]').trigger('click')
-    await wrapperWith.get('[data-test="name"]').setValue('我的监控面板')
+    await wrapperWith.findAll('button').find(button => button.text() === '编辑权限')!.trigger('click')
     await wrapperWith.get('[data-test="preset-quota-summary"]').trigger('click')
     expect(wrapperWith.get<HTMLInputElement>('[data-test="name"]').element.value).toBe('我的监控面板')
+    await wrapperWith.get('[data-test="save"]').trigger('click')
+    await flushPromises()
+    expect(mocks.update).toHaveBeenCalledWith('full-1', expect.objectContaining({
+      name: '我的监控面板',
+      confirm_full_access: false,
+      policy: {
+        full_access: false,
+        global_permissions: [],
+        rules: [{
+          permissions: ['accounts.quota_summary.read'],
+          group_ids: [],
+          all_groups: true,
+          include_ungrouped: true,
+          account_types: ['oauth', 'setup-token', 'apikey', 'upstream', 'bedrock', 'service_account'],
+          platforms: []
+        }]
+      }
+    }))
   })
 })
