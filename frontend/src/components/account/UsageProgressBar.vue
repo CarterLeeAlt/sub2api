@@ -72,10 +72,9 @@
 
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { useIntervalFn } from '@vueuse/core'
 import { useI18n } from 'vue-i18n'
-import type { AccountUsageInfo, OpenAIQuotaEstimate, WindowStats } from '@/types'
-import { formatCompactNumber, formatDateTime } from '@/utils/format'
+import type { OpenAIQuotaEstimate, WindowStats } from '@/types'
+import { formatCompactNumber } from '@/utils/format'
 
 const props = withDefaults(
   defineProps<{
@@ -87,7 +86,6 @@ const props = withDefaults(
     windowStats?: WindowStats | null
     estimatedTotalCost?: number | null
     officialQuota?: OpenAIQuotaEstimate
-    officialConsumption?: AccountUsageInfo['openai_consumption']
     showNowWhenIdle?: boolean
     remainingCapacity?: boolean
     displayRemaining?: boolean
@@ -103,81 +101,91 @@ const hasWindowStats = computed(() =>
   Boolean(props.windowStats && props.windowStats.requests > 0)
 )
 
+const now = ref(new Date())
+const resetTime = computed(() => props.resetsAt ? new Date(props.resetsAt).getTime() : NaN)
+const isWindowExpired = computed(() => resetTime.value <= now.value.getTime())
+let clockTimer: ReturnType<typeof setTimeout> | undefined
+
+function refreshClock() {
+  clearTimeout(clockTimer)
+  now.value = new Date()
+  const remaining = resetTime.value - now.value.getTime()
+  if (remaining > 0) {
+    // Keep the minute countdown and update official estimates at the reset instant.
+    const delay = props.officialQuota ? Math.min(60_000, remaining) : 60_000
+    clockTimer = setTimeout(refreshClock, delay)
+  }
+}
+
+function refreshClockWhenVisible() {
+  if (!document.hidden && props.resetsAt) refreshClock()
+}
+
+onMounted(() => {
+  refreshClock()
+  document.addEventListener('visibilitychange', refreshClockWhenVisible)
+})
+onUnmounted(() => {
+  clearTimeout(clockTimer)
+  document.removeEventListener('visibilitychange', refreshClockWhenVisible)
+})
+watch([resetTime, () => Boolean(props.officialQuota)], refreshClock)
+
+const officialWindowExpired = computed(() =>
+  isWindowExpired.value || props.officialQuota?.reason === 'window_expired'
+)
+
 const displayedTotalCost = computed(() => {
   if (props.estimatedTotalCost == null) return null
-  if (props.officialQuota) return props.officialQuota.total_usd ?? null
+  if (props.officialQuota) return officialWindowExpired.value ? null : props.officialQuota.total_usd ?? null
   return props.estimatedTotalCost
 })
 
-const officialDetails = computed(() => {
-  const lines: string[] = []
-  const quota = props.officialQuota
-  if (quota) {
-    if (quota.historical) lines.push(t('admin.accounts.usageWindow.officialCapacityHistorical'))
-    if (quota.sample_from && quota.sample_to) {
-      lines.push(`${formatDateTime(quota.sample_from)} — ${formatDateTime(quota.sample_to)}`)
-    }
-    lines.push(t('admin.accounts.usageWindow.officialWindowCost', { cost: quota.window_cost_usd.toFixed(4), count: quota.window_requests }))
-    if (quota.total_usd != null) {
-      lines.push(t('admin.accounts.usageWindow.officialCapacity', { cost: quota.total_usd.toFixed(2) }))
-      if (quota.lower_usd != null && quota.upper_usd != null) {
-        lines.push(t('admin.accounts.usageWindow.officialCapacityRange', { lower: quota.lower_usd.toFixed(2), upper: quota.upper_usd.toFixed(2) }))
-      } else if (quota.lower_usd != null) {
-        lines.push(t('admin.accounts.usageWindow.officialCapacityLowerBound', { lower: quota.lower_usd.toFixed(2) }))
-      }
-      lines.push(t('admin.accounts.usageWindow.officialCapacitySamples', { count: quota.samples, percent: quota.percent_delta.toFixed(1) }))
-      lines.push(t('admin.accounts.usageWindow.officialCapacityCostDelta', { cost: quota.cost_delta_usd.toFixed(4) }))
-      lines.push(t('admin.accounts.usageWindow.officialCapacityMeaning'))
-    }
-    if (quota.updated_at) lines.push(`${t('admin.accounts.usageWindow.quotaObservedAt')} ${formatDateTime(quota.updated_at)}`)
-    if (quota.reason) lines.push(t(`admin.accounts.usageWindow.quotaEstimateReasons.${quota.reason}`))
-    if (quota.incomplete_requests) lines.push(t('admin.accounts.usageWindow.officialConsumptionIncomplete', { count: quota.incomplete_requests }))
-  }
-  if (!quota && props.estimatedTotalCost != null) {
-    lines.push(t('admin.accounts.usageWindow.estimatedTotalCostTooltip'))
-  }
-  const consumption = props.officialConsumption
-  if (consumption?.error) {
-    lines.push(t('admin.accounts.usageWindow.officialConsumptionUnavailable'))
-  } else if (consumption) {
-    if (!consumption.requests) {
-      lines.push(t('admin.accounts.usageWindow.officialConsumptionEmpty'))
-    } else {
-      lines.push(`${t('admin.accounts.usageWindow.officialConsumption')} $${consumption.cost_usd.toFixed(4)}`)
-      if (consumption.first_completed_at) lines.push(t('admin.accounts.usageWindow.officialConsumptionSince', { date: formatDateTime(consumption.first_completed_at) }))
-      if (consumption.incomplete_requests) lines.push(t('admin.accounts.usageWindow.officialConsumptionIncomplete', { count: consumption.incomplete_requests }))
-    }
-  }
-  return lines.join('\n')
-})
-
-// Reactive clock for countdown — only runs when a reset time is shown,
-// to avoid creating many idle timers across large account lists.
-const now = ref(new Date())
-const { pause: pauseClock, resume: resumeClock } = useIntervalFn(
-  () => {
-    now.value = new Date()
-  },
-  60_000,
-  { immediate: false },
-)
-if (props.resetsAt) resumeClock()
-const refreshClockWhenVisible = () => {
-  if (!document.hidden && props.resetsAt) now.value = new Date()
+function formatQuotaUsd(cost: number) {
+  return cost.toFixed(cost > 0 && cost < 0.01 ? 4 : 2)
 }
-onMounted(() => document.addEventListener('visibilitychange', refreshClockWhenVisible))
-onUnmounted(() => document.removeEventListener('visibilitychange', refreshClockWhenVisible))
-watch(
-  () => props.resetsAt,
-  (val) => {
-    if (val) {
-      now.value = new Date()
-      resumeClock()
-    } else {
-      pauseClock()
-    }
-  },
-)
+
+const officialDetails = computed(() => {
+  const quota = props.officialQuota
+  if (!quota) {
+    return props.estimatedTotalCost != null ? t('admin.accounts.usageWindow.estimatedTotalCostTooltip') : ''
+  }
+  if (officialWindowExpired.value) {
+    return t('admin.accounts.usageWindow.quotaEstimateReasons.window_expired')
+  }
+
+  const lines: string[] = []
+  const hasEstimate = quota.total_usd != null
+  if (quota.total_usd != null) {
+    const cost = quota.total_usd.toFixed(2)
+    lines.push(quota.lower_usd != null && quota.upper_usd != null
+      ? t('admin.accounts.usageWindow.officialCapacityWithRange', {
+        cost, lower: quota.lower_usd.toFixed(2), upper: quota.upper_usd.toFixed(2)
+      })
+      : t('admin.accounts.usageWindow.officialCapacity', { cost }))
+  }
+  if (hasEstimate || quota.window_requests > 0) {
+    lines.push(t('admin.accounts.usageWindow.officialWindowCost', {
+      cost: formatQuotaUsd(quota.window_cost_usd), count: quota.window_requests
+    }))
+  }
+
+  const notes: string[] = []
+  if (hasEstimate && quota.reason === 'observation_stale') {
+    notes.push(t('admin.accounts.usageWindow.officialCapacityStale'))
+  } else if (hasEstimate && quota.reason === 'boundary_overlap') {
+    notes.push(t('admin.accounts.usageWindow.officialCapacityBoundaryOverlap'))
+  } else if (hasEstimate && quota.reason === 'pending_usage') {
+    notes.push(t('admin.accounts.usageWindow.officialCapacityPending'))
+  } else if (quota.reason) {
+    notes.push(t(`admin.accounts.usageWindow.quotaEstimateReasons.${quota.reason}`))
+  }
+  if (quota.incomplete_requests > 0) {
+    notes.push(t('admin.accounts.usageWindow.officialWindowIncomplete', { count: quota.incomplete_requests }))
+  }
+  // An estimate leaves one line for status notices and pricing gaps.
+  return (hasEstimate && notes.length ? [...lines, notes.join(' · ')] : [...lines, ...notes]).join('\n')
+})
 
 // Label background colors
 const labelClass = computed(() => {
@@ -291,8 +299,7 @@ const formatResetTime = computed(() => {
     return props.showNowWhenIdle && props.utilization <= 0 ? t('usage.resetNow') : '-'
   }
 
-  const date = new Date(props.resetsAt)
-  const diffMs = date.getTime() - now.value.getTime()
+  const diffMs = resetTime.value - now.value.getTime()
 
   // resetsAt 已过期：utilization>0 说明后端窗口数据还没刷新（active poll 没回写），
   // 显示「待刷新」以区别于真正可用的「现在」。

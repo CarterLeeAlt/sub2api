@@ -268,7 +268,6 @@ func TestOpenAIConsumptionLegacyCutoffAndNewBaseline(t *testing.T) {
 	got, err = repo.GetOpenAIQuotaEstimates(t.Context(), member, "main", nextAt.Add(2*time.Minute+time.Second))
 	require.NoError(t, err)
 	require.Equal(t, "ready", got["7d"].Status)
-	require.False(t, got["7d"].Historical)
 	require.InDelta(t, 50, *got["7d"].TotalUSD, 1e-9)
 	stats, err = repo.GetOpenAIConsumptionStats(t.Context(), 3)
 	require.NoError(t, err)

@@ -56,7 +56,7 @@ func TestOpenAIQuotaObservationsLateSettlementAndPools(t *testing.T) {
 	observe(start.Add(2*time.Hour), 60, "main")
 	estimates, err := usage.GetOpenAIQuotaEstimates(t.Context(), member, "main", start.Add(2*time.Hour+time.Second))
 	require.NoError(t, err)
-	require.True(t, estimates["7d"].Historical)
+	require.Equal(t, "ready", estimates["7d"].Status)
 	require.InDelta(t, 50, *estimates["7d"].TotalUSD, 1e-10)
 	require.Equal(t, "pending_usage", estimates["7d"].Reason)
 	for range 2 {
@@ -80,9 +80,8 @@ func TestOpenAIQuotaObservationsLateSettlementAndPools(t *testing.T) {
 	afterCross, err := usage.GetOpenAIQuotaEstimates(t.Context(), member, "main", start.Add(2*time.Hour+time.Second))
 	require.NoError(t, err)
 	require.Equal(t, "boundary_overlap", afterCross["7d"].Reason)
-	require.False(t, afterCross["7d"].Historical)
 	require.InDelta(t, 50, *afterCross["7d"].TotalUSD, 1e-10)
-	require.InDelta(t, 12.0/19*100, *afterCross["7d"].UpperUSD, 1e-10)
+	require.InDelta(t, (4.0/7+8.0/11)*50, *afterCross["7d"].UpperUSD, 1e-10)
 }
 
 func TestOpenAIConsumptionStatisticalCorrection(t *testing.T) {
@@ -219,7 +218,6 @@ func TestOpenAIQuotaObservationsLongRunningAndExpiredPending(t *testing.T) {
 				require.InDelta(t, 50, *got["7d"].TotalUSD, 1e-10)
 			} else {
 				require.Nil(t, got["7d"].TotalUSD, "所有样本均有待结算或未知边界时，没有真实配对可供回退")
-				require.False(t, got["7d"].Historical)
 			}
 		})
 	}
@@ -239,7 +237,7 @@ func TestOpenAIQuotaObservationsActualWindowAndMissingUsage(t *testing.T) {
 	got, err := repo.GetOpenAIQuotaEstimates(t.Context(), member, "main", at)
 	require.NoError(t, err)
 	require.Equal(t, int64(1), got["7d"].IncompleteRequests)
-	require.Equal(t, "observation_stale", got["7d"].Reason)
+	require.Equal(t, "window_expired", got["7d"].Reason)
 	require.Nil(t, got["7d"].TotalUSD)
 }
 
@@ -465,4 +463,171 @@ func TestOpenAIConsumptionFrozenUnpricedAndIdentityMismatch(t *testing.T) {
 		require.NoError(t, err)
 		require.Zero(t, stats.Requests)
 	})
+}
+
+func TestOpenAIQuotaObservationsDuplicateAccountsNoFalseConflict(t *testing.T) {
+	db := consumptionTestDB(t)
+	repo := &usageLogRepository{sql: db}
+	accountA := &service.Account{ID: 3, Platform: service.PlatformOpenAI, Type: service.AccountTypeOAuth, Credentials: map[string]any{"chatgpt_account_id": "workspace", "chatgpt_user_id": "member"}}
+	accountB := &service.Account{ID: 4, Platform: service.PlatformOpenAI, Type: service.AccountTypeOAuth, Credentials: map[string]any{"chatgpt_account_id": "workspace", "chatgpt_user_id": "member"}}
+	member := service.OpenAIConsumptionIdentity(accountA)
+
+	start := time.Now().UTC().Truncate(time.Second).Add(-2 * time.Hour)
+	reset := start.Add(7 * 24 * time.Hour)
+	prevEnd := start.Add(-time.Minute)
+	oldA := map[string]any{
+		"codex_wham_query_started_at": prevEnd.Add(-2 * time.Minute).Format(time.RFC3339Nano),
+		"codex_wham_usage_updated_at": prevEnd.Add(-time.Minute).Format(time.RFC3339Nano),
+		"codex_wham_pool":             "main", "codex_wham_plan_type": "business",
+		"codex_wham_workspace_matched": true, "codex_wham_member_matched": true,
+		"codex_wham_7d_window_present": true, "codex_wham_7d_reset_at": prevEnd.Format(time.RFC3339Nano),
+		"codex_wham_7d_reported_reset_at": int(prevEnd.Unix()), "codex_wham_7d_window_seconds": 604800,
+		"codex_wham_7d_used_percent": 90.0,
+	}
+	require.NotNil(t, service.ApplyOpenAIWeeklyReset(nil, oldA))
+
+	var oldB map[string]any
+	for i, used := range []float64{10, 14} {
+		at := start.Add(time.Duration(i+1) * 10 * time.Minute)
+		if i == 1 {
+			cmd := consumptionCommand("dup-member-call")
+			cmd.BalanceCost = 0
+			cmd.OpenAIConsumption.MemberIdentity = member
+			cmd.OpenAIConsumption.CompletedAt = at.Add(-time.Minute)
+			cmd.OpenAIConsumption.PricingAt = cmd.OpenAIConsumption.CompletedAt.Add(-time.Second)
+			cmd.OpenAIConsumption.CostUSD, cmd.OpenAIConsumption.Parts[0].CostUSD = 2.0, 2.0
+			_, err := NewUsageBillingRepository(nil, db).Apply(t.Context(), cmd)
+			require.NoError(t, err)
+		}
+		makePoll := func(jitter time.Duration) map[string]any {
+			return map[string]any{
+				"codex_wham_query_started_at": at.Format(time.RFC3339Nano),
+				"codex_wham_usage_updated_at": at.Add(time.Second).Format(time.RFC3339Nano),
+				"codex_wham_pool":             "main", "codex_wham_plan_type": "business",
+				"codex_wham_workspace_matched": true, "codex_wham_member_matched": true,
+				"codex_wham_7d_window_present": true, "codex_wham_7d_reset_at": reset.Add(jitter).Format(time.RFC3339Nano),
+				"codex_wham_7d_reported_reset_at": int(reset.Add(jitter).Unix()), "codex_wham_7d_window_seconds": 604800,
+				"codex_wham_7d_used_percent": used,
+			}
+		}
+		pollA := makePoll(time.Second)
+		pollB := makePoll(0)
+		service.ApplyOpenAIWeeklyReset(oldA, pollA)
+		service.ApplyOpenAIWeeklyReset(oldB, pollB)
+		oldA, oldB = pollA, pollB
+
+		for _, item := range []struct {
+			acct *service.Account
+			upd  map[string]any
+		}{{accountA, pollA}, {accountB, pollB}} {
+			tx, err := db.BeginTx(t.Context(), nil)
+			require.NoError(t, err)
+			require.NoError(t, insertOpenAIQuotaObservations(t.Context(), tx, item.acct, item.upd))
+			require.NoError(t, tx.Commit())
+		}
+	}
+
+	var count int
+	var allVerified bool
+	require.NoError(t, db.QueryRow(`SELECT count(*), bool_and((reading->>'verified')::boolean) FROM openai_quota_observations WHERE member_identity=$1 AND window_kind='7d'`, member).Scan(&count, &allVerified))
+	require.Equal(t, 2, count)
+	require.True(t, allVerified, "duplicate accounts observing the same cycle must not mark shared generation unverified")
+	got, err := repo.GetOpenAIQuotaEstimates(t.Context(), member, "main", start.Add(25*time.Minute))
+	require.NoError(t, err)
+	require.Equal(t, "ready", got["7d"].Status)
+	require.InDelta(t, 50.0, *got["7d"].TotalUSD, 1e-9)
+	// Replaying an identical generation whose period_start has sub-microsecond nanoseconds must stay verified.
+	nanoStart := start.Add(123456789 * time.Nanosecond)
+	nanoAt := start.Add(30 * time.Minute).Add(987654321 * time.Nanosecond)
+	nanoUpdates := map[string]any{
+		"codex_wham_query_started_at": nanoAt.Format(time.RFC3339Nano),
+		"codex_wham_usage_updated_at": nanoAt.Add(time.Second).Format(time.RFC3339Nano),
+		"codex_wham_pool":             "main", "codex_wham_plan_type": "business",
+		"codex_wham_workspace_matched": true, "codex_wham_member_matched": true,
+		"codex_wham_7d_window_present": true, "codex_wham_7d_reset_at": reset.Format(time.RFC3339Nano),
+		"codex_wham_7d_reported_reset_at": int(reset.Unix()), "codex_wham_7d_window_seconds": 604800,
+		"codex_wham_7d_used_percent":       14.0,
+		service.OpenAIWeeklyPeriodStartKey: nanoStart.Format(time.RFC3339Nano),
+		service.OpenAIWeeklyPeriodEndKey:   reset.Format(time.RFC3339Nano),
+		service.OpenAIWeeklyPeriodIDKey:    "7d:reset:" + nanoStart.Format(time.RFC3339Nano),
+	}
+	for range 2 {
+		tx, err := db.BeginTx(t.Context(), nil)
+		require.NoError(t, err)
+		require.NoError(t, insertOpenAIQuotaObservations(t.Context(), tx, accountA, nanoUpdates))
+		require.NoError(t, tx.Commit())
+	}
+	var nanoVerified bool
+	require.NoError(t, db.QueryRow(`SELECT (reading->>'verified')::boolean FROM openai_quota_observations WHERE member_identity=$1 AND window_kind='7d' AND generation=$2`,
+		member, nanoAt.Add(time.Second).UTC().Format(time.RFC3339Nano)).Scan(&nanoVerified))
+	require.True(t, nanoVerified, "sub-microsecond period_start roundtrip must not cause false generation conflict")
+}
+
+func TestOpenAIQuotaObservationsIdleSlidingStaysFresh(t *testing.T) {
+	db := consumptionTestDB(t)
+	repo := &usageLogRepository{sql: db}
+	account := &service.Account{ID: 3, Platform: service.PlatformOpenAI, Type: service.AccountTypeOAuth, Credentials: map[string]any{"chatgpt_account_id": "workspace", "chatgpt_user_id": "member"}}
+	member := service.OpenAIConsumptionIdentity(account)
+
+	t0 := time.Now().UTC().Truncate(time.Second).Add(-6 * time.Hour)
+	makeIdle := func(at time.Time) map[string]any {
+		reset := at.Add(5 * time.Hour)
+		return map[string]any{
+			"codex_wham_query_started_at": at.Format(time.RFC3339Nano),
+			"codex_wham_usage_updated_at": at.Add(time.Second).Format(time.RFC3339Nano),
+			"codex_wham_pool":             "main", "codex_wham_plan_type": "business",
+			"codex_wham_workspace_matched": true, "codex_wham_member_matched": true,
+			"codex_wham_5h_window_present": true, "codex_wham_5h_reset_at": reset.Format(time.RFC3339Nano),
+			"codex_wham_5h_reported_reset_at": int(reset.Unix()), "codex_wham_5h_window_seconds": 18000,
+			"codex_wham_5h_used_percent": 0.0,
+		}
+	}
+	poll0 := makeIdle(t0)
+	service.ApplyOpenAIWeeklyReset(nil, poll0)
+	tx, err := db.BeginTx(t.Context(), nil)
+	require.NoError(t, err)
+	require.NoError(t, insertOpenAIQuotaObservations(t.Context(), tx, account, poll0))
+	require.NoError(t, tx.Commit())
+
+	t5m := t0.Add(5 * time.Minute)
+	poll5m := makeIdle(t5m)
+	service.ApplyOpenAIWeeklyReset(poll0, poll5m)
+	tx, err = db.BeginTx(t.Context(), nil)
+	require.NoError(t, err)
+	require.NoError(t, insertOpenAIQuotaObservations(t.Context(), tx, account, poll5m))
+	require.NoError(t, tx.Commit())
+
+	var count int
+	require.NoError(t, db.QueryRow(`SELECT count(*) FROM openai_quota_observations WHERE member_identity=$1 AND window_kind='5h'`, member).Scan(&count))
+	require.Equal(t, 1, count, "idle sliding within 10 minutes should skip duplicate row")
+
+	t6 := t0.Add(6 * time.Hour)
+	poll6 := makeIdle(t6)
+	service.ApplyOpenAIWeeklyReset(poll5m, poll6)
+	tx, err = db.BeginTx(t.Context(), nil)
+	require.NoError(t, err)
+	require.NoError(t, insertOpenAIQuotaObservations(t.Context(), tx, account, poll6))
+	require.NoError(t, tx.Commit())
+
+	require.NoError(t, db.QueryRow(`SELECT count(*) FROM openai_quota_observations WHERE member_identity=$1 AND window_kind='5h'`, member).Scan(&count))
+	require.Equal(t, 2, count, "idle sliding past 10 minutes should insert a fresh row without mutating prior generation")
+
+	// Late conflicting submission for G0 must still collide with G0 and mark it unverified.
+	conflict0 := makeIdle(t0)
+	conflict0["codex_wham_5h_used_percent"] = 12.0
+	service.ApplyOpenAIWeeklyReset(nil, conflict0)
+	tx, err = db.BeginTx(t.Context(), nil)
+	require.NoError(t, err)
+	require.NoError(t, insertOpenAIQuotaObservations(t.Context(), tx, account, conflict0))
+	require.NoError(t, tx.Commit())
+	var g0Verified bool
+	require.NoError(t, db.QueryRow(`SELECT (reading->>'verified')::boolean FROM openai_quota_observations WHERE member_identity=$1 AND window_kind='5h' AND generation=$2`,
+		member, t0.Add(time.Second).UTC().Format(time.RFC3339Nano)).Scan(&g0Verified))
+	require.False(t, g0Verified, "original idle generation must remain in table to catch late conflicts")
+
+	got, err := repo.GetOpenAIQuotaEstimates(t.Context(), member, "main", t6.Add(5*time.Minute))
+	require.NoError(t, err)
+	require.Equal(t, "collecting", got["5h"].Status)
+	require.Equal(t, "insufficient_samples", got["5h"].Reason)
+	require.Nil(t, got["5h"].TotalUSD)
 }

@@ -220,6 +220,7 @@ func TestOpenAIQuotaObservationsAnchorJitterBeforeCountingConsumption(t *testing
 			}
 			reset := start.Add(time.Duration(seconds) * time.Second)
 			prefix := "codex_wham_" + window + "_"
+			periodID := window + ":" + start.Format(time.RFC3339Nano)
 			repo := &usageLogRepository{sql: db}
 			for i, jitter := range []time.Duration{0, time.Second, -time.Second, time.Second, 5 * time.Second} {
 				cmd := consumptionCommand(fmt.Sprintf("jitter-%s-%d", window, i))
@@ -235,7 +236,8 @@ func TestOpenAIQuotaObservationsAnchorJitterBeforeCountingConsumption(t *testing
 					"codex_wham_query_started_at": at.Format(time.RFC3339Nano), "codex_wham_usage_updated_at": at.Add(time.Second).Format(time.RFC3339Nano),
 					"codex_wham_pool": "main", "codex_wham_plan_type": "business", "codex_wham_workspace_matched": true, "codex_wham_member_matched": true,
 					prefix + "window_present": true, prefix + "reset_at": reset.Add(jitter).Format(time.RFC3339Nano),
-					prefix + "reported_reset_at": int(reset.Add(jitter).Unix()), prefix + "window_seconds": seconds, prefix + "used_percent": float64(2 * (i + 1)),
+					prefix + "reported_reset_at": int(reset.Add(jitter).Unix()), prefix + "window_seconds": seconds, prefix + "used_percent": float64(3 * (i + 1)),
+					prefix + "period_id": periodID,
 				}
 				tx, err := db.BeginTx(t.Context(), nil)
 				require.NoError(t, err)
@@ -260,6 +262,7 @@ func TestOpenAIQuotaObservationsAnchorJitterBeforeCountingConsumption(t *testing
 				require.NoError(t, json.Unmarshal(encoded, &reading))
 				require.True(t, reading.PeriodStart.Equal(persistedStart))
 				require.True(t, reading.ResetAt.Equal(persistedReset))
+				require.Equal(t, "/"+periodID, reading.ResetMarker)
 				before, err := repo.GetOpenAIQuotaEstimates(t.Context(), member, "main", at.Add(time.Second))
 				require.NoError(t, err)
 				require.Equal(t, i+1, before[window].Samples)
@@ -269,7 +272,7 @@ func TestOpenAIQuotaObservationsAnchorJitterBeforeCountingConsumption(t *testing
 					require.Nil(t, before[window].TotalUSD)
 				} else {
 					require.Equal(t, "ready", before[window].Status)
-					require.InDelta(t, 100.5, *before[window].TotalUSD, 1e-9)
+					require.InDelta(t, 67, *before[window].TotalUSD, 1e-9)
 				}
 				_, err = db.Exec(`INSERT INTO usage_logs(request_id) VALUES('jitter-receipt'); DELETE FROM usage_logs`)
 				require.NoError(t, err)
@@ -277,20 +280,45 @@ func TestOpenAIQuotaObservationsAnchorJitterBeforeCountingConsumption(t *testing
 				require.NoError(t, err)
 				require.Equal(t, before, after)
 			}
+			// A real reset can keep its scheduled end. Its first 0% observation
+			// must count only from the new boundary, independent of the old anchor.
+			at := start.Add(10 * time.Minute)
+			updates := map[string]any{
+				"codex_wham_query_started_at": at.Format(time.RFC3339Nano), "codex_wham_usage_updated_at": at.Add(time.Second).Format(time.RFC3339Nano),
+				"codex_wham_pool": "main", "codex_wham_plan_type": "business", "codex_wham_workspace_matched": true, "codex_wham_member_matched": true,
+				prefix + "window_present": true, prefix + "reset_at": reset.Format(time.RFC3339Nano),
+				prefix + "reported_reset_at": int(reset.Unix()), prefix + "window_seconds": seconds, prefix + "used_percent": 0,
+				prefix + "period_id":    window + ":reset:" + at.Format(time.RFC3339Nano),
+				prefix + "period_start": at.Format(time.RFC3339Nano), prefix + "period_end": reset.Format(time.RFC3339Nano),
+			}
+			tx, err := db.BeginTx(t.Context(), nil)
+			require.NoError(t, err)
+			defer func() { _ = tx.Rollback() }()
+			require.NoError(t, insertOpenAIQuotaObservations(t.Context(), tx, account, updates))
+			require.NoError(t, tx.Commit())
+			readings, err := repo.getOpenAIQuotaObservations(t.Context(), member, "main", at.Add(time.Second))
+			require.NoError(t, err)
+			require.Len(t, readings[window], 1)
+			require.True(t, at.Equal(readings[window][0].PeriodStart))
+			require.Zero(t, readings[window][0].CostUSD)
+			got, err := repo.GetOpenAIQuotaEstimates(t.Context(), member, "main", at.Add(time.Second))
+			require.NoError(t, err)
+			require.Equal(t, "collecting", got[window].Status)
+			require.Nil(t, got[window].TotalUSD)
 		})
 	}
 }
 
-func TestOpenAIQuotaObservationsHistoricalJitter(t *testing.T) {
+func TestOpenAIQuotaObservationsLegacyJitter(t *testing.T) {
 	f := newQuotaArchiveFixture(t)
 	// 模拟已有库中未锚定的历史观测；最后一条的边界比前两条多一秒。
 	_, err := f.db.Exec(`UPDATE openai_quota_observations SET period_start=period_start+interval '1 second',reset_at=reset_at+interval '1 second',
 	 reading=jsonb_set(jsonb_set(reading,'{period_start}',to_jsonb(period_start+interval '1 second')),'{reset_at}',to_jsonb(reset_at+interval '1 second'))
 	 WHERE window_kind='7d' AND query_started=$1`, f.at.Add(2*time.Hour))
 	require.NoError(t, err)
-	got, err := f.repo.GetOpenAIQuotaEstimates(t.Context(), f.member, "main", time.Now())
+	got, err := f.repo.GetOpenAIQuotaEstimates(t.Context(), f.member, "main", f.at.Add(2*time.Hour+time.Second))
 	require.NoError(t, err)
 	require.Equal(t, 3, got["7d"].Samples)
-	require.True(t, got["7d"].Historical)
+	require.Equal(t, "ready", got["7d"].Status)
 	require.InDelta(t, 50, *got["7d"].TotalUSD, 1e-9)
 }

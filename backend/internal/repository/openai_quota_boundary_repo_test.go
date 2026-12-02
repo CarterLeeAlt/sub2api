@@ -464,25 +464,24 @@ func TestOpenAIQuotaObservationContinuousBoundaryAcrossCycles(t *testing.T) {
 			insertQuotaTestObservation(t, db, f.account, f.at, currentReset, 604800, 45)
 			initial, err := f.repo.GetOpenAIQuotaEstimates(t.Context(), f.member, "main", f.at.Add(time.Second))
 			require.NoError(t, err)
-			require.True(t, initial["7d"].Historical)
-			require.InDelta(t, 723.36, *initial["7d"].TotalUSD, 1e-9)
+			require.Equal(t, "collecting", initial["7d"].Status)
+			require.Nil(t, initial["7d"].TotalUSD)
 
 			f.recordBoundary(t, "current-growth", "main", "complete", "tracked", .68, f.at.Add(time.Minute), f.at.Add(90*time.Second))
-			insertQuotaTestObservation(t, db, f.account, f.at.Add(2*time.Minute), currentReset, 604800, 46)
+			insertQuotaTestObservation(t, db, f.account, f.at.Add(2*time.Minute), currentReset, 604800, 48)
 			ready, err := f.repo.GetOpenAIQuotaEstimates(t.Context(), f.member, "main", f.at.Add(2*time.Minute+time.Second))
 			require.NoError(t, err)
 			estimate := ready["7d"]
 			require.Equal(t, "ready", estimate.Status)
-			require.Equal(t, "low_percent_delta", estimate.Reason)
-			require.False(t, estimate.Historical)
-			require.InDelta(t, 68, *estimate.TotalUSD, 1e-9)
-			require.InDelta(t, 29, *estimate.LowerUSD, 1e-9)
-			require.Nil(t, estimate.UpperUSD)
+			require.Equal(t, "boundary_overlap", estimate.Reason)
+			require.InDelta(t, .68/3*100, *estimate.TotalUSD, 1e-9)
+			require.InDelta(t, 14.5, *estimate.LowerUSD, 1e-9)
+			require.InDelta(t, 39, *estimate.UpperUSD, 1e-9)
 			require.Equal(t, f.at.Add(time.Second), *estimate.SampleFrom)
 			require.Equal(t, f.at.Add(2*time.Minute+time.Second), *estimate.SampleTo)
 			groups, err := f.repo.getOpenAIQuotaObservations(t.Context(), f.member, "main", f.at.Add(2*time.Minute+time.Second))
 			require.NoError(t, err)
-			require.Len(t, groups["7d"], 4, "历史周期和本周期都应由 SQL 重建")
+			require.Len(t, groups["7d"], 2)
 			for _, reading := range groups["7d"] {
 				require.Equal(t, int64(1), reading.Boundary)
 				require.InDelta(t, .1, reading.BoundaryCostUSD, 1e-10)
@@ -490,23 +489,22 @@ func TestOpenAIQuotaObservationContinuousBoundaryAcrossCycles(t *testing.T) {
 				require.Zero(t, reading.Pending)
 			}
 
-			for _, state := range []string{"no_growth", "pending_usage", "observation_stale"} {
+			for _, state := range []string{"boundary_overlap", "pending_usage", "observation_stale"} {
 				at := f.at.Add(3 * time.Minute)
 				if state == "pending_usage" {
 					at = f.at.Add(4 * time.Minute)
 					require.NoError(t, f.repo.BeginOpenAIConsumption(t.Context(), "current-pending", 3, f.member, "main", at.Add(-30*time.Second)))
 				}
 				if state != "observation_stale" {
-					insertQuotaTestObservation(t, db, f.account, at, currentReset, 604800, 46)
+					insertQuotaTestObservation(t, db, f.account, at, currentReset, 604800, 48)
 				} else {
 					at = f.at.Add(35 * time.Minute)
 				}
 				got, err := f.repo.GetOpenAIQuotaEstimates(t.Context(), f.member, "main", at.Add(time.Second))
 				require.NoError(t, err)
-				require.Equal(t, "collecting", got["7d"].Status)
+				require.Equal(t, "ready", got["7d"].Status)
 				require.Equal(t, state, got["7d"].Reason)
-				require.True(t, got["7d"].Historical)
-				require.InDelta(t, 68, *got["7d"].TotalUSD, 1e-9, "SQL 重建后应回退本周期 68，不能回弹到上期 723.36")
+				require.Equal(t, estimate.TotalUSD, got["7d"].TotalUSD)
 				require.Equal(t, estimate.LowerUSD, got["7d"].LowerUSD)
 				require.Equal(t, estimate.UpperUSD, got["7d"].UpperUSD)
 				require.Equal(t, estimate.SampleFrom, got["7d"].SampleFrom)

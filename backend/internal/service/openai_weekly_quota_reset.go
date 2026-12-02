@@ -9,6 +9,8 @@ import (
 )
 
 const OpenAIWeeklyPeriodStartKey = "codex_wham_7d_period_start"
+const OpenAIWeeklyPeriodIDKey = "codex_wham_7d_period_id"
+const OpenAIWeeklyPeriodReasonKey = "codex_wham_7d_period_reason"
 
 const weeklyQuotaTrackingKey = "codex_wham_7d_tracking"
 const weeklyQuotaIdentityKey = "codex_wham_member_identity"
@@ -16,6 +18,7 @@ const OpenAIWeeklyPeriodEndKey = "codex_wham_7d_period_end"
 
 const OpenAIFiveHourPeriodStartKey = "codex_wham_5h_period_start"
 const OpenAIFiveHourPeriodEndKey = "codex_wham_5h_period_end"
+const OpenAIFiveHourPeriodIDKey = "codex_wham_5h_period_id"
 const fiveHourQuotaTrackingKey = "codex_wham_5h_tracking"
 
 // OpenAICreditResetWindowsKey records which main window(s) a redeemed reset
@@ -482,11 +485,39 @@ func resolveOpenAICreditResetWindows(old, updates map[string]any, previous7d, cu
 	return openAICreditResetWindowsUnknown
 }
 
+func inheritOpenAIQuotaPeriodID(old, updates map[string]any, idKey, startKey string) {
+	if id := strings.TrimSpace(optionalExtraString(old, idKey)); id != "" {
+		updates[idKey] = id
+	} else if start := strings.TrimSpace(optionalExtraString(old, startKey)); start != "" {
+		// Preserve the marker already recorded in observations of this period.
+		updates[idKey] = start
+	}
+}
+
+func updateOpenAIQuotaPeriodID(updates map[string]any, idKey, window, reason string, start, observed time.Time) {
+	switch reason {
+	case "reset_time_confirmed", "stale_boundary_repaired", "":
+		if optionalExtraString(updates, idKey) != "" {
+			return
+		}
+	case "seat_tier_changed", "weekly_identity_changed", "usage_reset_observed":
+		// These events may retain the same upstream schedule and boundary.
+		updates[idKey] = window + ":reset:" + observed.UTC().Format(time.RFC3339Nano)
+		return
+	}
+	updates[idKey] = window + ":" + start.UTC().Format(time.RFC3339Nano)
+}
+
 // ApplyOpenAIWeeklyReset runs with the account row locked. It maintains both
 // the 7d and 5h billing period boundaries from a single authoritative snapshot.
 func ApplyOpenAIWeeklyReset(old, updates map[string]any) *OpenAIWeeklyReset {
 	observed, _ := time.Parse(time.RFC3339Nano, codexWhamSnapshotGeneration(updates))
 	lastObserved, _ := time.Parse(time.RFC3339Nano, codexWhamSnapshotGeneration(old))
+	inheritOpenAIQuotaPeriodID(old, updates, OpenAIWeeklyPeriodIDKey, OpenAIWeeklyPeriodStartKey)
+	inheritOpenAIQuotaPeriodID(old, updates, OpenAIFiveHourPeriodIDKey, OpenAIFiveHourPeriodStartKey)
+	if reason, ok := old[OpenAIWeeklyPeriodReasonKey]; ok {
+		updates[OpenAIWeeklyPeriodReasonKey] = reason
+	}
 	if !observed.After(lastObserved) {
 		updates[OpenAIWeeklyPeriodStartKey] = old[OpenAIWeeklyPeriodStartKey]
 		if old != nil {
@@ -588,6 +619,8 @@ func ApplyOpenAIWeeklyReset(old, updates map[string]any) *OpenAIWeeklyReset {
 		updates[OpenAIWeeklyPeriodEndKey] = current.ResetAt.UTC().Format(time.RFC3339Nano)
 		event.Start = freshStart
 		event.Reason, event.Source = "weekly_identity_changed", "upstream_observation"
+		updates[OpenAIWeeklyPeriodReasonKey] = event.Reason
+		updateOpenAIQuotaPeriodID(updates, OpenAIWeeklyPeriodIDKey, "7d", event.Reason, freshStart, current.ObservedAt)
 		applyOpenAIFiveHourPeriod(old, updates, previous5h, current5h, &tracking5h, event, identityBoundAt, lastObserved)
 		return event
 	}
@@ -601,7 +634,7 @@ func ApplyOpenAIWeeklyReset(old, updates map[string]any) *OpenAIWeeklyReset {
 		current.Plan == previous.Plan &&
 		current.HasFiveHour == previous.HasFiveHour &&
 		current.WindowSeconds == previous.WindowSeconds &&
-		current.CreditRedeemedAt == previous.CreditRedeemedAt {
+		(current.CreditRedeemedAt == previous.CreditRedeemedAt || !openAICreditResetAppliesToWindow(updates, "7d")) {
 		start := current.clampedNominalStart()
 		if saved != nil && start.Before(*saved) {
 			start = *saved
@@ -615,10 +648,12 @@ func ApplyOpenAIWeeklyReset(old, updates map[string]any) *OpenAIWeeklyReset {
 		storeWeeklyQuotaTracking(updates, tracking)
 		updates[OpenAIWeeklyPeriodStartKey] = start.UTC().Format(time.RFC3339Nano)
 		updates[OpenAIWeeklyPeriodEndKey] = current.ResetAt.UTC().Format(time.RFC3339Nano)
+		updateOpenAIQuotaPeriodID(updates, OpenAIWeeklyPeriodIDKey, "7d", "", start, current.ObservedAt)
 		// One-time self-heal if saved period_start was stuck in an older cycle.
 		if saved == nil || previous.clampedNominalStart().After(saved.Add(time.Duration(openAIIdleWindowSlackSeconds)*time.Second)) {
 			event.Start = start
 			event.Reason, event.Source = "idle_window_reset", "upstream_weekly_schedule"
+			updates[OpenAIWeeklyPeriodReasonKey] = event.Reason
 			applyOpenAIFiveHourPeriod(old, updates, previous5h, current5h, &tracking5h, event, identityBoundAt, lastObserved)
 			return event
 		}
@@ -636,6 +671,12 @@ func ApplyOpenAIWeeklyReset(old, updates map[string]any) *OpenAIWeeklyReset {
 		event.Start = clampToIdentityBoundAt(event.Start, identityBoundAt, current.ObservedAt)
 		updates[OpenAIWeeklyPeriodStartKey] = event.Start.UTC().Format(time.RFC3339Nano)
 		updates[OpenAIWeeklyPeriodEndKey] = current.ResetAt.UTC().Format(time.RFC3339Nano)
+		updates[OpenAIWeeklyPeriodReasonKey] = event.Reason
+		periodReason := event.Reason
+		if event.Reason == "new_weekly_schedule_confirmed" && event.ObservedAfter == nil {
+			periodReason = "stale_boundary_repaired"
+		}
+		updateOpenAIQuotaPeriodID(updates, OpenAIWeeklyPeriodIDKey, "7d", periodReason, event.Start, current.ObservedAt)
 		applyOpenAIFiveHourPeriod(old, updates, previous5h, current5h, &tracking5h, event, identityBoundAt, lastObserved)
 		return event
 	}
@@ -684,14 +725,17 @@ func applyOpenAIFiveHourPeriod(
 		freshStart := clampToIdentityBoundAt(current.clampedNominalStart(), identityBoundAt, current.ObservedAt)
 		updates[OpenAIFiveHourPeriodStartKey] = freshStart.UTC().Format(time.RFC3339Nano)
 		updates[OpenAIFiveHourPeriodEndKey] = current.ResetAt.UTC().Format(time.RFC3339Nano)
+		updateOpenAIQuotaPeriodID(updates, OpenAIFiveHourPeriodIDKey, "5h", "weekly_identity_changed", freshStart, current.ObservedAt)
 		return
 	}
 
 	// Idle sliding 5h continuation.
 	if previous != nil && previous.isIdleSliding() && current.isIdleSliding() &&
+		(weeklyEvent == nil || weeklyEvent.Reason != "seat_tier_changed") &&
 		previous.Identity == current.Identity &&
+		previous.Plan == current.Plan &&
 		current.WindowSeconds == previous.WindowSeconds &&
-		current.CreditRedeemedAt == previous.CreditRedeemedAt {
+		(current.CreditRedeemedAt == previous.CreditRedeemedAt || !openAICreditResetAppliesToWindow(updates, "5h")) {
 		start := clampToIdentityBoundAt(current.clampedNominalStart(), identityBoundAt, current.ObservedAt)
 		if saved != nil && start.Before(*saved) {
 			start = *saved
@@ -702,16 +746,18 @@ func applyOpenAIFiveHourPeriod(
 		storeFiveHourQuotaTracking(updates, *tracking)
 		updates[OpenAIFiveHourPeriodStartKey] = start.UTC().Format(time.RFC3339Nano)
 		updates[OpenAIFiveHourPeriodEndKey] = current.ResetAt.UTC().Format(time.RFC3339Nano)
+		updateOpenAIQuotaPeriodID(updates, OpenAIFiveHourPeriodIDKey, "5h", "", start, current.ObservedAt)
 		return
 	}
 
-	start, moved := selectFiveHourQuotaBoundary(previous, current, saved, savedEnd, identityBoundAt, lastObserved, tracking, weeklyEvent)
+	start, reason := selectFiveHourQuotaBoundary(previous, current, saved, savedEnd, identityBoundAt, lastObserved, tracking, weeklyEvent)
 	tracking.LastValid = current
 	storeFiveHourQuotaTracking(updates, *tracking)
-	if moved {
+	if reason != "" {
 		start = clampToIdentityBoundAt(start, identityBoundAt, current.ObservedAt)
 		updates[OpenAIFiveHourPeriodStartKey] = start.UTC().Format(time.RFC3339Nano)
 		updates[OpenAIFiveHourPeriodEndKey] = current.ResetAt.UTC().Format(time.RFC3339Nano)
+		updateOpenAIQuotaPeriodID(updates, OpenAIFiveHourPeriodIDKey, "5h", reason, start, current.ObservedAt)
 	}
 }
 
@@ -721,25 +767,18 @@ func selectFiveHourQuotaBoundary(
 	lastObserved time.Time,
 	tracking *fiveHourQuotaTracking,
 	weeklyEvent *OpenAIWeeklyReset,
-) (time.Time, bool) {
+) (time.Time, string) {
 	nominal := clampToIdentityBoundAt(current.clampedNominalStart(), identityBoundAt, current.ObservedAt)
 	if saved == nil {
-		return nominal, true
+		return nominal, "first_observation"
 	}
 	if previous == nil || previous.identityMismatch() {
-		return time.Time{}, false
+		return time.Time{}, ""
 	}
 
 	newSchedule := scheduleShifted(previous.ReportedResetAt, current.ReportedResetAt) && current.WindowSeconds > 0
 	rawStart := current.ResetAt.Add(-current.nominalDuration())
 	inObservedGap := newSchedule && rawStart.After(previous.ObservedAt) && !rawStart.After(current.ObservedAt) && rawStart.After(*saved)
-
-	if newSchedule && tracking.ResetAfter != nil && tracking.ResetBy != nil &&
-		rawStart.After(*tracking.ResetAfter) && !rawStart.After(*tracking.ResetBy) {
-		tracking.ResetAfter, tracking.ResetBy = nil, nil
-		tracking.PendingSchedule, tracking.PendingAfter = nil, nil
-		return rawStart, true
-	}
 
 	if weeklyEvent != nil && weeklyEvent.Reason == "seat_tier_changed" {
 		tracking.PendingSchedule, tracking.PendingAfter = nil, nil
@@ -751,7 +790,14 @@ func selectFiveHourQuotaBoundary(
 		if start.Before(*saved) {
 			start = current.ObservedAt
 		}
-		return start, true
+		return start, "seat_tier_changed"
+	}
+
+	if newSchedule && tracking.ResetAfter != nil && tracking.ResetBy != nil &&
+		rawStart.After(*tracking.ResetAfter) && !rawStart.After(*tracking.ResetBy) {
+		tracking.ResetAfter, tracking.ResetBy = nil, nil
+		tracking.PendingSchedule, tracking.PendingAfter = nil, nil
+		return rawStart, "reset_time_confirmed"
 	}
 
 	rolloverAnchor := previous.ResetAt
@@ -761,40 +807,40 @@ func selectFiveHourQuotaBoundary(
 	if newSchedule && !rawStart.Before(rolloverAnchor) && !rawStart.After(current.ObservedAt) && rawStart.After(*saved) {
 		tracking.PendingSchedule, tracking.PendingAfter = nil, nil
 		tracking.ResetAfter, tracking.ResetBy = nil, nil
-		return rawStart, true
+		return rawStart, "window_rollover"
 	}
 
 	if receipt := confirmedFiveHourQuotaReceipt(previous, current, *saved); receipt != nil {
 		tracking.PendingSchedule, tracking.PendingAfter = nil, nil
 		tracking.ResetAfter, tracking.ResetBy = nil, nil
-		return *receipt, true
+		return *receipt, "weekly_credit_redeemed"
 	}
 
 	if current.isIdleSliding() && (previous.UsedPercent > 0 || (newSchedule && nominal.After(*saved))) {
 		tracking.PendingSchedule, tracking.PendingAfter = nil, nil
 		tracking.ResetAfter, tracking.ResetBy = nil, nil
 		if nominal.Before(*saved) {
-			return current.ObservedAt, true
+			return current.ObservedAt, "idle_window_reset"
 		}
-		return nominal, true
+		return nominal, "idle_window_reset"
 	}
 
 	if previous.isIdleSliding() && !current.isIdleSliding() && inObservedGap {
 		tracking.PendingSchedule, tracking.PendingAfter = nil, nil
 		tracking.ResetAfter, tracking.ResetBy = nil, nil
-		return rawStart, true
+		return rawStart, "window_activated"
 	}
 
 	if inObservedGap && current.UsedPercent < previous.UsedPercent {
 		tracking.PendingSchedule, tracking.PendingAfter = nil, nil
 		tracking.ResetAfter, tracking.ResetBy = nil, nil
-		return rawStart, true
+		return rawStart, "usage_reset_observed"
 	}
 
 	if !newSchedule && previous.UsedPercent > 0 && current.UsedPercent == 0 {
 		tracking.PendingSchedule, tracking.PendingAfter = nil, nil
 		tracking.ResetAfter, tracking.ResetBy = &previous.ObservedAt, &current.ObservedAt
-		return current.resetObservationAnchor(previous.ObservedAt), true
+		return current.resetObservationAnchor(previous.ObservedAt), "usage_reset_observed"
 	}
 
 	if pending := tracking.PendingSchedule; pending != nil && sameConfirmedScheduleReading(
@@ -805,7 +851,7 @@ func selectFiveHourQuotaBoundary(
 	) && rawStart.After(*saved) && !rawStart.After(current.ObservedAt) {
 		tracking.PendingSchedule, tracking.PendingAfter = nil, nil
 		tracking.ResetAfter, tracking.ResetBy = nil, nil
-		return rawStart, true
+		return rawStart, "new_weekly_schedule_confirmed"
 	}
 
 	// Self-heal a persisted 5h boundary whose saved period_end no longer matches
@@ -819,14 +865,14 @@ func selectFiveHourQuotaBoundary(
 	) {
 		tracking.PendingSchedule, tracking.PendingAfter = nil, nil
 		tracking.ResetAfter, tracking.ResetBy = nil, nil
-		return rawStart, true
+		return rawStart, "stale_boundary_repaired"
 	}
 
 	tracking.PendingSchedule, tracking.PendingAfter = nil, nil
 	if inObservedGap {
 		tracking.PendingSchedule, tracking.PendingAfter = current, &previous.ObservedAt
 	}
-	return time.Time{}, false
+	return time.Time{}, ""
 }
 
 func confirmedFiveHourQuotaReceipt(previous, current *fiveHourQuotaReading, start time.Time) *time.Time {

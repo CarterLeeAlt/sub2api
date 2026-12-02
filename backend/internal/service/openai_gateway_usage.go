@@ -220,7 +220,12 @@ func (s *OpenAIGatewayService) prepareUsage(ctx context.Context, input *OpenAIRe
 	if !isGrokVideoUsageResult(result, nil) {
 		ApplyOpenAIImageBillingResolution(result)
 	}
-	logServiceTierBillingDowngrade("service.openai_gateway", account, result.RequestID, ApplyOpenAIServiceTierBillingResolution(billingAccount, result))
+	tierResolution := ResolveOpenAIServiceTierBilling(billingAccount, optionalStringValue(result.ServiceTier), result.UpstreamResponseServiceTier)
+	logServiceTierBillingDowngrade("service.openai_gateway", account, result.RequestID, tierResolution)
+	billableTier := result.ServiceTier
+	if tierResolution.Downgraded {
+		billableTier = &tierResolution.Billing
+	}
 
 	// OpenAI input_tokens 是总输入，包含缓存读取和缓存写入明细。
 	// 将三类 token 拆成互斥桶，避免缓存写入同时按普通输入和 cache_write 重复计费。
@@ -269,8 +274,8 @@ func (s *OpenAIGatewayService) prepareUsage(ctx context.Context, input *OpenAIRe
 	)
 	billingModels = s.filterCNProviderBillingModelCandidates(ctx, account, apiKey, billingModels)
 	serviceTier := ""
-	if result.ServiceTier != nil {
-		serviceTier = strings.TrimSpace(*result.ServiceTier)
+	if billableTier != nil {
+		serviceTier = strings.TrimSpace(*billableTier)
 	}
 	longContextBillingGate := openAILongContextBillingGate(billingAccount)
 	modelLongContextExempt := openAISubscriptionLongContextExempt(billingAccount, result)
@@ -399,7 +404,7 @@ func (s *OpenAIGatewayService) prepareUsage(ctx context.Context, input *OpenAIRe
 		UpstreamModel:            optionalTrimmedStringPtr(result.UpstreamModel),
 		UpstreamResponseModel:    optionalTrimmedStringPtr(result.UpstreamResponseModel),
 		UpstreamModelMismatch:    upstreamModelMismatch(sentModel, result.UpstreamResponseModel),
-		ServiceTier:              result.ServiceTier,
+		ServiceTier:              billableTier,
 		ReasoningEffort:          result.ReasoningEffort,
 		RequestedReasoningEffort: coalesceRequestedReasoningEffort(result.RequestedReasoningEffort, result.ReasoningEffort),
 		InboundEndpoint:          optionalTrimmedStringPtr(input.InboundEndpoint),

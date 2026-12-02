@@ -66,7 +66,7 @@ func serviceTierCostRank(tier string) (rank int, known bool) {
 // reports default for effective Fast turns, so OAuth-like credentials retain
 // the final outbound tier while still exposing the observed value.
 func ResolveOpenAIServiceTierBilling(account *Account, requested, observed string) ServiceTierBillingResolution {
-	if account != nil && account.IsOpenAIOAuthLike() && codexOAuthResponseTierIsNonAuthoritative(observed) {
+	if openAICodexDefaultEcho(account, observed) {
 		return ServiceTierBillingResolution{
 			Requested: normalizeBillingServiceTier(requested),
 			Observed:  normalizeBillingServiceTier(observed),
@@ -76,31 +76,21 @@ func ResolveOpenAIServiceTierBilling(account *Account, requested, observed strin
 	return ResolveBillingServiceTier(requested, observed)
 }
 
-func codexOAuthResponseTierIsNonAuthoritative(observed string) bool {
-	switch normalizeBillingServiceTier(observed) {
-	case "default":
-		return true
-	default:
-		return false
-	}
+func openAICodexDefaultEcho(account *Account, observed string) bool {
+	return account != nil && account.IsOpenAIOAuthLike() && normalizeBillingServiceTier(observed) == "default"
 }
 
-// ApplyOpenAIServiceTierBillingResolution lowers result.ServiceTier only when
-// the selected credential's upstream response tier is authoritative.
-func ApplyOpenAIServiceTierBillingResolution(account *Account, result *OpenAIForwardResult) ServiceTierBillingResolution {
-	if result == nil {
-		return ServiceTierBillingResolution{}
+// openAIConsumptionServiceTier keeps the outbound Fast tier for a Codex default
+// echo. Other official valuations use the declared tier when available.
+func openAIConsumptionServiceTier(account *Account, outbound, observed string) string {
+	if observed == "" || (officialPriceTier(outbound) == "fast" && openAICodexDefaultEcho(account, observed)) {
+		return outbound
 	}
-	resolution := ResolveOpenAIServiceTierBilling(account, optionalStringValue(result.ServiceTier), result.UpstreamResponseServiceTier)
-	if resolution.Downgraded {
-		billing := resolution.Billing
-		result.ServiceTier = &billing
-	}
-	return resolution
+	return observed
 }
 
-// ApplyForwardServiceTierBillingResolution is the ForwardResult counterpart of
-// ApplyOpenAIServiceTierBillingResolution.
+// ApplyForwardServiceTierBillingResolution lowers result.ServiceTier when
+// the upstream response tier is lower than requested.
 func ApplyForwardServiceTierBillingResolution(result *ForwardResult) ServiceTierBillingResolution {
 	if result == nil {
 		return ServiceTierBillingResolution{}

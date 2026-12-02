@@ -54,7 +54,7 @@ func (r *officialQuotaUsageRepo) GetAccountWindowStats(_ context.Context, accoun
 }
 
 func TestAccountUsageOfficialQuotaUsesMemberPoolAndRetainedLedger(t *testing.T) {
-	for _, scenario := range []string{"main", "spark", "spark_identity_unavailable", "no_five_hour", "no_windows", "unknown_member", "unavailable", "display_unavailable", "weekly_period"} {
+	for _, scenario := range []string{"main", "spark", "spark_identity_unavailable", "no_five_hour", "no_windows", "unknown_member", "unavailable", "display_unavailable", "weekly_period", "expired"} {
 		t.Run(scenario, func(t *testing.T) {
 			now := time.Now().UTC().Truncate(time.Second)
 			fiveHourPresent := scenario != "no_five_hour" && scenario != "no_windows"
@@ -64,6 +64,9 @@ func TestAccountUsageOfficialQuotaUsesMemberPoolAndRetainedLedger(t *testing.T) 
 			parent := Account{ID: 11, Platform: PlatformOpenAI, Type: AccountTypeOAuth, Credentials: map[string]any{"chatgpt_account_id": "workspace", "chatgpt_user_id": "member"}}
 			account := parent
 			account.Extra = map[string]any{codexWhamPresenceSchemaKey: codexWhamPresenceSchemaV1, codexWhamUsageUpdatedAtKey: formatCodexWhamSnapshotGeneration(now), codexWham5hWindowPresentKey: fiveHourPresent, codexWham7dWindowPresentKey: sevenDayPresent, codexWham5hUsedPercentKey: 20.0, codexWham7dUsedPercentKey: 60.0, "codex_wham_5h_reset_at": now.Add(time.Hour).Format(time.RFC3339), "codex_wham_7d_reset_at": now.Add(24 * time.Hour).Format(time.RFC3339)}
+			if scenario == "expired" {
+				account.Extra["codex_wham_5h_reset_at"], account.Extra["codex_wham_7d_reset_at"] = now.Format(time.RFC3339), now.Format(time.RFC3339)
+			}
 			if scenario == "weekly_period" {
 				// 周期内重置/换档产生的起点位于当前 7d 窗口 [now-6d, now] 之内，不得倒流到上一周期。
 				sevenDayStart = now.Add(-2 * 24 * time.Hour)
@@ -132,6 +135,11 @@ func TestAccountUsageOfficialQuotaUsesMemberPoolAndRetainedLedger(t *testing.T) 
 				}
 				expectedStarts = append(expectedStarts, window.start)
 				require.NotNil(t, window.progress)
+				if scenario == "expired" {
+					require.Zero(t, window.progress.Utilization)
+					requireQuotaCollecting(t, window.progress.OfficialQuota, "window_expired")
+					continue
+				}
 				require.Equal(t, window.utilization, window.progress.Utilization)
 				if scenario == "display_unavailable" {
 					require.Nil(t, window.progress.WindowStats)
@@ -158,7 +166,9 @@ func TestAccountUsageOfficialQuotaUsesMemberPoolAndRetainedLedger(t *testing.T) 
 			require.Len(t, repo.windowCalls, len(expectedStarts))
 			for i, call := range repo.windowCalls {
 				require.Equal(t, account.ID, call.accountID)
-				require.Equal(t, expectedStarts[i], call.start)
+				if scenario != "expired" {
+					require.Equal(t, expectedStarts[i], call.start)
+				}
 			}
 		})
 	}
@@ -176,7 +186,7 @@ func TestAccountUsageOfficialQuotaPairedObservationsAfterLogsCleared(t *testing.
 			repo := &officialQuotaUsageRepo{observations: map[string][]OpenAIQuotaObservation{}}
 			for _, window := range []string{"5h", "7d"} {
 				for i := range samples {
-					cost, used := 1.0+float64(i), 2.0+float64(i)*2
+					cost, used := 1.0+float64(i)*1.5, 2.0+float64(i)*3
 					at := now.Add(time.Duration(i-samples) * time.Minute)
 					repo.observations[window] = append(repo.observations[window], OpenAIQuotaObservation{
 						MemberIdentity: OpenAIConsumptionIdentity(&account), Pool: "main", Window: window, Present: true, Verified: true,
@@ -209,7 +219,7 @@ func TestAccountUsageOfficialQuotaPairedObservationsAfterLogsCleared(t *testing.
 
 func TestAccountUsageOfficialQuotaKeepsCurrentBoundaryEstimateAcrossCycles(t *testing.T) {
 	for _, pool := range []string{"main", "spark"} {
-		for _, state := range []string{"ready", "pending_usage", "no_growth", "observation_stale"} {
+		for _, state := range []string{"boundary_overlap", "pending_usage", "observation_stale"} {
 			t.Run(pool+"/"+state, func(t *testing.T) {
 				now := time.Now().UTC().Truncate(time.Second)
 				parent := Account{ID: 71, Platform: PlatformOpenAI, Type: AccountTypeOAuth,
@@ -247,16 +257,14 @@ func TestAccountUsageOfficialQuotaKeepsCurrentBoundaryEstimateAcrossCycles(t *te
 						makeReading(period.Add(-30*time.Minute), oldStart, 40, 100, 10),
 						makeReading(period.Add(-20*time.Minute), oldStart, 50, 172.336, 20),
 						makeReading(at, period, 45, 0, 0),
-						makeReading(at.Add(2*time.Minute), period, 46, .68, 1),
+						makeReading(at.Add(2*time.Minute), period, 48, .68, 1),
 					}
 					readings[2].Boundary, readings[2].BoundaryCostUSD = 1, .1
 					readings[3].Boundary, readings[3].BoundaryCostUSD = 1, .2
-					if state == "pending_usage" || state == "no_growth" {
+					if state == "pending_usage" {
 						next := readings[3]
 						next.QueryStarted, next.QueryEnded = next.QueryStarted.Add(time.Minute), next.QueryEnded.Add(time.Minute)
-						if state == "pending_usage" {
-							next.Pending = 1
-						}
+						next.Pending = 1
 						readings = append(readings, next)
 					}
 					repo.observations[window] = readings
@@ -271,20 +279,13 @@ func TestAccountUsageOfficialQuotaKeepsCurrentBoundaryEstimateAcrossCycles(t *te
 					estimate := progress.OfficialQuota
 					require.NotNil(t, estimate)
 					require.NotNil(t, estimate.TotalUSD)
-					require.InDelta(t, 68, *estimate.TotalUSD, 1e-9, "本周期已配对金额不能回弹到上一周期的 723.36")
-					require.InDelta(t, 29, *estimate.LowerUSD, 1e-9)
-					require.Nil(t, estimate.UpperUSD)
+					require.InDelta(t, .68/3*100, *estimate.TotalUSD, 1e-9)
+					require.InDelta(t, 14.5, *estimate.LowerUSD, 1e-9)
+					require.InDelta(t, 44, *estimate.UpperUSD, 1e-9)
 					require.Equal(t, repo.observations[window][2].QueryEnded, *estimate.SampleFrom)
 					require.Equal(t, repo.observations[window][3].QueryEnded, *estimate.SampleTo)
-					if state == "ready" {
-						require.Equal(t, "ready", estimate.Status)
-						require.Equal(t, "low_percent_delta", estimate.Reason)
-						require.False(t, estimate.Historical)
-					} else {
-						require.Equal(t, "collecting", estimate.Status)
-						require.Equal(t, state, estimate.Reason)
-						require.True(t, estimate.Historical)
-					}
+					require.Equal(t, "ready", estimate.Status)
+					require.Equal(t, state, estimate.Reason)
 				}
 			})
 		}

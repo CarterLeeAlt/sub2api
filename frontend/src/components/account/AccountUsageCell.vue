@@ -158,7 +158,6 @@
           :resets-at="usageInfo.seven_day.resets_at"
           :window-stats="usageInfo.seven_day.window_stats"
           :official-quota="usageInfo.seven_day.official_quota"
-          :official-consumption="usageInfo.openai_consumption"
           :estimated-total-cost="openAISevenDayEstimatedTotalCost"
           :show-now-when-idle="true"
           :display-remaining="true"
@@ -753,14 +752,9 @@ const openAIQuotaHealthFailure = computed<OpenAIHealth | null>(() => {
   return isOpenAIHealthActiveForSource(health, ['quota'], latestSuccessAt) ? health ?? null : null
 })
 
-const openAISevenDayEstimatedTotalCost = computed(() => {
-  const sevenDay = usageInfo.value?.seven_day
-  if (!sevenDay) return null
-  const official = sevenDay.official_quota
-  // 官方独立账本负责估算；缺少金额表示仍在采样，不能由日志费用推算。
-  if (official) return official.total_usd ?? null
-  return estimateWindowTotalCost(sevenDay)
-})
+const openAISevenDayEstimatedTotalCost = computed(() =>
+  usageInfo.value?.seven_day?.official_quota?.total_usd ?? null
+)
 
 function estimateWindowTotalCost(window?: AccountUsageInfo['seven_day']) {
   const utilization = window?.utilization

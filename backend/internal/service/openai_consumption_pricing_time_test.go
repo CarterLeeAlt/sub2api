@@ -3,13 +3,20 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/claude"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
+	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
 
@@ -69,6 +76,119 @@ func TestOpenAIConsumptionPricingTimePromotionAndRecovery(t *testing.T) {
 			require.Equal(t, input.Result.PriceSnapshot.Model(input.Result.Model).Version, entry.Parts[0].PriceVersion)
 		})
 	}
+}
+
+func TestOpenAIConsumptionCodexFastDefaultEchoSettlesAndFreezesAtFastPrice(t *testing.T) {
+	for _, test := range []struct {
+		name, credential, outbound, observed, saleTier, officialTier string
+		shadow                                                       bool
+	}{
+		{"oauth", AccountTypeOAuth, "fast", "default", "fast", "fast", false},
+		{"oauth priority alias", AccountTypeOAuth, "priority", "default", "priority", "fast", false},
+		{"setup token", AccountTypeSetupToken, "priority", " default ", "priority", "fast", false},
+		{"oauth parent", AccountTypeOAuth, "priority", "default", "priority", "fast", true},
+		{"api key", AccountTypeAPIKey, "priority", "default", "default", "standard", false},
+		{"oauth flex", AccountTypeOAuth, "flex", "default", "flex", "standard", false},
+		{"oauth ultrafast", AccountTypeOAuth, "ultrafast", "default", "ultrafast", "standard", false},
+		{"oauth explicit downgrade", AccountTypeOAuth, "priority", "flex", "flex", "flex", false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			logRepo := &openAIRecordUsageLogRepoStub{inserted: true}
+			lifecycle := &consumptionLifecycleStub{UsageLogRepository: logRepo}
+			billingRepo := &openAIRecordUsageBillingRepoStub{}
+			gateway := newOpenAIRecordUsageServiceWithBillingRepoForTest(lifecycle, billingRepo, &openAIRecordUsageUserRepoStub{}, &openAIRecordUsageSubRepoStub{}, nil)
+			input := consumptionPricingTimeInput()
+			input.Result.Model, input.Result.UpstreamModel = "gpt-5.4", "gpt-5.4"
+			input.Result.ServiceTier, input.Result.UpstreamResponseServiceTier = &test.outbound, test.observed
+			input.Result.UsageInvocationID = ""
+			input.Account.Type = test.credential
+			input.Account.Credentials = map[string]any{"chatgpt_account_id": "workspace", "chatgpt_user_id": "member", "api_key": "test-api-key"}
+			if test.shadow {
+				parent := input.Account
+				gateway.accountRepo = &stubOpenAIAccountRepo{accounts: []Account{*parent}}
+				input.Account = &Account{ID: 4, Platform: PlatformOpenAI, Type: AccountTypeOAuth, ParentAccountID: &parent.ID, QuotaDimension: QuotaDimensionSpark}
+			}
+			_, capture, err := gateway.captureOpenAIUsage(t.Context(), nil, input.Account)
+			require.NoError(t, err)
+			capture(input.Result)
+			id := input.Result.UsageInvocationID
+			require.NotEmpty(t, id)
+			frozen := lifecycle.frozen[id]
+			require.NotNil(t, frozen)
+			require.Equal(t, "awaiting", lifecycle.finished[id])
+			require.Equal(t, "complete", frozen.Status)
+			require.Equal(t, test.officialTier, frozen.Parts[0].ServiceTier)
+			price := input.Result.PriceSnapshot.Model(input.Result.Model)
+			rate := price.rate(test.officialTier, "text", 100, input.Result.PriceCapturedAt)
+			require.NotNil(t, rate)
+			require.InDelta(t, *rate.Input*100/1e6, frozen.CostUSD, 1e-12)
+			if test.officialTier == "fast" {
+				base := price.rate("standard", "text", 100, input.Result.PriceCapturedAt)
+				require.NotNil(t, base)
+				require.Greater(t, frozen.CostUSD, *base.Input*100/1e6)
+			}
+			body, err := json.Marshal(frozen)
+			require.NoError(t, err)
+			var restored OpenAIConsumption
+			require.NoError(t, json.Unmarshal(body, &restored))
+			require.NoError(t, gateway.RecordUsage(t.Context(), input))
+			require.Equal(t, test.saleTier, *logRepo.lastLog.ServiceTier)
+			require.Equal(t, test.outbound, *input.Result.ServiceTier)
+			require.Equal(t, &restored, billingRepo.lastCmd.OpenAIConsumption)
+		})
+	}
+}
+
+func TestOpenAICompatMeteredHTTPErrorUsesOutboundServiceTier(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	errJSON := `{"response":{"model":"gpt-5.4","service_tier":"default","usage":{"input_tokens":100,"output_tokens":20}}}`
+	newErrResp := func() *http.Response {
+		return &http.Response{
+			StatusCode: http.StatusBadRequest,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(errJSON)),
+		}
+	}
+
+	t.Run("chat completions strips priority via fast policy", func(t *testing.T) {
+		body := []byte(`{"model":"gpt-5.4","service_tier":"priority","messages":[{"role":"user","content":"hi"}]}`)
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader(body))
+		c.Request.Header.Set("Content-Type", "application/json")
+
+		svc := newOpenAIGatewayServiceWithSettings(t, &OpenAIFastPolicySettings{
+			Rules: []OpenAIFastPolicyRule{{ServiceTier: OpenAIFastTierPriority, Action: BetaPolicyActionFilter, Scope: BetaPolicyScopeAll}},
+		})
+		svc.cfg = rawChatCompletionsTestConfig()
+		svc.httpUpstream = &httpUpstreamRecorder{resp: newErrResp()}
+
+		account := rawChatCompletionsTestAccount()
+		result, err := svc.forwardAsChatCompletions(context.Background(), c, account, body, "", "", false)
+		require.Error(t, err)
+		require.NotNil(t, result)
+		require.Nil(t, result.ServiceTier, "metered error must use post-policy outbound body without stripped priority")
+	})
+
+	t.Run("anthropic messages injects priority via anthropic-beta", func(t *testing.T) {
+		body := []byte(`{"model":"gpt-5.4","max_tokens":32,"messages":[{"role":"user","content":"hi"}]}`)
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", bytes.NewReader(body))
+		c.Request.Header.Set("Content-Type", "application/json")
+		c.Request.Header.Set("anthropic-beta", claude.BetaFastMode)
+
+		svc := &OpenAIGatewayService{
+			cfg:          rawChatCompletionsTestConfig(),
+			httpUpstream: &httpUpstreamRecorder{resp: newErrResp()},
+		}
+		account := rawChatCompletionsTestAccount()
+		result, err := svc.ForwardAsAnthropic(context.Background(), c, account, body, "", "")
+		require.Error(t, err)
+		require.NotNil(t, result)
+		require.NotNil(t, result.ServiceTier)
+		require.Equal(t, OpenAIFastTierPriority, *result.ServiceTier)
+	})
 }
 
 func TestOpenAIConsumptionPricingTimeSalesOverridesStaySeparate(t *testing.T) {

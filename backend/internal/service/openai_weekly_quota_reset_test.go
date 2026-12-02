@@ -24,6 +24,8 @@ func TestWeeklyQuotaResetEvidence(t *testing.T) {
 	old := report(base.Add(time.Hour), base.Add(week), 70, true, "team")
 	e := ApplyOpenAIWeeklyReset(nil, old)
 	require.Equal(t, "first_observation", e.Reason)
+	require.NotEmpty(t, old[OpenAIWeeklyPeriodIDKey])
+	require.NotEmpty(t, old[OpenAIFiveHourPeriodIDKey])
 	require.True(t, base.Equal(e.Start), "use upstream absolute timestamp, not time of HTTP response plus countdown")
 	for _, tc := range []struct {
 		name, plan, reason, source string
@@ -48,6 +50,12 @@ func TestWeeklyQuotaResetEvidence(t *testing.T) {
 			require.Equal(t, tc.source, event.Source)
 			require.Equal(t, 70., event.Previous.UsedPercent)
 			require.Equal(t, tc.used, event.Current.UsedPercent)
+			if tc.reason == "seat_tier_changed" {
+				require.NotEqual(t, old[OpenAIWeeklyPeriodIDKey], updates[OpenAIWeeklyPeriodIDKey])
+				require.Equal(t, tc.reason, updates[OpenAIWeeklyPeriodReasonKey])
+			} else {
+				require.Equal(t, old[OpenAIWeeklyPeriodIDKey], updates[OpenAIWeeklyPeriodIDKey])
+			}
 			require.True(t, tc.start.Equal(codexWeeklyStatsStart(updates, &UsageProgress{ResetsAt: &tc.end}, now)))
 			unchanged := report(now.Add(time.Minute), tc.end, tc.used, tc.has5h, tc.plan)
 			require.Nil(t, ApplyOpenAIWeeklyReset(updates, unchanged))
@@ -61,6 +69,7 @@ func TestWeeklyQuotaResetEvidence(t *testing.T) {
 	next := report(base.Add(3*time.Hour), redeemedAt.Add(week), 95, false, "self_serve_business_prolite")
 	confirmed := ApplyOpenAIWeeklyReset(provisional, next)
 	require.Equal(t, "reset_time_confirmed", confirmed.Reason)
+	require.Equal(t, provisional[OpenAIWeeklyPeriodIDKey], next[OpenAIWeeklyPeriodIDKey])
 	require.Equal(t, "upstream_weekly_schedule", confirmed.Source)
 	require.True(t, redeemedAt.Equal(confirmed.Start))
 
@@ -72,11 +81,15 @@ func TestWeeklyQuotaResetEvidence(t *testing.T) {
 		if windows == 2 {
 			require.Equal(t, "credit_redeemed_at", event.Source)
 			require.True(t, event.Start.Equal(redeemedAt))
+			require.NotEqual(t, old[OpenAIWeeklyPeriodIDKey], updates[OpenAIWeeklyPeriodIDKey])
+			require.NotEqual(t, old[OpenAIFiveHourPeriodIDKey], updates[OpenAIFiveHourPeriodIDKey])
 		} else {
 			require.True(t, event.Start.Equal(base), "5h-only redemption must retain the weekly boundary")
+			require.Equal(t, old[OpenAIWeeklyPeriodIDKey], updates[OpenAIWeeklyPeriodIDKey])
 		}
 	}
 	require.Equal(t, "window_rollover", ApplyOpenAIWeeklyReset(old, rolled).Reason)
+	require.NotEqual(t, old[OpenAIWeeklyPeriodIDKey], rolled[OpenAIWeeklyPeriodIDKey])
 	require.Equal(t, base.Add(week).Format(time.RFC3339), rolled[OpenAIWeeklyPeriodStartKey])
 	absent := buildCodexWhamWindowExtraUpdates(&OpenAIQuotaUsage{}, base.Add(3*time.Hour), false)
 	require.Equal(t, "weekly_window_absent", ApplyOpenAIWeeklyReset(old, absent).Reason)
@@ -286,6 +299,8 @@ func TestWeeklyAndFiveHourSameResetAtZeroingAndIdentityChange(t *testing.T) {
 	ev := ApplyOpenAIWeeklyReset(old, zeroed)
 	require.NotNil(t, ev)
 	require.Equal(t, "usage_reset_observed", ev.Reason)
+	require.NotEqual(t, old[OpenAIWeeklyPeriodIDKey], zeroed[OpenAIWeeklyPeriodIDKey])
+	require.NotEqual(t, old[OpenAIFiveHourPeriodIDKey], zeroed[OpenAIFiveHourPeriodIDKey])
 	require.Equal(t, "first_observation_after_reset", ev.Source)
 	require.Equal(t, tZero.Format(time.RFC3339), zeroed[OpenAIWeeklyPeriodStartKey])
 	require.Equal(t, tZero.Format(time.RFC3339), zeroed[OpenAIFiveHourPeriodStartKey])
@@ -296,6 +311,10 @@ func TestWeeklyAndFiveHourSameResetAtZeroingAndIdentityChange(t *testing.T) {
 	evRebind := ApplyOpenAIWeeklyReset(zeroed, rebound)
 	require.NotNil(t, evRebind)
 	require.Equal(t, "weekly_identity_changed", evRebind.Reason)
+	require.NotEqual(t, zeroed[OpenAIWeeklyPeriodIDKey], rebound[OpenAIWeeklyPeriodIDKey])
+	require.NotEqual(t, zeroed[OpenAIFiveHourPeriodIDKey], rebound[OpenAIFiveHourPeriodIDKey])
+	require.True(t, isOpenAIQuotaSnapshotExtraKey(OpenAIWeeklyPeriodIDKey))
+	require.True(t, isOpenAIQuotaSnapshotExtraKey(OpenAIFiveHourPeriodIDKey))
 	require.Equal(t, tRebind.Format(time.RFC3339), rebound[OpenAIWeeklyPeriodStartKey])
 	require.Equal(t, tRebind.Format(time.RFC3339), rebound[OpenAIFiveHourPeriodStartKey])
 	require.Equal(t, tRebind.Format(time.RFC3339), rebound[OpenAIIdentityBoundAtKey])
@@ -308,6 +327,8 @@ func TestWeeklyAndFiveHourSameResetAtZeroingAndIdentityChange(t *testing.T) {
 	evUpgrade := ApplyOpenAIWeeklyReset(rebound, upgraded)
 	require.NotNil(t, evUpgrade)
 	require.Equal(t, "seat_tier_changed", evUpgrade.Reason)
+	require.NotEqual(t, rebound[OpenAIWeeklyPeriodIDKey], upgraded[OpenAIWeeklyPeriodIDKey])
+	require.NotEqual(t, rebound[OpenAIFiveHourPeriodIDKey], upgraded[OpenAIFiveHourPeriodIDKey])
 	require.Equal(t, tUpgrade.Format(time.RFC3339), upgraded[OpenAIWeeklyPeriodStartKey])
 }
 
@@ -487,6 +508,8 @@ func TestApplyOpenAIWeeklyReset_ActiveLegacyStalePeriodEndSelfHeals(t *testing.T
 	ev := ApplyOpenAIWeeklyReset(prev, curr)
 	require.NotNil(t, ev)
 	require.Equal(t, "new_weekly_schedule_confirmed", ev.Reason)
+	require.Equal(t, prev[OpenAIWeeklyPeriodIDKey], curr[OpenAIWeeklyPeriodIDKey])
+	require.Equal(t, prev[OpenAIFiveHourPeriodIDKey], curr[OpenAIFiveHourPeriodIDKey])
 	require.Equal(t, nextEnd7d.Add(-7*24*time.Hour).Format(time.RFC3339Nano), curr[OpenAIWeeklyPeriodStartKey])
 	require.Equal(t, nextEnd7d.Format(time.RFC3339Nano), curr[OpenAIWeeklyPeriodEndKey])
 	require.Equal(t, nextEnd5h.Add(-5*time.Hour).Format(time.RFC3339Nano), curr[OpenAIFiveHourPeriodStartKey])
@@ -499,6 +522,8 @@ func TestApplyOpenAIWeeklyReset_ActiveLegacyStalePeriodEndSelfHeals(t *testing.T
 	ev2 := ApplyOpenAIWeeklyReset(curr, curr2)
 	require.NotNil(t, ev2)
 	require.Equal(t, "reading_changed", ev2.Reason)
+	require.Equal(t, curr[OpenAIWeeklyPeriodIDKey], curr2[OpenAIWeeklyPeriodIDKey])
+	require.Equal(t, curr[OpenAIFiveHourPeriodIDKey], curr2[OpenAIFiveHourPeriodIDKey])
 	require.Equal(t, curr[OpenAIWeeklyPeriodStartKey], curr2[OpenAIWeeklyPeriodStartKey])
 	require.Equal(t, curr[OpenAIWeeklyPeriodEndKey], curr2[OpenAIWeeklyPeriodEndKey])
 	require.Equal(t, curr[OpenAIFiveHourPeriodStartKey], curr2[OpenAIFiveHourPeriodStartKey])
@@ -513,6 +538,10 @@ func TestApplyOpenAIWeeklyReset_ActiveLegacyStalePeriodEndSelfHeals(t *testing.T
 	}}
 	obs := BuildOpenAIQuotaObservations(acc, curr2)
 	require.Len(t, obs, 2)
+	before := BuildOpenAIQuotaObservations(acc, prev)
+	for i := range obs {
+		require.Equal(t, before[i].ResetMarker, obs[i].ResetMarker)
+	}
 	for _, o := range obs {
 		switch o.Window {
 		case "5h":
@@ -586,6 +615,21 @@ func TestApplyOpenAIWeeklyReset_ActiveLegacyStalePeriodEndSelfHeals(t *testing.T
 	require.NotNil(t, evConfirm)
 	require.Equal(t, "new_weekly_schedule_confirmed", evConfirm.Reason)
 	require.Equal(t, shiftedEnd7d.Add(-time.Second).Add(-7*24*time.Hour).Format(time.RFC3339Nano), confirmPoll[OpenAIWeeklyPeriodStartKey])
+	require.NotEqual(t, pendingPoll[OpenAIWeeklyPeriodIDKey], confirmPoll[OpenAIWeeklyPeriodIDKey], "pending schedule confirmation must advance period_id")
+
+	// 同成员两个账号（老账号 window_rollover vs 新账号 first_observation）看到同一新周期时生成相同周期编号。
+	rollEnd5h := active5hEnd.Add(5 * time.Hour)
+	rollEnd7d := activeEnd.Add(7 * 24 * time.Hour)
+	accountARoll := build(activeEnd.Add(10*time.Minute), rollEnd5h, rollEnd7d, 5, 3)
+	accountBFirst := build(activeEnd.Add(10*time.Minute), rollEnd5h, rollEnd7d, 5, 3)
+	evARoll := ApplyOpenAIWeeklyReset(basePoll, accountARoll)
+	evBFirst := ApplyOpenAIWeeklyReset(nil, accountBFirst)
+	require.NotNil(t, evARoll)
+	require.Equal(t, "window_rollover", evARoll.Reason)
+	require.NotNil(t, evBFirst)
+	require.Equal(t, "first_observation", evBFirst.Reason)
+	require.Equal(t, accountARoll[OpenAIWeeklyPeriodIDKey], accountBFirst[OpenAIWeeklyPeriodIDKey])
+	require.Equal(t, accountARoll[OpenAIFiveHourPeriodIDKey], accountBFirst[OpenAIFiveHourPeriodIDKey])
 
 	// 前一次仍在旧 period_end 容差内（+5s）、仅本次跨出容差（+6s）时，不得由单次越界直接自愈。
 	borderBase := build(time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC), active5hEnd, activeEnd, 20, 10)

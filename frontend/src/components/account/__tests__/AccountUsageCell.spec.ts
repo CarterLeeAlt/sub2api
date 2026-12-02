@@ -3,7 +3,6 @@ import { flushPromises, mount } from '@vue/test-utils'
 import AccountUsageCell from '../AccountUsageCell.vue'
 import UsageProgressBar from '../UsageProgressBar.vue'
 import type { Account, AccountUsageInfo, OpenAIQuotaEstimate } from '@/types'
-import { formatDateTime } from '@/utils/format'
 
 const { getUsage, getById, copyToClipboard } = vi.hoisted(() => ({
   getUsage: vi.fn(),
@@ -125,32 +124,6 @@ describe('AccountUsageCell', () => {
     await flushPromises()
     expect(copyToClipboard).toHaveBeenLastCalledWith('https://example.com/verify')
     expect(button.text()).toBe(success ? 'admin.accounts.linkCopied' : 'admin.accounts.copyLink')
-    wrapper.unmount()
-  })
-
-  it.each(['complete', 'incomplete', 'empty', 'unavailable'] as const)('keeps %s official consumption in the original window hover text', async (state) => {
-    const account = makeAccount({ id: 98900 + ['complete', 'incomplete', 'empty', 'unavailable'].indexOf(state), platform: 'openai', type: 'oauth', extra: {} })
-    getUsage.mockResolvedValue({
-      five_hour: null, seven_day: { utilization: 40, resets_at: null, remaining_seconds: 0, window_stats: { requests: 10, tokens: 1000, cost: 0.5, user_cost: 1 } },
-      openai_consumption: { cost_usd: 0.12345, requests: state === 'empty' ? 0 : 10, incomplete_requests: state === 'incomplete' ? 2 : 0,
-        first_completed_at: '2026-11-30T01:00:00Z', last_completed_at: '2026-11-30T02:00:00Z', error: state === 'unavailable' ? 'consumption_unavailable' : undefined }
-    })
-    const wrapper = mount(AccountUsageCell, { props: { account } })
-    await flushPromises()
-    expect(wrapper.text()).toContain('10 req')
-    expect(wrapper.text()).toContain('A $0.50')
-    expect(wrapper.text()).toContain('U $1.00')
-    expect(wrapper.text()).not.toContain('officialConsumption')
-    expect(wrapper.text()).not.toContain('$0.1235')
-    const title = wrapper.get('[title*="officialConsumption"]').attributes('title')
-    if (state === 'empty' || state === 'unavailable') {
-      expect(title).toContain(`admin.accounts.usageWindow.officialConsumption${state === 'empty' ? 'Empty' : 'Unavailable'}`)
-      expect(title).not.toContain('$0.1235')
-    } else {
-      expect(title).toContain('$0.1235')
-      expect(title).toContain('admin.accounts.usageWindow.officialConsumptionSince')
-      expect(title.includes('admin.accounts.usageWindow.officialConsumptionIncomplete')).toBe(state === 'incomplete')
-    }
     wrapper.unmount()
   })
 
@@ -927,7 +900,7 @@ describe('AccountUsageCell', () => {
     wrapper.unmount()
   })
 
-  it('OpenAI 7d 显示后端配对估算，5h 仅保留悬停提示而不新增 T 徽标', async () => {
+  it('OpenAI 双窗口仅提示本周期信息，7d 显示后端估算 T', async () => {
     getUsage.mockResolvedValue({
       five_hour: {
         utilization: 25,
@@ -944,7 +917,8 @@ describe('AccountUsageCell', () => {
         window_stats: { requests: 2, tokens: 200, cost: 12 },
         official_quota: { total_usd: 50, status: 'ready', reason: '', samples: 3, percent_delta: 20,
           cost_delta_usd: 10, window_cost_usd: 10, window_requests: 3, incomplete_requests: 0 }
-      }
+      },
+      openai_consumption: { cost_usd: 532, requests: 300, incomplete_requests: 2, first_completed_at: '2026-11-01T00:00:00Z' }
     })
 
     const wrapper = mount(AccountUsageCell, {
@@ -958,13 +932,17 @@ describe('AccountUsageCell', () => {
     const bars = wrapper.findAllComponents(UsageProgressBar)
     expect(bars[0]!.props('label')).toBe('5h')
     expect(bars[0]!.find('[data-test="estimated-total-cost"]').exists()).toBe(false)
-    expect(bars[0]!.attributes('title')).toContain('officialCapacity')
     expect(bars[1]!.props('label')).toBe('7d')
     expect(bars[1]!.get('[data-test="estimated-total-cost"]').text()).toBe('T $50.00')
+    for (const bar of bars) {
+      expect(bar.attributes('title').split('\n')).toEqual([
+        'admin.accounts.usageWindow.officialCapacity', 'admin.accounts.usageWindow.officialWindowCost'
+      ])
+    }
     wrapper.unmount()
   })
 
-  it.each([undefined, null])('OpenAI 缺少官方对象时沿用窗口费用估算 T：%s', async (officialQuota) => {
+  it.each([undefined, null])('OpenAI 缺少官方对象时只显示窗口费用统计：%s', async (officialQuota) => {
     getUsage.mockResolvedValue({
       seven_day: {
         utilization: 0.01, resets_at: null, remaining_seconds: 0,
@@ -976,12 +954,13 @@ describe('AccountUsageCell', () => {
       props: { account: makeAccount({ id: 6790, platform: 'openai', type: 'oauth' }) }
     })
     await flushPromises()
-    expect(wrapper.findComponent(UsageProgressBar).props('estimatedTotalCost')).toBe(1)
-    expect(wrapper.find('[data-test="estimated-total-cost"]').exists()).toBe(true)
+    const bar = wrapper.getComponent(UsageProgressBar)
+    expect(bar.props('estimatedTotalCost')).toBeNull()
+    expect(bar.find('[data-test="estimated-total-cost"]').exists()).toBe(false)
+    expect(bar.attributes('title')).toBeUndefined()
     expect(wrapper.text()).toContain('1 req')
     expect(wrapper.text()).toContain('A $0.00')
     expect(wrapper.text()).toContain('U $20.00')
-    expect(wrapper.get('[data-test="estimated-total-cost"]').attributes('title')).toContain('estimatedTotalCostTooltip')
     wrapper.unmount()
   })
 
@@ -991,9 +970,9 @@ describe('AccountUsageCell', () => {
         seven_day: {
           utilization: 1, resets_at: null, remaining_seconds: 0, window_stats: windowStats,
           official_quota: {
-            total_usd: 50, status: 'ready', reason: 'low_percent_delta',
-            samples: 3, percent_delta: 1, cost_delta_usd: 0.5,
-            window_cost_usd: 0.5, window_requests: 1, incomplete_requests: 0
+            total_usd: 50, status: 'ready', reason: '',
+            samples: 3, percent_delta: 3, cost_delta_usd: 1.5,
+            window_cost_usd: 1.5, window_requests: 1, incomplete_requests: 0
           }
         }
       })
@@ -1003,14 +982,14 @@ describe('AccountUsageCell', () => {
       await flushPromises()
       const bar = wrapper.findComponent(UsageProgressBar)
       expect(bar.props('estimatedTotalCost')).toBe(50)
+      expect(bar.attributes('title')).toContain('officialCapacity')
       if (!windowStats?.requests) {
         expect(wrapper.find('[data-test="estimated-total-cost"]').exists()).toBe(false)
-        expect(bar.attributes('title')).toContain('low_percent_delta')
         expect(wrapper.text()).not.toContain('A $')
         expect(wrapper.text()).not.toContain('U $')
       } else {
         expect(wrapper.get('[data-test="estimated-total-cost"]').text()).toBe('T $50.00')
-        expect(wrapper.get('[data-test="estimated-total-cost"]').attributes('title')).toContain('low_percent_delta')
+        expect(wrapper.get('[data-test="estimated-total-cost"]').attributes('title')).toBe(bar.attributes('title'))
       }
       wrapper.unmount()
     }
@@ -1036,7 +1015,7 @@ describe('AccountUsageCell', () => {
 
     it.each([
       '', 'insufficient_samples', 'identity_unknown', 'pending_usage', 'incomplete_usage',
-      'boundary_overlap', 'workload_changed', 'window_changed', 'observation_unavailable',
+      'boundary_overlap', 'window_changed', 'window_expired', 'observation_unavailable',
       'observation_stale', 'no_growth', 'low_percent_delta', 'unverified_observation', 'future_reason'
     ].flatMap(reason => [
       { reason, utilization: 0, unknown: false },
@@ -1063,30 +1042,29 @@ describe('AccountUsageCell', () => {
     })
 
     it.each([0, 50])('7d 显示 ready 官方金额 %s 及零下界，5h 保持无 T 徽标仅保留官方悬停提示', async (total) => {
-      const quota = { ...collecting(''), status: 'ready', total_usd: total, lower_usd: 0, upper_usd: 100 }
+      const quota = { ...collecting(''), status: 'ready', percent_delta: 3, total_usd: total, lower_usd: 0, upper_usd: 100 }
       const wrapper = mount(AccountUsageCell, {
         props: { account: account(), requestBatchedUsage: vi.fn(), batchedUsage: windows(quota, 0, true) }
       })
       await flushPromises()
       const [fiveHourBar, sevenDayBar] = wrapper.findAllComponents(UsageProgressBar)
       expect(fiveHourBar!.find('[data-test="estimated-total-cost"]').exists()).toBe(false)
-      expect(fiveHourBar!.attributes('title')).toContain('officialCapacityRange')
+      expect(fiveHourBar!.attributes('title')).toContain('officialCapacityWithRange')
       expect(fiveHourBar!.attributes('title')).not.toContain('estimatedTotalCostTooltip')
       expect(sevenDayBar!.get('[data-test="estimated-total-cost"]').text()).toBe(`T $${total.toFixed(2)}`)
-      expect(sevenDayBar!.attributes('title')).toContain('officialCapacityRange')
+      expect(sevenDayBar!.attributes('title')).toContain('officialCapacityWithRange')
       expect(sevenDayBar!.attributes('title')).not.toContain('estimatedTotalCostTooltip')
       wrapper.unmount()
     })
 
-    it('主动查询可从采集中变为历史估计，再恢复当前估计或无 T', async () => {
-      const historical: OpenAIQuotaEstimate = {
-        ...collecting('insufficient_samples'), historical: true, total_usd: 50,
-        samples: 3, percent_delta: 20, cost_delta_usd: 10,
-        sample_from: '2026-11-28T01:00:00Z', sample_to: '2026-11-29T02:00:00Z', updated_at: '2026-11-30T03:00:00Z'
+    it('主动查询依次显示采集中、当前周期估值、采样停滞和切换新周期', async () => {
+      const ready: OpenAIQuotaEstimate = {
+        ...collecting(''), status: 'ready', total_usd: 50, lower_usd: 47.62, upper_usd: 52.63,
+        samples: 3, percent_delta: 20, cost_delta_usd: 10, window_cost_usd: 10
       }
       getUsage.mockResolvedValueOnce(windows(collecting('insufficient_samples')))
-        .mockResolvedValueOnce(windows(historical))
-        .mockResolvedValueOnce(windows({ ...historical, historical: false, status: 'ready', reason: 'low_percent_delta', total_usd: 60, lower_usd: 0 }))
+        .mockResolvedValueOnce(windows(ready))
+        .mockResolvedValueOnce(windows({ ...ready, reason: 'observation_stale' }))
         .mockResolvedValueOnce(windows(collecting('window_changed')))
       const wrapper = mount(AccountUsageCell, { props: { account: account() } })
       await flushPromises()
@@ -1097,9 +1075,9 @@ describe('AccountUsageCell', () => {
       expect(getUsage).toHaveBeenLastCalledWith(account().id, 'active', true)
       const [fiveHourBar, sevenDayBar] = wrapper.findAllComponents(UsageProgressBar)
       for (const bar of [fiveHourBar!, sevenDayBar!]) {
-        await bar.trigger('mouseenter')
-        expect(bar.attributes('title')).toContain('officialCapacityHistorical')
-        expect(bar.attributes('title')).toContain(`${formatDateTime(historical.sample_from)} — ${formatDateTime(historical.sample_to)}`)
+        expect(bar.attributes('title').split('\n')).toEqual([
+          'admin.accounts.usageWindow.officialCapacityWithRange', 'admin.accounts.usageWindow.officialWindowCost'
+        ])
       }
       expect(fiveHourBar!.find('[data-test="estimated-total-cost"]').exists()).toBe(false)
       expect(sevenDayBar!.get('[data-test="estimated-total-cost"]').text()).toBe('T $50.00')
@@ -1107,28 +1085,29 @@ describe('AccountUsageCell', () => {
       await button.trigger('click')
       await flushPromises()
       for (const bar of [fiveHourBar!, sevenDayBar!]) {
-        expect(bar.attributes('title')).not.toContain('officialCapacityHistorical')
-        expect(bar.attributes('title')).toContain('officialCapacityLowerBound')
-        expect(bar.attributes('title')).toContain('low_percent_delta')
+        expect(bar.attributes('title')).toContain('officialCapacityStale')
       }
       expect(fiveHourBar!.find('[data-test="estimated-total-cost"]').exists()).toBe(false)
-      expect(sevenDayBar!.get('[data-test="estimated-total-cost"]').text()).toBe('T $60.00')
+      expect(sevenDayBar!.get('[data-test="estimated-total-cost"]').text()).toBe('T $50.00')
       await button.trigger('click')
       await flushPromises()
       expect(wrapper.find('[data-test="estimated-total-cost"]').exists()).toBe(false)
+      expect(sevenDayBar!.attributes('title')).toContain('quotaEstimateReasons.window_changed')
       expect(button.attributes('disabled')).toBeUndefined()
       wrapper.unmount()
     })
 
-    it('缺少官方对象时保留原有 7d 估算与 5h 无标签', async () => {
+    it('批量用量缺少官方对象时双窗口均无估值提示和 T 徽标', async () => {
       const wrapper = mount(AccountUsageCell, {
         props: { account: account(), requestBatchedUsage: vi.fn(), batchedUsage: windows(undefined, 20) }
       })
       await flushPromises()
       const bars = wrapper.findAllComponents(UsageProgressBar)
-      expect(bars[0]!.find('[data-test="estimated-total-cost"]').exists()).toBe(false)
-      expect(bars[1]!.get('[data-test="estimated-total-cost"]').text()).toBe('T $2.05')
-      expect(bars[1]!.attributes('title')).toContain('estimatedTotalCostTooltip')
+      expect(bars.map(bar => bar.props('label'))).toEqual(['5h', '7d'])
+      for (const bar of bars) {
+        expect(bar.find('[data-test="estimated-total-cost"]').exists()).toBe(false)
+        expect(bar.attributes('title')).toBeUndefined()
+      }
       wrapper.unmount()
     })
   })

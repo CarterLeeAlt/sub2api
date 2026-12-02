@@ -1362,7 +1362,6 @@ export interface OpenAIQuotaEstimate {
   window_cost_usd: number
   window_requests: number
   incomplete_requests: number
-  historical?: boolean
 }
 
 export interface UsageProgress {

@@ -517,7 +517,7 @@ func (s *OpenAIGatewayService) ForwardAsAnthropic(
 		if metered := meteredOpenAIHTTPFailure(account, resp, respBody, upstreamModel); metered != nil {
 			metered.UsageCompletedAt = observedOpenAIUsageCompleted(c)
 			metered.UsageCompletionUnknown = metered.UsageCompletedAt.IsZero()
-			metered.ServiceTier = extractOpenAIServiceTierFromBody(body)
+			metered.ServiceTier = extractOpenAIServiceTierFromBody(responsesBody)
 			_, failure := s.handleAnthropicErrorResponse(resp, c, account, upstreamModel)
 			return metered, failure
 		}

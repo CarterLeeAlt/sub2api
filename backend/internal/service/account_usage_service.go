@@ -1044,6 +1044,10 @@ func (s *AccountUsageService) getOpenAIUsage(ctx context.Context, account *Accou
 			if window == nil {
 				continue
 			}
+			if window.ResetsAt != nil && !now.Before(*window.ResetsAt) {
+				window.OfficialQuota = &OpenAIQuotaEstimate{Status: "collecting", Reason: "window_expired"}
+				continue
+			}
 			window.OfficialQuota = estimates[kind]
 			if window.OfficialQuota == nil {
 				window.OfficialQuota = &OpenAIQuotaEstimate{Status: "collecting", Reason: "insufficient_samples"}

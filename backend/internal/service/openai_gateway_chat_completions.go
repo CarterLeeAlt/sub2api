@@ -409,7 +409,7 @@ func (s *OpenAIGatewayService) forwardAsChatCompletions(
 			}
 			metered.UsageCompletedAt = observedOpenAIUsageCompleted(c)
 			metered.UsageCompletionUnknown = metered.UsageCompletedAt.IsZero()
-			metered.ServiceTier = extractOpenAIServiceTierFromBody(body)
+			metered.ServiceTier = extractOpenAIServiceTierFromBody(responsesBody)
 			_, failure := s.handleChatCompletionsErrorResponse(resp, c, account, upstreamModel)
 			return metered, failure
 		}

@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
-	"strings"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -15,6 +14,22 @@ import (
 )
 
 const openAIConsumptionMemberLockPrefix = "openai-consumption:"
+
+// Keep the storage predicate aligned with quotaObservationSegmentEqual. Legacy
+// markers encode the start time, so compare their boundaries and redemption.
+const openAIQuotaPeriodMatchSQL = `
+	ABS(EXTRACT(EPOCH FROM (candidate.reset_at-anchor.reset_at))) <= $5
+	AND candidate.reading->>'window_seconds' = anchor.reading->>'window_seconds'
+	AND candidate.reading->>'plan' = anchor.reading->>'plan'
+	AND candidate.reading->>'present' = anchor.reading->>'present'
+	AND split_part(COALESCE(candidate.reading->>'reset_marker',''),'/',1) = split_part(COALESCE(anchor.reading->>'reset_marker',''),'/',1)
+	AND CASE WHEN split_part(COALESCE(candidate.reading->>'reset_marker',''),'/',2) ~ '^(5h|7d):reset:'
+		OR split_part(COALESCE(anchor.reading->>'reset_marker',''),'/',2) ~ '^(5h|7d):reset:'
+	THEN COALESCE(candidate.reading->>'reset_marker','') = COALESCE(anchor.reading->>'reset_marker','')
+	WHEN split_part(COALESCE(anchor.reading->>'reset_marker',''),'/',2) <> ''
+		AND COALESCE(candidate.reading->>'reset_marker','') = COALESCE(anchor.reading->>'reset_marker','')
+	THEN TRUE
+	ELSE ABS(EXTRACT(EPOCH FROM (candidate.period_start-anchor.period_start))) <= $5 END`
 
 // 消耗与观测使用同一成员锁，保证初始累计与迟到结算不会漏加或重复相加。
 // 调用方还会获取其他成员锁或账号行锁时，须在事务入口统一锁序。
@@ -32,18 +47,18 @@ func insertOpenAIQuotaObservations(ctx context.Context, exec sqlExecutor, identi
 		return err
 	}
 	for _, observation := range observations {
-		// JSON 中也使用统一时区，数据库驱动的会话时区不能制造同代冲突。
+		// JSON 中也使用统一时区与 PostgreSQL TIMESTAMPTZ 微秒精度（generation 保留纳秒主键），
+		// 避免纳秒尾数经列往返舍入后制造假同代冲突。
 		observation.QueryStarted, observation.QueryEnded = observation.QueryStarted.UTC(), observation.QueryEnded.UTC()
-		observation.PeriodStart, observation.ResetAt = observation.PeriodStart.UTC(), observation.ResetAt.UTC()
-		// 连续空闲滑窗（已验证 0% 且 reset_at 随墙钟前移）不重复落表，避免无意义行刷屏与分段碎片化。
+		observation.PeriodStart = observation.PeriodStart.UTC().Truncate(time.Microsecond)
+		observation.ResetAt = observation.ResetAt.UTC().Truncate(time.Microsecond)
+		generation := observation.QueryEnded.UTC().Format(time.RFC3339Nano)
+		// 连续空闲滑窗（已验证 0% 且 reset_at 随墙钟前移）在 10 分钟内跳过重复落表：
+		// 既避免高频刷屏与不修改既有 generation 主键（保留同代冲突证据），
+		// 又保证常规 10～15 分钟空闲轮询节奏下始终落新行，防止误报 observation_stale 或 window_expired。
 		// 仅与严格更早（query_ended < $6）的同态空闲滑窗样本比较，确保同代重复提交仍进入 ON CONFLICT 校验，
 		// 重置标记变更或区间内存在真实消耗时绝不跳过。
 		if observation.Verified && service.IsOpenAIQuotaObservationIdleSliding(observation) {
-			generation := observation.QueryEnded.UTC().Format(time.RFC3339Nano)
-			creditMarker := observation.ResetMarker
-			if idx := strings.IndexByte(creditMarker, '/'); idx >= 0 {
-				creditMarker = creditMarker[:idx]
-			}
 			var skipIdle bool
 			err := scanSingleRow(ctx, exec, `SELECT COALESCE((
 				SELECT COALESCE((reading->>'present')::boolean, FALSE)
@@ -51,7 +66,8 @@ func insertOpenAIQuotaObservations(ctx context.Context, exec sqlExecutor, identi
 					AND COALESCE((reading->>'used_percent')::float8, -1) = 0
 					AND reading->>'plan' = $4
 					AND reading->>'window_seconds' = $5
-					AND split_part(COALESCE(reading->>'reset_marker', ''), '/', 1) = $11
+					AND COALESCE(reading->>'reset_marker', '') = $11
+					AND query_ended >= $6::timestamptz - interval '10 minutes'
 					AND EXTRACT(EPOCH FROM (reset_at - query_ended)) >= ($9::float8 - 60)
 					AND EXTRACT(EPOCH FROM (reset_at - query_ended)) <= ($9::float8 + 60)
 					AND cost_usd = 0 AND requests = 0
@@ -63,15 +79,15 @@ func insertOpenAIQuotaObservations(ctx context.Context, exec sqlExecutor, identi
 					AND NOT EXISTS (
 						SELECT 1 FROM openai_consumption c
 						WHERE c.member_identity = $1 AND c.pool = $2
-							AND c.completed_at >= $7 AND c.completed_at <= $8
+							AND c.completed_at >= LEAST($7::timestamptz, period_start) AND c.completed_at <= $8
 					)
 				FROM openai_quota_observations
 				WHERE member_identity=$1 AND pool=$2 AND window_kind=$3 AND query_ended < $6
-				ORDER BY query_ended DESC LIMIT 1
+				ORDER BY query_ended DESC, generation DESC LIMIT 1
 			), FALSE)`, []any{observation.MemberIdentity, observation.Pool, observation.Window,
 				observation.Plan, fmt.Sprint(observation.WindowSeconds), observation.QueryEnded,
 				observation.PeriodStart, observation.QueryStarted, observation.WindowSeconds,
-				generation, creditMarker}, &skipIdle)
+				generation, observation.ResetMarker}, &skipIdle)
 			if err != nil && err != sql.ErrNoRows {
 				return err
 			}
@@ -79,31 +95,39 @@ func insertOpenAIQuotaObservations(ctx context.Context, exec sqlExecutor, identi
 				continue
 			}
 		}
-		// 成员锁内先锚定边界再累计费用，避免整数秒倒计时把首单反复移出累计。
+		// 成员锁内先锚定边界再累计费用，避免整数秒倒计时把首单反复移出累计，
+		// 同时统一同成员重复账号在同周期内的边界与重置标记，防止无实质差异的 1 秒抖动触发同代冲突。
+		data, err := json.Marshal(observation)
+		if err != nil {
+			return err
+		}
 		var periodStart, resetAt time.Time
-		err := scanSingleRow(ctx, exec, `SELECT period_start,reset_at FROM openai_quota_observations
+		var anchorGeneration, anchorResetMarker string
+		err = scanSingleRow(ctx, exec, `SELECT candidate.generation,candidate.period_start,candidate.reset_at,COALESCE(candidate.reading->>'reset_marker','') FROM openai_quota_observations candidate
+		 CROSS JOIN (SELECT $4::timestamptz AS reset_at,$6::timestamptz AS period_start,$7::jsonb AS reading) anchor
 		 WHERE member_identity=$1 AND pool=$2 AND window_kind=$3
-		 AND reset_at BETWEEN $4::timestamptz-$10*interval '1 second' AND $4::timestamptz+$10*interval '1 second'
-		 AND reading->>'window_seconds'=$5 AND reading->>'plan'=$6 AND reading->>'reset_marker'=$7
-		 AND reading->>'present'=$8 AND (reading->>'verified')::boolean AND query_ended <= $9
-		 ORDER BY query_ended DESC LIMIT 1`, []any{observation.MemberIdentity, observation.Pool, observation.Window,
-			observation.ResetAt, fmt.Sprint(observation.WindowSeconds), observation.Plan, observation.ResetMarker,
-			fmt.Sprint(observation.Present), observation.QueryEnded, service.OpenAIQuotaObservationResetJitter.Seconds()}, &periodStart, &resetAt)
+		 AND candidate.reset_at BETWEEN $4::timestamptz-$5*interval '1 second' AND $4::timestamptz+$5*interval '1 second'
+		 AND (candidate.reading->>'verified')::boolean AND candidate.query_ended <= $8
+		 AND ($9::timestamptz IS NULL OR candidate.period_start >= $9::timestamptz)
+		 AND `+openAIQuotaPeriodMatchSQL+`
+		 ORDER BY query_ended DESC,generation DESC LIMIT 1`, []any{observation.MemberIdentity, observation.Pool, observation.Window,
+			observation.ResetAt, service.OpenAIQuotaObservationResetJitter.Seconds(), observation.PeriodStart, string(data),
+			observation.QueryEnded, service.OpenAIQuotaObservationPeriodFloor(updates, observation.Window)}, &anchorGeneration, &periodStart, &resetAt, &anchorResetMarker)
 		if err != nil && err != sql.ErrNoRows {
 			return err
 		}
 		if err == nil {
-			if periodStart.Before(observation.PeriodStart) {
+			if anchorGeneration == generation || periodStart.Before(observation.PeriodStart) {
 				observation.PeriodStart = periodStart.UTC()
 			}
-			if observation.PeriodStart.After(observation.QueryStarted) {
-				observation.PeriodStart = observation.QueryStarted
-			}
 			observation.ResetAt = resetAt.UTC()
-		}
-		data, err := json.Marshal(observation)
-		if err != nil {
-			return err
+			if observation.Verified && anchorResetMarker != "" {
+				observation.ResetMarker = anchorResetMarker
+			}
+			data, err = json.Marshal(observation)
+			if err != nil {
+				return err
+			}
 		}
 		// 同成员的重复账号可以重复提交同一代观测；若重置段或席位等内容冲突，
 		// 将该代标为不可验证，不能让先写入的账号替另一份证据作决定。
@@ -358,24 +382,24 @@ func (r *usageLogRepository) GetOpenAIQuotaEstimates(ctx context.Context, member
 
 func (r *usageLogRepository) getOpenAIQuotaObservations(ctx context.Context, member, pool string, now time.Time) (map[string][]service.OpenAIQuotaObservation, error) {
 	// 单条 SQL 使累计与调用状态共享 MVCC 快照；排序时间数组避免逐观测扫描全部请求。
-	// 最近 30 天之外，每个窗口只补最近一个历史周期；启动更早但跨入范围的调用也须纳入。
-	rows, err := r.sql.QueryContext(ctx, `WITH history_anchor AS MATERIALIZED (
-	 SELECT w.window_kind,h.period_start,h.reset_at FROM (VALUES('5h'),('7d')) AS w(window_kind)
+	// 每窗保留最新观测（包括缺窗），然后只沿当前周期向前读取。调用可以从周期开始前跨入。
+	rows, err := r.sql.QueryContext(ctx, `WITH latest_anchor AS MATERIALIZED (
+	 SELECT w.window_kind,h.* FROM (VALUES('5h'),('7d')) AS w(window_kind)
 	 CROSS JOIN LATERAL (
-	  SELECT period_start,reset_at FROM openai_quota_observations
-	  WHERE member_identity=$1 AND pool=$2 AND window_kind=w.window_kind AND query_ended < $3
-	  ORDER BY query_ended DESC LIMIT 1
+	  SELECT generation,reading,period_start,reset_at FROM openai_quota_observations
+	  WHERE member_identity=$1 AND pool=$2 AND window_kind=w.window_kind AND query_ended <= $4
+	  ORDER BY query_ended DESC,generation DESC LIMIT 1
 	 ) h
+	), ranked AS (
+	 SELECT candidate.reading,candidate.cost_usd,candidate.requests,candidate.incomplete,candidate.workloads,
+		candidate.period_start,candidate.query_started,candidate.query_ended,
+		bool_and(candidate.generation=anchor.generation OR COALESCE((`+openAIQuotaPeriodMatchSQL+`),FALSE))
+		OVER (PARTITION BY anchor.window_kind ORDER BY candidate.query_ended DESC,candidate.generation DESC ROWS UNBOUNDED PRECEDING) AS current_period
+	 FROM latest_anchor anchor JOIN openai_quota_observations candidate
+	 ON candidate.member_identity=$1 AND candidate.pool=$2 AND candidate.window_kind=anchor.window_kind
+	 WHERE candidate.query_ended <= $4 AND (candidate.query_ended >= $3 OR candidate.generation=anchor.generation)
 	), observations AS MATERIALIZED (
-	 SELECT reading,cost_usd,requests,incomplete,workloads,period_start,query_started,query_ended
-	 FROM openai_quota_observations WHERE member_identity=$1 AND pool=$2 AND window_kind IN ('5h','7d') AND query_ended >= $3 AND query_ended <= $4
-	 UNION ALL
-	 SELECT o.reading,o.cost_usd,o.requests,o.incomplete,o.workloads,o.period_start,o.query_started,o.query_ended
-	 FROM history_anchor h JOIN openai_quota_observations o ON o.member_identity=$1 AND o.pool=$2
-	 AND o.window_kind=h.window_kind
-	 AND ABS(EXTRACT(EPOCH FROM (o.period_start-h.period_start))) <= $5
-	 AND ABS(EXTRACT(EPOCH FROM (o.reset_at-h.reset_at))) <= $5
-	 WHERE o.query_ended < $3
+	 SELECT * FROM ranked WHERE current_period
 	), bounds AS (
 	 SELECT MIN(LEAST(period_start,query_started)) AS started,MAX(query_ended) AS ended FROM observations
 	)
@@ -390,7 +414,7 @@ func (r *usageLogRepository) getOpenAIQuotaObservations(ctx context.Context, mem
 	 UNION ALL SELECT 'invocation',jsonb_build_object('started_at',(c.detail->>'pricing_at')::timestamptz,'finished_at',c.completed_at,'status','settled',
 	 'cost_usd',c.cost_usd,'cost_unknown',c.status<>'complete'),0,0,0,'{}'::jsonb,NULL::timestamptz,NULL::timestamptz,NULL::timestamptz
 	 FROM openai_consumption c CROSS JOIN bounds b
-	 WHERE c.member_identity=$1 AND c.pool=$2 AND c.invocation_id IS NULL AND c.completed_at >= b.started AND (c.detail->>'pricing_at')::timestamptz <= b.ended`, member, pool, now.Add(-30*24*time.Hour), now, service.OpenAIQuotaObservationResetJitter.Seconds())
+	 WHERE c.member_identity=$1 AND c.pool=$2 AND c.invocation_id IS NULL AND c.completed_at >= b.started AND (c.detail->>'pricing_at')::timestamptz <= b.ended`, member, pool, now.Add(-14*24*time.Hour), now, service.OpenAIQuotaObservationResetJitter.Seconds())
 	if err != nil {
 		return nil, err
 	}

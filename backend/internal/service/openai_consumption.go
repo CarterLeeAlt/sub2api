@@ -175,8 +175,9 @@ func OpenAIConsumptionIdentity(account *Account) string {
 	}
 	var identity string
 	if account.IsOpenAIOAuthLike() {
-		if account.GetChatGPTAccountID() != "" && account.GetChatGPTUserID() != "" {
-			identity = fmt.Sprintf("chatgpt:%t:%s:user:%s", account.IsChatGPTAccountFedRAMP(), account.GetChatGPTAccountID(), account.GetChatGPTUserID())
+		workspace, member := account.GetChatGPTAccountID(), account.GetCredential("chatgpt_user_id")
+		if workspace != "" && member != "" {
+			identity = fmt.Sprintf("chatgpt:%t:%s:user:%s", account.IsChatGPTAccountFedRAMP(), workspace, member)
 		}
 	} else if account.Type == AccountTypeAPIKey && account.GetCredential("api_key") != "" {
 		identity = "api:" + account.GetCredential("base_url") + ":" + account.GetCredential("api_key")
@@ -216,10 +217,7 @@ func (s *OpenAIGatewayService) prepareOpenAIConsumption(ctx context.Context, res
 	if result.UpstreamResponseModel != "" && !result.UpstreamResponseModelConflict {
 		model = result.UpstreamResponseModel
 	}
-	tier := optionalStringValue(result.ServiceTier)
-	if result.UpstreamResponseServiceTier != "" {
-		tier = result.UpstreamResponseServiceTier
-	}
+	tier := openAIConsumptionServiceTier(billingAccount, optionalStringValue(result.ServiceTier), result.UpstreamResponseServiceTier)
 	entry := &OpenAIConsumption{InvocationID: result.UsageInvocationID, MemberIdentity: result.UsageMemberIdentity, Pool: "main", CompletedAt: result.UsageCompletedAt, PricingAt: selection.at, Endpoint: selection.endpoint, Status: "complete"}
 	if isCodexSparkModel(model) {
 		entry.Pool = "spark"

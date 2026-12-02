@@ -24,7 +24,6 @@ func BuildOpenAIQuotaObservations(identity *Account, updates map[string]any) []O
 		return nil
 	}
 	plan, _ := updates["codex_wham_plan_type"].(string)
-	redeemed, _ := updates["codex_wham_credit_redeemed_at"].(string)
 	var observations []OpenAIQuotaObservation
 	for _, window := range []string{"5h", "7d"} {
 		prefix := "codex_wham_" + window + "_"
@@ -42,12 +41,12 @@ func BuildOpenAIQuotaObservations(identity *Account, updates map[string]any) []O
 		periodCrossedQueryStart := false
 		// 先确定窗口自身边界（含同窗换档前移起点），再叠加已确认的兑换时刻与换绑时刻下界，
 		// 防止同窗对齐把下界拉回到已确认的重置或换绑时刻之前。
-		var periodStartKey, periodEndKey string
+		var periodStartKey, periodEndKey, periodIDKey string
 		switch window {
 		case "7d":
-			periodStartKey, periodEndKey = OpenAIWeeklyPeriodStartKey, OpenAIWeeklyPeriodEndKey
+			periodStartKey, periodEndKey, periodIDKey = OpenAIWeeklyPeriodStartKey, OpenAIWeeklyPeriodEndKey, OpenAIWeeklyPeriodIDKey
 		case "5h":
-			periodStartKey, periodEndKey = OpenAIFiveHourPeriodStartKey, OpenAIFiveHourPeriodEndKey
+			periodStartKey, periodEndKey, periodIDKey = OpenAIFiveHourPeriodStartKey, OpenAIFiveHourPeriodEndKey, OpenAIFiveHourPeriodIDKey
 		}
 		if periodStartKey != "" {
 			if savedStartStr := strings.TrimSpace(optionalExtraString(updates, periodStartKey)); savedStartStr != "" {
@@ -67,25 +66,21 @@ func BuildOpenAIQuotaObservations(identity *Account, updates map[string]any) []O
 				}
 			}
 		}
-		// 统一复用单一重置归属规则，确保单窗口兑换重置只切分真正被清零的窗口。
-		if pool == "main" && openAICreditResetAppliesToWindow(updates, window) {
-			reading.ResetMarker = redeemed
-			if resetTime := parseSchedulingResetAt(redeemed); resetTime != nil && resetTime.After(reading.PeriodStart) && !resetTime.After(*started) {
-				reading.PeriodStart = *resetTime
-			}
+		periodID := strings.TrimSpace(optionalExtraString(updates, periodIDKey))
+		if periodID == "" {
+			periodID = strings.TrimSpace(optionalExtraString(updates, periodStartKey))
 		}
-		switch window {
-		case "7d":
-			reading.ResetMarker += "/" + strings.TrimSpace(optionalExtraString(updates, OpenAIWeeklyPeriodStartKey))
-		case "5h":
-			if fiveHourStart := strings.TrimSpace(optionalExtraString(updates, OpenAIFiveHourPeriodStartKey)); fiveHourStart != "" {
-				reading.ResetMarker += "/" + fiveHourStart
-			}
+		credit := openAIQuotaObservationCreditMarker(updates, window)
+		if periodID != "" || window == "7d" {
+			reading.ResetMarker = credit + "/" + periodID
+		} else {
+			reading.ResetMarker = credit
 		}
-		if boundAt := parseSchedulingResetAt(updates[OpenAIIdentityBoundAtKey]); boundAt != nil && boundAt.After(reading.PeriodStart) && !boundAt.After(*started) {
-			reading.PeriodStart = *boundAt
+		if floor := OpenAIQuotaObservationPeriodFloor(updates, window); floor != nil && floor.After(reading.PeriodStart) {
+			reading.PeriodStart = *floor
+			periodCrossedQueryStart = periodCrossedQueryStart || floor.After(*started)
 		}
-		if reading.PeriodStart.After(*started) && reading.PeriodStart.Sub(*started) <= OpenAIQuotaObservationResetJitter {
+		if !periodCrossedQueryStart && reading.PeriodStart.After(*started) && reading.PeriodStart.Sub(*started) <= OpenAIQuotaObservationResetJitter {
 			reading.PeriodStart = *started
 		}
 		reading.Verified = !periodCrossedQueryStart && known && present && reading.Plan != "" && seconds > 0 && reset != nil && reset.After(*ended) && !reading.PeriodStart.After(*started) && parseExtraInt(updates[prefix+"reported_reset_at"]) > 0 &&
@@ -93,6 +88,23 @@ func BuildOpenAIQuotaObservations(identity *Account, updates map[string]any) []O
 		observations = append(observations, reading)
 	}
 	return observations
+}
+
+func openAIQuotaObservationCreditMarker(updates map[string]any, window string) string {
+	if updates["codex_wham_pool"] == "main" && openAICreditResetAppliesToWindow(updates, window) {
+		return strings.TrimSpace(optionalExtraString(updates, "codex_wham_credit_redeemed_at"))
+	}
+	return ""
+}
+
+// OpenAIQuotaObservationPeriodFloor is the earliest cutoff allowed by the confirmed identity and redemption.
+func OpenAIQuotaObservationPeriodFloor(updates map[string]any, window string) *time.Time {
+	bound := parseSchedulingResetAt(updates[OpenAIIdentityBoundAtKey])
+	redeemed := parseSchedulingResetAt(openAIQuotaObservationCreditMarker(updates, window))
+	if redeemed != nil && (bound == nil || redeemed.After(*bound)) {
+		return redeemed
+	}
+	return bound
 }
 
 // IsOpenAIQuotaObservationIdleSliding reports whether an observation represents

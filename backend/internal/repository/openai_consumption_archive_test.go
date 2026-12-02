@@ -322,7 +322,7 @@ func TestOpenAIConsumptionArchiveConcurrentAndBounded(t *testing.T) {
 	})
 }
 
-func TestOpenAIConsumptionArchiveHistoricalPeriodFallback(t *testing.T) {
+func TestOpenAIConsumptionArchiveOnlyEstimatesCurrentPeriod(t *testing.T) {
 	for _, quality := range []string{"完整周期", "跨边界", "缺少用量", "无法确定终态"} {
 		t.Run(quality, func(t *testing.T) {
 			f := newQuotaArchiveFixture(t)
@@ -350,36 +350,19 @@ func TestOpenAIConsumptionArchiveHistoricalPeriodFallback(t *testing.T) {
 			now := time.Now().UTC().Truncate(time.Second)
 			idle, err := f.repo.GetOpenAIQuotaEstimates(t.Context(), f.member, "main", now)
 			require.NoError(t, err)
-			require.NotNil(t, idle["7d"], "空闲数月也应读取最近一个历史周期")
-			require.Equal(t, "observation_stale", idle["7d"].Reason)
-			if quality == "跨边界" || quality == "无法确定终态" {
-				require.False(t, idle["7d"].Historical)
-				require.Nil(t, idle["7d"].TotalUSD, "历史样本全部缺少可靠边界金额时不产生容量")
-			} else {
-				require.True(t, idle["7d"].Historical)
-				require.NotNil(t, idle["7d"].TotalUSD)
-				require.InDelta(t, 50, *idle["7d"].TotalUSD, 1e-10)
-			}
-			// 新周期仅有一个可靠样本，从可比历史中读取容量及原始样本跨度。
+			require.Equal(t, "window_expired", idle["7d"].Reason)
+			require.Nil(t, idle["7d"].TotalUSD)
+			// 新周期的单条样本没有足够证据发布容量。
 			at, reset := now.Add(-time.Hour), now.Add(5*24*time.Hour)
 			insertQuotaTestObservation(t, f.db, f.account, at, reset, 604800, 40)
 			got, err := f.repo.GetOpenAIQuotaEstimates(t.Context(), f.member, "main", at.Add(time.Second))
 			require.NoError(t, err)
+			require.Nil(t, got["7d"].TotalUSD)
 			if quality == "无法确定终态" {
-				require.False(t, got["7d"].Historical)
 				require.Equal(t, "pending_usage", got["7d"].Reason)
-				require.Nil(t, got["7d"].TotalUSD)
 				return
 			}
-			if quality == "跨边界" {
-				require.False(t, got["7d"].Historical)
-				require.Nil(t, got["7d"].TotalUSD)
-			} else {
-				require.True(t, got["7d"].Historical)
-				require.NotNil(t, got["7d"].TotalUSD)
-				require.Equal(t, idle["7d"].TotalUSD, got["7d"].TotalUSD)
-				require.Equal(t, idle["7d"].SampleTo, got["7d"].SampleTo)
-			}
+			require.Equal(t, "insufficient_samples", got["7d"].Reason)
 			require.Zero(t, got["7d"].WindowCostUSD)
 			// 新周期两次正增量直接生成容量，不因另一模型重新等待样本。
 			cmd := consumptionCommand("current-other-model")
@@ -397,12 +380,11 @@ func TestOpenAIConsumptionArchiveHistoricalPeriodFallback(t *testing.T) {
 			require.Equal(t, "ready", got["7d"].Status)
 			require.Equal(t, 2, got["7d"].Samples)
 			require.InDelta(t, 50, *got["7d"].TotalUSD, 1e-10)
-			require.False(t, got["7d"].Historical)
 		})
 	}
 }
 
-func TestOpenAIConsumptionArchiveHistoricalSelectionBound(t *testing.T) {
+func TestOpenAIConsumptionArchiveLatestExpiredAnchor(t *testing.T) {
 	f := newQuotaArchiveFixture(t)
 	_, err := f.db.Exec(`UPDATE openai_consumption SET recorded_at=$1`, f.at)
 	require.NoError(t, err)
@@ -414,7 +396,8 @@ func TestOpenAIConsumptionArchiveHistoricalSelectionBound(t *testing.T) {
 	got, err := f.repo.GetOpenAIQuotaEstimates(t.Context(), f.member, "main", now)
 	require.NoError(t, err)
 	require.Nil(t, got["7d"].TotalUSD)
-	require.Equal(t, 1, got["7d"].Samples)
+	require.Equal(t, "window_expired", got["7d"].Reason)
+	require.Zero(t, got["7d"].Samples)
 	require.Equal(t, newer.Add(time.Second), *got["7d"].UpdatedAt)
 	// 主池、Spark 的历史锚点分别查询。
 	spark, err := f.repo.GetOpenAIQuotaEstimates(t.Context(), f.member, "spark", now)

@@ -97,13 +97,14 @@ func upstreamPricingContext(ctx context.Context) (upstreamPriceContext, bool) {
 }
 
 func officialPriceTier(tier string) string {
-	switch normalizeBillingServiceTier(tier) {
+	tier = normalizeBillingServiceTier(tier)
+	switch tier {
 	case "", "auto", "default", "standard":
 		return "standard"
 	case "priority", "fast":
 		return "fast"
 	default:
-		return normalizeBillingServiceTier(tier)
+		return tier
 	}
 }
 

@@ -78,6 +78,24 @@ type OpenAIRateLimitWindow struct {
 	LimitWindowSeconds int64   `json:"limit_window_seconds"`
 	ResetAfterSeconds  int64   `json:"reset_after_seconds"`
 	ResetAt            int64   `json:"reset_at"`
+	usedPercentMissing bool
+}
+
+func (w *OpenAIRateLimitWindow) UnmarshalJSON(data []byte) error {
+	type rateLimitWindow OpenAIRateLimitWindow
+	var decoded struct {
+		rateLimitWindow
+		UsedPercent *float64 `json:"used_percent"`
+	}
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return err
+	}
+	*w = OpenAIRateLimitWindow(decoded.rateLimitWindow)
+	w.usedPercentMissing = decoded.UsedPercent == nil
+	if decoded.UsedPercent != nil {
+		w.UsedPercent = *decoded.UsedPercent
+	}
+	return nil
 }
 
 // OpenAIRateLimit is a rate-limit envelope (primary + optional secondary window).
@@ -1594,16 +1612,18 @@ func buildCodexWhamRateLimitExtraUpdates(rateLimit *OpenAIRateLimit, now time.Ti
 	// to canonical 5h/7d buckets (same logic as probeOpenAICodexSnapshot).
 	snap := &OpenAICodexUsageSnapshot{}
 	if w := rateLimit.PrimaryWindow; w != nil {
-		p := w.UsedPercent
-		snap.PrimaryUsedPercent = &p
+		if !w.usedPercentMissing {
+			snap.PrimaryUsedPercent = &w.UsedPercent
+		}
 		ra := int(w.ResetAfterSeconds)
 		snap.PrimaryResetAfterSeconds = &ra
 		wm := int(w.LimitWindowSeconds / 60)
 		snap.PrimaryWindowMinutes = &wm
 	}
 	if w := rateLimit.SecondaryWindow; w != nil {
-		p := w.UsedPercent
-		snap.SecondaryUsedPercent = &p
+		if !w.usedPercentMissing {
+			snap.SecondaryUsedPercent = &w.UsedPercent
+		}
 		ra := int(w.ResetAfterSeconds)
 		snap.SecondaryResetAfterSeconds = &ra
 		wm := int(w.LimitWindowSeconds / 60)
@@ -1617,67 +1637,44 @@ func buildCodexWhamRateLimitExtraUpdates(rateLimit *OpenAIRateLimit, now time.Ti
 		return updates
 	}
 
-	if normalized.Used5hPercent != nil {
-		updates[codexWham5hWindowPresentKey] = true
-		updates["codex_5h_used_percent"] = *normalized.Used5hPercent
-		// WHAM 专写副本：阈值停调恢复判定的唯一百分比来源（头路径不写）。
-		updates[codexWham5hUsedPercentKey] = *normalized.Used5hPercent
-	}
-	if normalized.Reset5hSeconds != nil {
-		updates["codex_5h_reset_after_seconds"] = *normalized.Reset5hSeconds
-	}
-	if normalized.Window5hMinutes != nil {
-		updates["codex_5h_window_minutes"] = *normalized.Window5hMinutes
-	}
-	if normalized.Used7dPercent != nil {
-		updates[codexWham7dWindowPresentKey] = true
-		updates["codex_7d_used_percent"] = *normalized.Used7dPercent
-		// WHAM 专写副本：阈值停调恢复判定的唯一百分比来源（头路径不写）。
-		updates[codexWham7dUsedPercentKey] = *normalized.Used7dPercent
-	}
-	if normalized.Reset7dSeconds != nil {
-		updates["codex_7d_reset_after_seconds"] = *normalized.Reset7dSeconds
-	}
-	if normalized.Window7dMinutes != nil {
-		updates["codex_7d_window_minutes"] = *normalized.Window7dMinutes
-	}
-	if r := codexResetAtRFC3339(now, normalized.Reset5hSeconds); r != nil {
-		fiveHour := rateLimit.SecondaryWindow
-		if normalized.Used5hPercent == snap.PrimaryUsedPercent {
-			fiveHour = rateLimit.PrimaryWindow
+	for _, window := range []struct {
+		kind       string
+		minutes    *int
+		resetAfter *int
+		used       *float64
+	}{
+		{"5h", normalized.Window5hMinutes, normalized.Reset5hSeconds, normalized.Used5hPercent},
+		{"7d", normalized.Window7dMinutes, normalized.Reset7dSeconds, normalized.Used7dPercent},
+	} {
+		if window.minutes == nil {
+			clearAbsentCodexWindowExtra(updates, window.kind)
+			continue
 		}
-		if fiveHour != nil {
-			updates["codex_wham_5h_window_seconds"] = fiveHour.LimitWindowSeconds
-			updates["codex_wham_5h_reported_reset_at"] = fiveHour.ResetAt
-			updates["codex_wham_5h_reset_after_seconds"] = fiveHour.ResetAfterSeconds
-			if fiveHour.ResetAt > 0 {
-				*r = time.Unix(fiveHour.ResetAt, 0).UTC().Format(time.RFC3339)
-			}
+		reading := rateLimit.SecondaryWindow
+		if window.minutes == snap.PrimaryWindowMinutes {
+			reading = rateLimit.PrimaryWindow
 		}
-		updates["codex_5h_reset_at"] = *r
-		updates["codex_wham_5h_reset_at"] = *r
-	}
-	if r := codexResetAtRFC3339(now, normalized.Reset7dSeconds); r != nil {
-		weekly := rateLimit.SecondaryWindow
-		if normalized.Used7dPercent == snap.PrimaryUsedPercent {
-			weekly = rateLimit.PrimaryWindow
+		prefix, wham := "codex_"+window.kind+"_", "codex_wham_"+window.kind+"_"
+		updates[wham+"window_present"] = true
+		// An explicit null clears the previous number when the snapshot is merged into extra.
+		var used any
+		if window.used != nil {
+			used = *window.used
 		}
-		if weekly != nil {
-			updates["codex_wham_7d_window_seconds"] = weekly.LimitWindowSeconds
-			updates["codex_wham_7d_reported_reset_at"] = weekly.ResetAt
-			updates["codex_wham_7d_reset_after_seconds"] = weekly.ResetAfterSeconds
-			if weekly.ResetAt > 0 {
-				*r = time.Unix(weekly.ResetAt, 0).UTC().Format(time.RFC3339)
-			}
+		updates[prefix+"used_percent"], updates[wham+"used_percent"] = used, used
+		updates[prefix+"reset_after_seconds"] = *window.resetAfter
+		updates[prefix+"window_minutes"] = *window.minutes
+		updates[wham+"window_seconds"] = reading.LimitWindowSeconds
+		updates[wham+"reported_reset_at"] = reading.ResetAt
+		updates[wham+"reset_after_seconds"] = reading.ResetAfterSeconds
+		reset := codexResetAtRFC3339(now, window.resetAfter)
+		if reading.ResetAt > 0 {
+			absolute := time.Unix(reading.ResetAt, 0).UTC().Format(time.RFC3339)
+			reset = &absolute
 		}
-		updates["codex_7d_reset_at"] = *r
-		updates["codex_wham_7d_reset_at"] = *r
-	}
-	if present, _ := updates[codexWham5hWindowPresentKey].(bool); !present {
-		clearAbsentCodexWindowExtra(updates, "5h")
-	}
-	if present, _ := updates[codexWham7dWindowPresentKey].(bool); !present {
-		clearAbsentCodexWindowExtra(updates, "7d")
+		if reset != nil {
+			updates[prefix+"reset_at"], updates[wham+"reset_at"] = *reset, *reset
+		}
 	}
 	return updates
 }
