@@ -41,12 +41,12 @@ func (r *accountRepository) RecoverOpenAIQuotaResetScopedIfUnchanged(ctx context
 		UPDATE accounts SET
 			status=CASE WHEN status='error' THEN 'active' ELSE status END,
 			error_message=CASE WHEN status='error' THEN '' ELSE error_message END,
-			rate_limited_at=CASE WHEN $16 THEN NULL ELSE rate_limited_at END,
-			rate_limit_reset_at=CASE WHEN $16 THEN NULL ELSE rate_limit_reset_at END,
-			overload_until=CASE WHEN $16 THEN NULL ELSE overload_until END,
-			temp_unschedulable_until=CASE WHEN $17 THEN NULL ELSE temp_unschedulable_until END,
-			temp_unschedulable_reason=CASE WHEN $17 THEN NULL ELSE temp_unschedulable_reason END,
-			extra=CASE WHEN $16
+			rate_limited_at=CASE WHEN $15 THEN NULL ELSE rate_limited_at END,
+			rate_limit_reset_at=CASE WHEN $15 THEN NULL ELSE rate_limit_reset_at END,
+			overload_until=CASE WHEN $15 THEN NULL ELSE overload_until END,
+			temp_unschedulable_until=CASE WHEN $16 THEN NULL ELSE temp_unschedulable_until END,
+			temp_unschedulable_reason=CASE WHEN $16 THEN NULL ELSE temp_unschedulable_reason END,
+			extra=CASE WHEN $15
 				THEN COALESCE(extra,'{}'::jsonb) - 'model_rate_limits' - 'antigravity_quota_scopes' - $13::text
 				ELSE COALESCE(extra,'{}'::jsonb) - 'antigravity_quota_scopes'
 			END,
@@ -63,11 +63,11 @@ func (r *accountRepository) RecoverOpenAIQuotaResetScopedIfUnchanged(ctx context
 				$13::text,extra->$13::text,$14::text,extra->$14::text)=$12::jsonb
 		RETURNING id
 	) INSERT INTO scheduler_outbox(event_type,account_id,payload)
-		SELECT $15,id,NULL FROM updated`, expected.ID, identity, nulls, expected.ProxyID,
+		SELECT $17,id,NULL FROM updated`, expected.ID, identity, nulls, expected.ProxyID,
 		expected.Status, expected.ErrorMessage, expected.RateLimitedAt, expected.RateLimitResetAt,
 		expected.OverloadUntil, expected.TempUnschedulableUntil, expected.TempUnschedulableReason, string(state),
-		service.OpenAICodexRateLimitStateExtraKey, service.OpenAIUpstreamHealthExtraKey, service.SchedulerOutboxEventAccountChanged,
-		scope.ClearRateLimit, scope.ClearTempUnsched)
+		service.OpenAICodexRateLimitStateExtraKey, service.OpenAIUpstreamHealthExtraKey,
+		scope.ClearRateLimit, scope.ClearTempUnsched, service.SchedulerOutboxEventAccountChanged)
 	if err != nil {
 		return false, err
 	}

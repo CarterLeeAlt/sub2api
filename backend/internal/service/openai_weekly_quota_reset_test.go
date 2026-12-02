@@ -420,9 +420,10 @@ func TestCreditResetSingleWindowAttributionAndObservationConsistency(t *testing.
 	obs := BuildOpenAIQuotaObservations(acc, after)
 	require.Len(t, obs, 2)
 	for _, o := range obs {
-		if o.Window == "5h" {
+		switch o.Window {
+		case "5h":
 			require.NotContains(t, o.ResetMarker, redeemedAt.Format(time.RFC3339), "仅清 7d 时不得把重置标记错挂到 5h")
-		} else if o.Window == "7d" {
+		case "7d":
 			require.Contains(t, o.ResetMarker, redeemedAt.Format(time.RFC3339))
 			require.True(t, o.PeriodStart.Equal(redeemedAt))
 		}

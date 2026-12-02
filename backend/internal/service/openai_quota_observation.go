@@ -42,7 +42,8 @@ func BuildOpenAIQuotaObservations(identity *Account, updates map[string]any) []O
 		periodCrossedQueryStart := false
 		// 先确定窗口自身边界（含同窗换档前移起点），再叠加已确认的兑换时刻与换绑时刻下界，
 		// 防止同窗对齐把下界拉回到已确认的重置或换绑时刻之前。
-		if window == "7d" {
+		switch window {
+		case "7d":
 			weeklyStartStr := strings.TrimSpace(optionalExtraString(updates, OpenAIWeeklyPeriodStartKey))
 			if periodStart := parseSchedulingResetAt(weeklyStartStr); periodStart != nil {
 				weeklyEnd := parseSchedulingResetAt(updates[OpenAIWeeklyPeriodEndKey])
@@ -58,7 +59,7 @@ func BuildOpenAIQuotaObservations(identity *Account, updates map[string]any) []O
 					}
 				}
 			}
-		} else if window == "5h" {
+		case "5h":
 			if fiveHourStart := strings.TrimSpace(optionalExtraString(updates, OpenAIFiveHourPeriodStartKey)); fiveHourStart != "" {
 				if periodStart := parseSchedulingResetAt(fiveHourStart); periodStart != nil && periodStart.After(reading.PeriodStart) {
 					if !periodStart.After(*started) {
@@ -77,9 +78,10 @@ func BuildOpenAIQuotaObservations(identity *Account, updates map[string]any) []O
 				reading.PeriodStart = *resetTime
 			}
 		}
-		if window == "7d" {
+		switch window {
+		case "7d":
 			reading.ResetMarker += "/" + strings.TrimSpace(optionalExtraString(updates, OpenAIWeeklyPeriodStartKey))
-		} else if window == "5h" {
+		case "5h":
 			if fiveHourStart := strings.TrimSpace(optionalExtraString(updates, OpenAIFiveHourPeriodStartKey)); fiveHourStart != "" {
 				reading.ResetMarker += "/" + fiveHourStart
 			}
