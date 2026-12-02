@@ -17,6 +17,7 @@ import (
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/ent/migrate"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/lib/pq"
 	"github.com/stretchr/testify/require"
 )
 
@@ -191,4 +192,52 @@ func TestClaudeResetPostgresRecovery(t *testing.T) {
 	applied, err = repo.RecoverClaudeReset(ctx, limited, recovery)
 	require.NoError(t, err)
 	require.False(t, applied, "late reset recovery cannot erase a newer limit")
+}
+
+type captureOAuthStateExec struct {
+	query string
+	args  []any
+}
+
+type captureOAuthStateResult int64
+
+func (r captureOAuthStateResult) LastInsertId() (int64, error) { return 0, nil }
+func (r captureOAuthStateResult) RowsAffected() (int64, error) { return int64(r), nil }
+
+func (c *captureOAuthStateExec) ExecContext(_ context.Context, query string, args ...any) (sql.Result, error) {
+	c.query = query
+	c.args = append([]any(nil), args...)
+	return captureOAuthStateResult(1), nil
+}
+
+func (c *captureOAuthStateExec) QueryContext(context.Context, string, ...any) (*sql.Rows, error) {
+	return nil, sql.ErrNoRows
+}
+
+func TestUpdateOAuthCredentialsIfUnchanged_PropagatesDeletedKeys(t *testing.T) {
+	exec := &captureOAuthStateExec{}
+	repo := &accountRepository{sql: exec}
+	expected := &service.Account{
+		ID:       42,
+		Platform: service.PlatformOpenAI,
+		Type:     service.AccountTypeOAuth,
+		Credentials: map[string]any{
+			"access_token":            "old-at",
+			"refresh_token":           "old-rt",
+			"plan_type":               "plus",
+			"subscription_expires_at": "2099-01-01T00:00:00Z",
+		},
+	}
+	next := map[string]any{
+		"access_token":  "new-at",
+		"refresh_token": "new-rt",
+		"plan_type":     "team",
+	}
+
+	applied, err := repo.UpdateOAuthCredentialsIfUnchanged(context.Background(), expected, next)
+	require.NoError(t, err)
+	require.True(t, applied)
+	require.Contains(t, exec.query, "(COALESCE(credentials,'{}'::jsonb) - $9::text[]) || $2::jsonb")
+	require.Len(t, exec.args, 9)
+	require.Equal(t, pq.Array([]string{"subscription_expires_at"}), exec.args[8])
 }

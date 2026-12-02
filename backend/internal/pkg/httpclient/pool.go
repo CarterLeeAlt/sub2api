@@ -53,8 +53,9 @@ type Options struct {
 	MaxIdleConns        int    // 最大空闲连接总数（默认 100）
 	MaxIdleConnsPerHost int    // 每主机最大空闲连接（默认 10）
 	MaxConnsPerHost     int    // 每主机最大连接数（默认 0 无限制）
-	IsolationKey        string // 可选连接池隔离键（例如账号维度隔离，防止多账号复用同一 TCP/HTTP2 连接）
+	IsolationKey        string // 可选连接池隔离键（例如账号维度隔离，防止多账号复用同一 TCP/HTTP2 连接；ephemeral:* 返回非缓存一次性客户端）
 	ForceAttemptHTTP2   bool   // 是否强制尝试 HTTP/2
+	DisallowRedirects   bool   // 禁止自动跟随 HTTP 重定向（用于敏感认证/凭据接口）
 }
 
 type sharedClientEntry struct {
@@ -76,6 +77,13 @@ var validateResolvedIP = urlvalidator.ValidateResolvedIP
 // 性能优化：相同配置复用同一客户端，避免重复创建 Transport
 // 安全说明：代理配置失败时直接返回错误，不会回退到直连，避免 IP 关联风险
 func GetClient(opts Options) (*http.Client, error) {
+	if strings.HasPrefix(strings.TrimSpace(opts.IsolationKey), "ephemeral:") {
+		client, _, err := buildClientWithTransport(opts)
+		if err != nil {
+			return nil, err
+		}
+		return client, nil
+	}
 	key := buildClientKey(opts)
 	now := time.Now()
 	sharedClientsMu.Lock()
@@ -143,10 +151,16 @@ func buildClientWithTransport(opts Options) (*http.Client, *http.Transport, erro
 		rt = newValidatedTransport(transport)
 	}
 	rt = servertiming.WrapRoundTripper(rt)
-	return &http.Client{
+	client := &http.Client{
 		Transport: rt,
 		Timeout:   opts.Timeout,
-	}, transport, nil
+	}
+	if opts.DisallowRedirects {
+		client.CheckRedirect = func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		}
+	}
+	return client, transport, nil
 }
 
 func buildTransport(opts Options) (*http.Transport, error) {
@@ -194,7 +208,7 @@ func buildTransport(opts Options) (*http.Transport, error) {
 }
 
 func buildClientKey(opts Options) string {
-	return fmt.Sprintf("%s|%s|%s|%t|%t|%t|%d|%d|%d|%s|%t",
+	return fmt.Sprintf("%s|%s|%s|%t|%t|%t|%d|%d|%d|%s|%t|%t",
 		strings.TrimSpace(opts.ProxyURL),
 		opts.Timeout.String(),
 		opts.ResponseHeaderTimeout.String(),
@@ -206,6 +220,7 @@ func buildClientKey(opts Options) string {
 		opts.MaxConnsPerHost,
 		strings.TrimSpace(opts.IsolationKey),
 		opts.ForceAttemptHTTP2,
+		opts.DisallowRedirects,
 	)
 }
 

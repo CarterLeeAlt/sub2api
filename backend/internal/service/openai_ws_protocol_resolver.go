@@ -8,7 +8,6 @@ type OpenAIUpstreamTransport string
 const (
 	OpenAIUpstreamTransportAny                  OpenAIUpstreamTransport = ""
 	OpenAIUpstreamTransportHTTPSSE              OpenAIUpstreamTransport = "http_sse"
-	OpenAIUpstreamTransportResponsesWebsocket   OpenAIUpstreamTransport = "responses_websockets"
 	OpenAIUpstreamTransportResponsesWebsocketV2 OpenAIUpstreamTransport = "responses_websockets_v2"
 	// OpenAIUpstreamTransportResponsesWebsocketV2Ingress 用于 WS ingress 入口选账号：
 	// mode_router_v2 开启时允许 ctx_pool/passthrough/http_bridge，拒绝 off。
@@ -91,12 +90,6 @@ func (r *defaultOpenAIWSProtocolResolver) Resolve(account *Account) OpenAIWSProt
 				Reason:    "ws_v2_mode_" + mode,
 			}
 		}
-		if wsCfg.ResponsesWebsockets {
-			return OpenAIWSProtocolDecision{
-				Transport: OpenAIUpstreamTransportResponsesWebsocket,
-				Reason:    "ws_v1_mode_" + mode,
-			}
-		}
 		return openAIWSHTTPDecision("feature_disabled")
 	}
 	if !account.IsOpenAIResponsesWebSocketV2Enabled() {
@@ -106,12 +99,6 @@ func (r *defaultOpenAIWSProtocolResolver) Resolve(account *Account) OpenAIWSProt
 		return OpenAIWSProtocolDecision{
 			Transport: OpenAIUpstreamTransportResponsesWebsocketV2,
 			Reason:    "ws_v2_enabled",
-		}
-	}
-	if wsCfg.ResponsesWebsockets {
-		return OpenAIWSProtocolDecision{
-			Transport: OpenAIUpstreamTransportResponsesWebsocket,
-			Reason:    "ws_v1_enabled",
 		}
 	}
 	return openAIWSHTTPDecision("feature_disabled")

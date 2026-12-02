@@ -27,6 +27,12 @@ type TempUnschedCache interface {
 	DeleteTempUnsched(ctx context.Context, accountID int64) error
 }
 
+// ConditionalTempUnschedCache is an optional TempUnschedCache extension that
+// atomically deletes a cached pause only when its error_message matches a prefix.
+type ConditionalTempUnschedCache interface {
+	DeleteTempUnschedIfErrorPrefix(ctx context.Context, accountID int64, prefix string) (bool, error)
+}
+
 // OpenAIAPIKeyHealthCache is an optional TempUnschedCache extension used to
 // aggregate pool API-key failures across gateway instances.
 type OpenAIAPIKeyHealthCache interface {

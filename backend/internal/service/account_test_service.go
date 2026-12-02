@@ -36,6 +36,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"github.com/tidwall/gjson"
+	"github.com/tidwall/sjson"
 )
 
 // sseDataPrefix matches SSE data lines with optional whitespace after colon.
@@ -860,7 +861,12 @@ func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account
 		isOAuth = true
 		// Agent Identity signs each request and does not retain the OAuth token.
 		if !credentialAccount.IsOpenAIAgentIdentity() {
-			authToken = credentialAccount.GetOpenAIAccessToken()
+			resolvedToken, resolvedAccount, tokenErr := resolveOpenAIOAuthProbeAccessToken(ctx, s.accountRepo, s.openaiGatewayService, nil, credentialAccount)
+			if tokenErr != nil {
+				return s.sendErrorAndEnd(c, fmt.Sprintf("Failed to get access token: %s", tokenErr.Error()))
+			}
+			authToken = resolvedToken
+			credentialAccount = resolvedAccount
 		}
 		if authToken == "" && !credentialAccount.IsOpenAIAgentIdentity() {
 			return s.sendErrorAndEnd(c, "No access token available")
@@ -905,6 +911,12 @@ func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account
 		upstreamTestModelID = normalizeOpenAIModelForUpstream(credentialAccount, testModelID)
 	}
 	payload := createOpenAITestPayload(upstreamTestModelID, isOAuth)
+	probeSessionID := ""
+	var probeFPIDs *codexFingerprintIDs
+	if isOAuth {
+		probeSessionID, probeFPIDs = resolveOpenAICodexProbeSession(account, compactProbeSessionID(account.ID))
+		payload["prompt_cache_key"] = probeSessionID
+	}
 	payloadBytes, _ := json.Marshal(payload)
 
 	// Send test_start event once. A task-invalid Agent Identity response may
@@ -920,6 +932,12 @@ func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account
 	req = req.WithContext(WithHTTPUpstreamProfile(req.Context(), HTTPUpstreamProfileOpenAI))
 
 	// Set common headers
+	outboundAccount := resolveEffectiveOpenAIOutboundAccount(account, credentialAccount)
+	proxyURL, proxyErr := resolveStrictAccountProxyURL(ctx, nil, outboundAccount)
+	if proxyErr != nil {
+		return s.sendErrorAndEnd(c, fmt.Sprintf("Proxy unavailable: %s", proxyErr.Error()))
+	}
+
 	req.Header.Set("Content-Type", "application/json")
 	if !isOAuth {
 		applyOpenAICodexProbeHeaders(req.Header)
@@ -940,40 +958,14 @@ func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account
 
 	// Set OAuth-specific headers for ChatGPT internal API
 	if isOAuth {
-		req.Host = "chatgpt.com"
-		req.Header.Set("accept", "text/event-stream")
-		ensureOpenAIRemoteCompactionV2BetaFeature(req.Header)
-		probeSessionID := compactProbeSessionID(account.ID)
-		req.Header.Set("Session_ID", probeSessionID)
-		req.Header.Set("X-Codex-Window-ID", probeSessionID+":0")
-		canonical := resolveCodexOutboundIdentity("")
-		req.Header.Set("Originator", canonical.originator)
-		if customUA := strings.TrimSpace(credentialAccount.GetOpenAIUserAgent()); customUA != "" {
-			req.Header.Set("User-Agent", customUA)
-		} else {
-			req.Header.Set("User-Agent", canonical.userAgent)
-		}
-		setOpenAIChatGPTAccountHeaders(req.Header, credentialAccount)
-		if fpIDs := resolveCodexFingerprintIDsFromRequest(account, req.Header); fpIDs != nil {
-			applyCodexFingerprintHeaders(req.Header, fpIDs)
-		}
-		// 与真实转发一致：账号级自定义 UA 同样作为管理员显式配置传入，否则测试用的身份
-		// 与该账号真实出站的身份不是同一个（issue #3901 的配对不变式由收口保证）。
-		enforceCodexIdentityHeadersWithUA(req.Header, credentialAccount.GetOpenAIUserAgent())
-		setOpenAICodexRoutingHintFromBody(req.Header, credentialAccount, payloadBytes)
+		applyOpenAICodexProbeRequestHeaders(req, credentialAccount, payloadBytes, probeSessionID, probeFPIDs, "")
+	} else {
+		// 账号级请求头覆写：测试请求与真实转发保持一致的最终头
+		credentialAccount.ApplyHeaderOverrides(req.Context(), req.Header)
+		sanitizeOfficialOpenAIRequestHeaders(req)
 	}
 
-	// 账号级请求头覆写：测试请求与真实转发保持一致的最终头
-	credentialAccount.ApplyHeaderOverrides(req.Context(), req.Header)
-	sanitizeOfficialOpenAIRequestHeaders(req)
-
-	// Get proxy URL
-	proxyURL := ""
-	if account.ProxyID != nil && account.Proxy != nil {
-		proxyURL = account.Proxy.URL()
-	}
-
-	resp, err := s.doOpenAIAccountTestUpstream(req, proxyURL, account, true)
+	resp, err := s.doOpenAIAccountTestUpstream(req, proxyURL, outboundAccount, true)
 	if err != nil {
 		return s.sendErrorAndEnd(c, fmt.Sprintf("Request failed: %s", err.Error()))
 	}
@@ -987,7 +979,16 @@ func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
+		body, readErr := readUpstreamResponseBodyLimited(resp.Body, resolveUpstreamResponseReadLimit(s.cfg))
+		if readErr != nil {
+			if resp.StatusCode == http.StatusTooManyRequests {
+				s.reconcileOpenAI429State(ctx, account, resp.Header, nil, upstreamTestModelID)
+			}
+			if errors.Is(readErr, ErrUpstreamResponseBodyTooLarge) {
+				return s.sendErrorAndEnd(c, fmt.Sprintf("Upstream error response too large (status %d)", resp.StatusCode))
+			}
+			return s.sendErrorAndEnd(c, fmt.Sprintf("Failed to read upstream error response (status %d): %s", resp.StatusCode, readErr.Error()))
+		}
 		body = redactAgentIdentitySensitiveBodyForAccount(ctx, s.accountRepo, credentialAccount, body)
 		if !agentIdentityTaskRecoveryWasTried(ctx) && credentialAccount.IsOpenAIAgentIdentity() && isAgentIdentityTaskInvalidHTTPResponse(resp.StatusCode, body) {
 			expectedTaskID := credentialAccount.GetCredential("task_id")
@@ -2175,9 +2176,9 @@ func (s *AccountTestService) testOpenAIChatCompletionsConnection(
 	account.ApplyHeaderOverrides(req.Context(), req.Header)
 	sanitizeOfficialOpenAIRequestHeaders(req)
 
-	proxyURL := ""
-	if account.ProxyID != nil && account.Proxy != nil {
-		proxyURL = account.Proxy.URL()
+	proxyURL, proxyErr := resolveStrictAccountProxyURL(ctx, nil, account)
+	if proxyErr != nil {
+		return s.sendErrorAndEnd(c, fmt.Sprintf("Chat Completions API (/v1/chat/completions) proxy unavailable: %s", proxyErr.Error()))
 	}
 
 	resp, err := s.httpUpstream.DoWithTLS(req, proxyURL, account.ID, account.Concurrency, s.tlsFPProfileService.ResolveTLSProfile(account))
@@ -2187,7 +2188,16 @@ func (s *AccountTestService) testOpenAIChatCompletionsConnection(
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
+		body, readErr := readUpstreamResponseBodyLimited(resp.Body, resolveUpstreamResponseReadLimit(s.cfg))
+		if readErr != nil {
+			if resp.StatusCode == http.StatusTooManyRequests {
+				s.reconcileOpenAI429State(ctx, account, resp.Header, nil, testModelID)
+			}
+			if errors.Is(readErr, ErrUpstreamResponseBodyTooLarge) {
+				return s.sendErrorAndEnd(c, fmt.Sprintf("Chat Completions API (/v1/chat/completions) error response too large (status %d)", resp.StatusCode))
+			}
+			return s.sendErrorAndEnd(c, fmt.Sprintf("Chat Completions API (/v1/chat/completions) failed to read error response (status %d): %s", resp.StatusCode, readErr.Error()))
+		}
 		if resp.StatusCode == http.StatusTooManyRequests {
 			s.reconcileOpenAI429State(ctx, account, resp.Header, body, testModelID)
 		}
@@ -2224,7 +2234,12 @@ func (s *AccountTestService) testOpenAICompactConnection(c *gin.Context, account
 	case credentialAccount.IsOAuth():
 		isOAuth = true
 		if !credentialAccount.IsOpenAIAgentIdentity() {
-			authToken = credentialAccount.GetOpenAIAccessToken()
+			resolvedToken, resolvedAccount, tokenErr := resolveOpenAIOAuthProbeAccessToken(ctx, s.accountRepo, s.openaiGatewayService, nil, credentialAccount)
+			if tokenErr != nil {
+				return s.sendErrorAndEnd(c, fmt.Sprintf("Failed to get access token: %s", tokenErr.Error()))
+			}
+			authToken = resolvedToken
+			credentialAccount = resolvedAccount
 		}
 		if authToken == "" && !credentialAccount.IsOpenAIAgentIdentity() {
 			return s.sendErrorAndEnd(c, "No access token available")
@@ -2254,11 +2269,24 @@ func (s *AccountTestService) testOpenAICompactConnection(c *gin.Context, account
 	c.Writer.Header().Set("X-Accel-Buffering", "no")
 	c.Writer.Flush()
 
+	outboundAccount := resolveEffectiveOpenAIOutboundAccount(account, credentialAccount)
+	proxyURL, proxyErr := resolveStrictAccountProxyURL(ctx, nil, outboundAccount)
+	if proxyErr != nil {
+		return s.sendErrorAndEnd(c, proxyErr.Error())
+	}
+
 	// 原生 v2 走普通 /responses 线：OAuth 与真实转发一致做上游模型归一化。
+	probeSessionID := ""
+	var probeFPIDs *codexFingerprintIDs
 	if isOAuth {
 		testModelID = normalizeOpenAIModelForUpstream(credentialAccount, testModelID)
+		probeSessionID, probeFPIDs = resolveOpenAICodexProbeSession(account, compactProbeSessionID(account.ID))
 	}
-	payloadBytes, _ := json.Marshal(createOpenAICompactProbePayload(testModelID, isOAuth))
+	payload := createOpenAICompactProbePayload(testModelID, isOAuth)
+	if isOAuth && probeSessionID != "" {
+		payload["prompt_cache_key"] = probeSessionID
+	}
+	payloadBytes, _ := json.Marshal(payload)
 	if !agentIdentityTaskRecoveryWasTried(ctx) {
 		s.sendEvent(c, TestEvent{Type: "test_start", Model: testModelID})
 	}
@@ -2270,9 +2298,6 @@ func (s *AccountTestService) testOpenAICompactConnection(c *gin.Context, account
 	req = req.WithContext(WithHTTPUpstreamProfile(req.Context(), HTTPUpstreamProfileOpenAI))
 
 	req.Header.Set("Content-Type", "application/json")
-	// v2 探测是流式请求；同时补注协商头，与真实 codex 出站线型一致。
-	req.Header.Set("Accept", "text/event-stream")
-	ensureOpenAIRemoteCompactionV2BetaFeature(req.Header)
 	if credentialAccount.IsOpenAIAgentIdentity() {
 		authHeaders, authErr := buildAgentIdentityAuthenticationHeaders(ctx, s.accountRepo, s.agentIdentityWS, &s.agentIdentityTaskMu, credentialAccount)
 		if authErr != nil {
@@ -2286,35 +2311,21 @@ func (s *AccountTestService) testOpenAICompactConnection(c *gin.Context, account
 	} else {
 		req.Header.Set("Authorization", "Bearer "+authToken)
 	}
-	applyOpenAICodexProbeHeaders(req.Header)
 	if isOAuth {
-		enforceCodexIdentityHeadersWithUA(req.Header, credentialAccount.GetOpenAIUserAgent())
-	}
-	probeSessionID := compactProbeSessionID(account.ID)
-	req.Header.Set("Session_ID", probeSessionID)
-	req.Header.Set("Conversation_ID", probeSessionID)
-
-	if isOAuth {
-		req.Host = "chatgpt.com"
-		setOpenAIChatGPTAccountHeaders(req.Header, credentialAccount)
-		// 指纹收敛：探测与真实转发走同一个 /responses 端点，身份也必须同构，
-		// 否则探测流量会以「缺 x-codex-installation-id + 非收敛 session」的
-		// 形态暴露在上游眼里。账号关闭收敛（off）时返回 nil，探测保持原样。
-		if fpIDs := resolveCodexFingerprintIDsFromRequest(account, req.Header); fpIDs != nil {
-			applyCodexFingerprintHeaders(req.Header, fpIDs)
-		}
+		applyOpenAICodexProbeRequestHeaders(req, credentialAccount, payloadBytes, probeSessionID, probeFPIDs, "")
+	} else {
+		// API Key v2 探测走 /responses：保持流式与 beta 协商头及账号覆写。
+		req.Header.Set("Accept", "text/event-stream")
+		ensureOpenAIRemoteCompactionV2BetaFeature(req.Header)
+		applyOpenAICodexProbeHeaders(req.Header)
+		apiProbeSessionID := compactProbeSessionID(account.ID)
+		req.Header.Set("Session_ID", apiProbeSessionID)
+		req.Header.Set("X-Codex-Window-ID", apiProbeSessionID+":0")
+		account.ApplyHeaderOverrides(req.Context(), req.Header)
+		sanitizeOfficialOpenAIRequestHeaders(req)
 	}
 
-	// 账号级请求头覆写：测试请求与真实转发保持一致的最终头
-	account.ApplyHeaderOverrides(req.Context(), req.Header)
-	sanitizeOfficialOpenAIRequestHeaders(req)
-
-	proxyURL := ""
-	if account.ProxyID != nil && account.Proxy != nil {
-		proxyURL = account.Proxy.URL()
-	}
-
-	resp, err := s.doOpenAIAccountTestUpstream(req, proxyURL, account, true)
+	resp, err := s.doOpenAIAccountTestUpstream(req, proxyURL, outboundAccount, true)
 	if err != nil {
 		if s.accountRepo != nil {
 			updates := buildOpenAICompactProbeExtraUpdates(nil, nil, err, false, time.Now())
@@ -2726,6 +2737,153 @@ func createOpenAITestPayload(modelID string, isOAuth bool) map[string]any {
 	return payload
 }
 
+// resolveOpenAIOAuthProbeAccessToken resolves an OpenAI OAuth access token via the
+// shared gateway/tokenProvider refresh path when wired, and returns an account
+// snapshot consistent with the actual resolved token so workspace headers and
+// upstream health CAS never operate on a stale pre-refresh snapshot.
+func resolveOpenAIOAuthProbeAccessToken(
+	ctx context.Context,
+	repo AccountRepository,
+	gateway *OpenAIGatewayService,
+	tokenProvider *OpenAITokenProvider,
+	account *Account,
+) (string, *Account, error) {
+	if account == nil || account.IsOpenAIAgentIdentity() {
+		return "", account, nil
+	}
+	var token string
+	if gateway != nil && gateway.openAITokenProvider != nil {
+		resolved, _, err := gateway.GetAccessToken(ctx, account)
+		if err != nil {
+			return "", account, err
+		}
+		token = strings.TrimSpace(resolved)
+	} else if tokenProvider != nil {
+		resolved, err := tokenProvider.GetAccessToken(ctx, account)
+		if err != nil {
+			return "", account, err
+		}
+		token = strings.TrimSpace(resolved)
+	}
+	if token == "" {
+		return strings.TrimSpace(account.GetOpenAIAccessToken()), account, nil
+	}
+	if token == strings.TrimSpace(account.GetOpenAIAccessToken()) {
+		return token, account, nil
+	}
+	if repo != nil && account.ID > 0 {
+		latest, err := repo.GetByID(ctx, account.ID)
+		if err != nil {
+			return "", account, fmt.Errorf("reload OpenAI account after token resolution: %w", err)
+		}
+		if latest == nil || strings.TrimSpace(latest.GetOpenAIAccessToken()) != token {
+			return "", account, errors.New("resolved OpenAI OAuth access token does not match current account snapshot")
+		}
+		copied := *latest
+		if copied.Proxy == nil && account.Proxy != nil && sameOptionalInt64Ptr(copied.ProxyID, account.ProxyID) {
+			copied.Proxy = account.Proxy
+		}
+		return token, &copied, nil
+	}
+	snapshot := snapshotOAuthRefreshAccount(account)
+	if snapshot.Credentials == nil {
+		snapshot.Credentials = map[string]any{}
+	}
+	snapshot.Credentials["access_token"] = token
+	return token, snapshot, nil
+}
+
+func sameOptionalInt64Ptr(a, b *int64) bool {
+	if a == nil && b == nil {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	return *a == *b
+}
+
+// resolveEffectiveOpenAIOutboundAccount returns the freshly reloaded credential
+// snapshot as the outbound proxy owner so normal accounts and shadows (whose
+// proxies inherit from their parent) always honor rebound proxy bindings.
+func resolveEffectiveOpenAIOutboundAccount(account, credentialAccount *Account) *Account {
+	if account == nil {
+		return credentialAccount
+	}
+	if credentialAccount == nil {
+		return account
+	}
+	if !account.IsCredentialShadow() && credentialAccount.ID == account.ID {
+		return credentialAccount
+	}
+	if account.IsCredentialShadow() {
+		if credentialAccount.Proxy != nil || !sameOptionalInt64Ptr(account.ProxyID, credentialAccount.ProxyID) {
+			return credentialAccount
+		}
+	}
+	return account
+}
+
+// resolveOpenAICodexProbeSession computes the final Session_ID and Codex
+// fingerprint IDs once so payload prompt_cache_key and Session_ID/X-Codex-Window-ID
+// headers stay strictly paired without double-deriving fingerprint IDs.
+func resolveOpenAICodexProbeSession(account *Account, baseSessionID string) (string, *codexFingerprintIDs) {
+	trimmed := strings.TrimSpace(baseSessionID)
+	if account == nil || trimmed == "" {
+		return trimmed, nil
+	}
+	probeHeaders := make(http.Header)
+	probeHeaders.Set("Session_ID", trimmed)
+	if trimmed != "" {
+		probeHeaders.Set("X-Codex-Window-ID", trimmed+":0")
+	}
+	fpIDs := resolveCodexFingerprintIDsFromRequest(account, probeHeaders)
+	if fpIDs != nil && strings.TrimSpace(fpIDs.sessionID) != "" {
+		return strings.TrimSpace(fpIDs.sessionID), fpIDs
+	}
+	return trimmed, fpIDs
+}
+
+// applyOpenAICodexProbeRequestHeaders populates canonical Codex Responses probe
+// headers shared across account connectivity tests and usage snapshot probes.
+func applyOpenAICodexProbeRequestHeaders(
+	req *http.Request,
+	credentialAccount *Account,
+	payloadBytes []byte,
+	probeSessionID string,
+	fpIDs *codexFingerprintIDs,
+	fallbackUA string,
+) {
+	if req == nil || credentialAccount == nil {
+		return
+	}
+	req.Host = "chatgpt.com"
+	req.Header.Set("accept", "text/event-stream")
+	ensureOpenAIRemoteCompactionV2BetaFeature(req.Header)
+	if strings.TrimSpace(probeSessionID) != "" {
+		req.Header.Set("Session_ID", probeSessionID)
+		req.Header.Set("X-Codex-Window-ID", probeSessionID+":0")
+	}
+	canonical := resolveCodexOutboundIdentity("")
+	req.Header.Set("Originator", canonical.originator)
+	req.Header.Set("Version", canonical.version)
+	if customUA := strings.TrimSpace(credentialAccount.GetOpenAIUserAgent()); customUA != "" {
+		req.Header.Set("User-Agent", customUA)
+	} else if trimmedFallback := strings.TrimSpace(fallbackUA); trimmedFallback != "" {
+		req.Header.Set("User-Agent", trimmedFallback)
+	} else {
+		req.Header.Set("User-Agent", canonical.userAgent)
+	}
+	setOpenAIChatGPTAccountHeaders(req.Header, credentialAccount)
+	if fpIDs != nil {
+		applyCodexFingerprintHeaders(req.Header, fpIDs)
+	}
+	enforceCodexIdentityHeadersWithUA(req.Header, credentialAccount.GetOpenAIUserAgent())
+	setOpenAICodexRoutingHintFromBody(req.Header, credentialAccount, payloadBytes)
+	credentialAccount.ApplyHeaderOverrides(req.Context(), req.Header)
+	sanitizeOfficialOpenAIRequestHeaders(req)
+}
+
 func createOpenAIChatCompletionsTestPayload(modelID string, prompt string) map[string]any {
 	testPrompt := strings.TrimSpace(prompt)
 	if testPrompt == "" {
@@ -2993,9 +3151,9 @@ func (s *AccountTestService) testOpenAIImageAPIKey(c *gin.Context, ctx context.C
 	account.ApplyHeaderOverrides(req.Context(), req.Header)
 	sanitizeOfficialOpenAIRequestHeaders(req)
 
-	proxyURL := ""
-	if account.ProxyID != nil && account.Proxy != nil {
-		proxyURL = account.Proxy.URL()
+	proxyURL, proxyErr := resolveStrictAccountProxyURL(ctx, nil, account)
+	if proxyErr != nil {
+		return s.sendErrorAndEnd(c, fmt.Sprintf("Proxy unavailable: %s", proxyErr.Error()))
 	}
 
 	resp, err := s.httpUpstream.DoWithTLS(req, proxyURL, account.ID, account.Concurrency, s.tlsFPProfileService.ResolveTLSProfile(account))
@@ -3004,8 +3162,12 @@ func (s *AccountTestService) testOpenAIImageAPIKey(c *gin.Context, ctx context.C
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	body, err := io.ReadAll(resp.Body)
+	maxBytes := resolveUpstreamResponseReadLimit(s.cfg)
+	body, err := readUpstreamResponseBodyLimited(resp.Body, maxBytes)
 	if err != nil {
+		if errors.Is(err, ErrUpstreamResponseBodyTooLarge) {
+			return s.sendErrorAndEnd(c, fmt.Sprintf("Upstream response too large (status %d)", resp.StatusCode))
+		}
 		return s.sendErrorAndEnd(c, fmt.Sprintf("Failed to read response: %s", err.Error()))
 	}
 
@@ -3057,7 +3219,12 @@ func (s *AccountTestService) testOpenAIImageOAuth(c *gin.Context, ctx context.Co
 	}
 	authToken := ""
 	if !credentialAccount.IsOpenAIAgentIdentity() {
-		authToken = credentialAccount.GetOpenAIAccessToken()
+		resolvedToken, resolvedAccount, tokenErr := resolveOpenAIOAuthProbeAccessToken(ctx, s.accountRepo, s.openaiGatewayService, nil, credentialAccount)
+		if tokenErr != nil {
+			return s.sendErrorAndEnd(c, fmt.Sprintf("Failed to get access token: %s", tokenErr.Error()))
+		}
+		authToken = resolvedToken
+		credentialAccount = resolvedAccount
 	}
 	if authToken == "" && !credentialAccount.IsOpenAIAgentIdentity() {
 		return s.sendErrorAndEnd(c, "No access token available")
@@ -3107,16 +3274,31 @@ func (s *AccountTestService) testOpenAIImageOAuth(c *gin.Context, ctx context.Co
 }
 
 func (s *AccountTestService) runOAuthImageTest(ctx context.Context, account, credentialAccount *Account, authToken string, parsed *OpenAIImagesRequest, upstreamModel string, direct bool) ([]openAIResponsesImageResult, error) {
+	outboundAccount := resolveEffectiveOpenAIOutboundAccount(account, credentialAccount)
+	proxyURL, proxyErr := resolveStrictAccountProxyURL(ctx, nil, outboundAccount)
+	if proxyErr != nil {
+		return nil, proxyErr
+	}
 	responsesBody, targetURL, err := buildOpenAIImagesOAuthPayload(parsed, upstreamModel)
 	if err != nil {
 		return nil, err
+	}
+	probeSessionID := ""
+	var probeFPIDs *codexFingerprintIDs
+	if !direct {
+		probeSessionID, probeFPIDs = resolveOpenAICodexProbeSession(account, compactProbeSessionID(account.ID))
+		if probeSessionID != "" {
+			if updatedBody, setErr := sjson.SetBytes(responsesBody, "prompt_cache_key", probeSessionID); setErr == nil {
+				responsesBody = updatedBody
+			}
+		}
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, bytes.NewReader(responsesBody))
 	if err != nil {
 		return nil, err
 	}
 	req = req.WithContext(WithHTTPUpstreamProfile(req.Context(), HTTPUpstreamProfileOpenAI))
-	req.Host = "chatgpt.com"
+	req.Header.Set("Content-Type", "application/json")
 	if credentialAccount.IsOpenAIAgentIdentity() {
 		authHeaders, authErr := buildAgentIdentityAuthenticationHeaders(ctx, s.accountRepo, s.agentIdentityWS, &s.agentIdentityTaskMu, credentialAccount)
 		if authErr != nil {
@@ -3130,42 +3312,27 @@ func (s *AccountTestService) runOAuthImageTest(ctx context.Context, account, cre
 	} else {
 		req.Header.Set("Authorization", "Bearer "+authToken)
 	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "text/event-stream")
-	if direct {
+	if !direct {
+		applyOpenAICodexProbeRequestHeaders(req, credentialAccount, responsesBody, probeSessionID, probeFPIDs, "")
+	} else {
+		req.Host = "chatgpt.com"
 		req.Header.Del("OpenAI-Beta")
 		req.Header.Set("Accept", "application/json")
-	} else {
-		ensureOpenAIRemoteCompactionV2BetaFeature(req.Header)
-		probeSessionID := compactProbeSessionID(account.ID)
-		req.Header.Set("Session_ID", probeSessionID)
-		req.Header.Set("X-Codex-Window-ID", probeSessionID+":0")
-	}
-	canonical := resolveCodexOutboundIdentity("")
-	req.Header.Set("originator", canonical.originator)
-	if customUA := strings.TrimSpace(credentialAccount.GetOpenAIUserAgent()); customUA != "" {
-		req.Header.Set("User-Agent", customUA)
-	} else {
-		req.Header.Set("User-Agent", canonical.userAgent)
-	}
-	setOpenAIChatGPTAccountHeaders(req.Header, credentialAccount)
-	if !direct {
-		if fpIDs := resolveCodexFingerprintIDsFromRequest(account, req.Header); fpIDs != nil {
-			applyCodexFingerprintHeaders(req.Header, fpIDs)
+		canonical := resolveCodexOutboundIdentity("")
+		req.Header.Set("Originator", canonical.originator)
+		req.Header.Set("Version", canonical.version)
+		if customUA := strings.TrimSpace(credentialAccount.GetOpenAIUserAgent()); customUA != "" {
+			req.Header.Set("User-Agent", customUA)
+		} else {
+			req.Header.Set("User-Agent", canonical.userAgent)
 		}
-	}
-	// 与真实转发一致：账号级自定义 UA 同样作为管理员显式配置传入，否则测试用的身份
-	// 与该账号真实出站的身份不是同一个（issue #3901 的配对不变式由收口保证）。
-	enforceCodexIdentityHeadersWithUA(req.Header, credentialAccount.GetOpenAIUserAgent())
-	if !direct {
-		setOpenAICodexRoutingHintFromBody(req.Header, credentialAccount, responsesBody)
+		setOpenAIChatGPTAccountHeaders(req.Header, credentialAccount)
+		enforceCodexIdentityHeadersWithUA(req.Header, credentialAccount.GetOpenAIUserAgent())
+		credentialAccount.ApplyHeaderOverrides(req.Context(), req.Header)
+		sanitizeOfficialOpenAIRequestHeaders(req)
 	}
 
-	proxyURL := ""
-	if account.ProxyID != nil && account.Proxy != nil {
-		proxyURL = account.Proxy.URL()
-	}
-	resp, err := s.doOpenAIAccountTestUpstream(req, proxyURL, account, false)
+	resp, err := s.doOpenAIAccountTestUpstream(req, proxyURL, outboundAccount, false)
 	if err != nil {
 		return nil, fmt.Errorf("image upstream request failed: %w", err)
 	}

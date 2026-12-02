@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/mail"
 	"strings"
@@ -118,7 +119,18 @@ func (s *OpenAIQuotaService) referralCall(ctx context.Context, id int64, program
 	if err != nil {
 		return OpenAIReferralCall{}, infraerrors.New(http.StatusBadGateway, "OPENAI_REFERRAL_AUTH_ERROR", "failed to authenticate referral request")
 	}
-	return OpenAIReferralCall{ProxyURL: proxy, Headers: headers, ProgramID: program}, nil
+	// Referrals run on chatgpt.com/backend-api via the Firefox-impersonated privacy client.
+	// Remove Codex CLI identity headers case-insensitively so TLS/HTTP2 fingerprint and User-Agent stay consistent.
+	for k := range headers {
+		if strings.EqualFold(k, "user-agent") || strings.EqualFold(k, "originator") || strings.EqualFold(k, "version") {
+			delete(headers, k)
+		}
+	}
+	scope := ""
+	if id > 0 {
+		scope = fmt.Sprintf("acct:%d", id)
+	}
+	return OpenAIReferralCall{Scope: scope, ProxyURL: proxy, Headers: headers, ProgramID: program}, nil
 }
 
 func (s *OpenAIQuotaService) QueryReferralEligibility(ctx context.Context, id int64) (*OpenAIReferralEligibility, error) {

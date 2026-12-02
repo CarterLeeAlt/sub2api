@@ -1909,11 +1909,8 @@ func (s *adminServiceImpl) ResetAccountQuota(ctx context.Context, id int64) erro
 // EnsureOpenAIPrivacy 检查 OpenAI OAuth 账号是否已设置 privacy_mode，
 // 未设置则调用 disableOpenAITraining 并持久化到 Extra，返回设置的 mode 值。
 func (s *adminServiceImpl) EnsureOpenAIPrivacy(ctx context.Context, account *Account) string {
-	// 影子账号不持凭据，隐私设置由母账号管理，直接跳过。
-	if account.IsCredentialShadow() {
-		return ""
-	}
-	if account.Platform != PlatformOpenAI || account.Type != AccountTypeOAuth {
+	// 影子账号、PAT 与 Agent Identity 不适用 ChatGPT Web 隐私设置接口，直接跳过。
+	if !isOpenAIPrivacyEligible(account) {
 		return ""
 	}
 	if s.privacyClientFactory == nil && s.scopedPrivacyClientFactory == nil {
@@ -1928,11 +1925,10 @@ func (s *adminServiceImpl) EnsureOpenAIPrivacy(ctx context.Context, account *Acc
 		return ""
 	}
 
-	var proxyURL string
-	if account.ProxyID != nil {
-		if p, err := s.proxyRepo.GetByID(ctx, *account.ProxyID); err == nil && p != nil {
-			proxyURL = p.URL()
-		}
+	proxyURL, err := resolveStrictAccountProxyURL(ctx, s.proxyRepo, account)
+	if err != nil {
+		logger.LegacyPrintf("service.admin", "openai_privacy_proxy_unavailable: account_id=%d err=%v", account.ID, err)
+		return ""
 	}
 
 	scope := ""
@@ -1958,11 +1954,8 @@ func (s *adminServiceImpl) EnsureOpenAIPrivacy(ctx context.Context, account *Acc
 
 // ForceOpenAIPrivacy 强制重新设置 OpenAI OAuth 账号隐私，无论当前状态。
 func (s *adminServiceImpl) ForceOpenAIPrivacy(ctx context.Context, account *Account) string {
-	// 影子账号不持凭据,隐私由母账号管理,直接跳过(与 EnsureOpenAIPrivacy 一致——外审第4轮)。
-	if account.IsCredentialShadow() {
-		return ""
-	}
-	if account.Platform != PlatformOpenAI || account.Type != AccountTypeOAuth {
+	// 影子账号、PAT 与 Agent Identity 不适用 ChatGPT Web 隐私设置接口，直接跳过。
+	if !isOpenAIPrivacyEligible(account) {
 		return ""
 	}
 	if s.privacyClientFactory == nil && s.scopedPrivacyClientFactory == nil {
@@ -1974,11 +1967,10 @@ func (s *adminServiceImpl) ForceOpenAIPrivacy(ctx context.Context, account *Acco
 		return ""
 	}
 
-	var proxyURL string
-	if account.ProxyID != nil {
-		if p, err := s.proxyRepo.GetByID(ctx, *account.ProxyID); err == nil && p != nil {
-			proxyURL = p.URL()
-		}
+	proxyURL, err := resolveStrictAccountProxyURL(ctx, s.proxyRepo, account)
+	if err != nil {
+		logger.LegacyPrintf("service.admin", "force_openai_privacy_proxy_unavailable: account_id=%d err=%v", account.ID, err)
+		return ""
 	}
 
 	scope := ""

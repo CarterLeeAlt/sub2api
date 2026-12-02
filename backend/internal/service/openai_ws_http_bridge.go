@@ -622,9 +622,9 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 	}
 	SetOpsUpstreamModel(c, actualModel)
 
-	proxyURL := ""
-	if account.ProxyID != nil && account.Proxy != nil {
-		proxyURL = account.Proxy.URL()
+	proxyURL, proxyErr := resolveStrictAccountProxyURL(ctx, nil, account)
+	if proxyErr != nil {
+		return nil, proxyErr
 	}
 	if c != nil {
 		c.Set("openai_passthrough", true)

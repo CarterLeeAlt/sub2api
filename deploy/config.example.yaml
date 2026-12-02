@@ -383,8 +383,7 @@ gateway:
     store_disabled_force_new_conn: true
     # 是否启用 WSv2 generate=false 预热（默认 false）
     prewarm_generate_enabled: false
-    # 协议 feature 开关，v2 优先于 v1
-    responses_websockets: false
+    # 协议 feature 开关（仅支持 WSv2）
     responses_websockets_v2: true
     # 连接池参数（按账号池化复用）
     max_conns_per_account: 128

@@ -1133,8 +1133,7 @@ func (s *RateLimitService) handleOpenAI403(ctx context.Context, account *Account
 	// 连续 openAI403DisableThreshold 次直接永久禁用；而 403 又在 failover 状态集里，
 	// 同一个坏请求会被逐个账号重放，足以把整组账号打下线。
 	//
-	// 与既有口径一致：count_tokens 路径的 isOpenAIOAuthInputTokensUnsupported 已把
-	// 「HTML 403 page without a structured error」按端点级响应处理；
+	// 与既有口径一致：非 Platform 认证的 count_tokens 直接走本地估算，不把端点级拒绝放大为账号处罚；
 	// shouldApplyOpenAIAlphaSearchAccountErrorSideEffects 的不变式也是端点级错误
 	// 只换号、不写账号错误状态。这里只跳过账号处罚，不改变 failover 行为——
 	// 换个走不同代理的账号仍有可能成功。

@@ -71,6 +71,17 @@ func (t *timingRoundTripper) RoundTrip(req *http.Request) (*http.Response, error
 	return response, err
 }
 
+// CloseIdleConnections forwards http.Client.CloseIdleConnections to the underlying
+// transport so ephemeral wrapped clients can immediately release idle sockets.
+func (t *timingRoundTripper) CloseIdleConnections() {
+	if t == nil || t.base == nil {
+		return
+	}
+	if closer, ok := t.base.(interface{ CloseIdleConnections() }); ok {
+		closer.CloseIdleConnections()
+	}
+}
+
 func dependencyModule(req *http.Request) string {
 	if req != nil {
 		if module, ok := req.Context().Value(dependencyModuleKey{}).(string); ok && module != "" {

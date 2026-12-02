@@ -130,16 +130,18 @@ func openAIWSAccountScopeFromContext(ctx context.Context) string {
 	return strings.TrimSpace(scope)
 }
 
-var openAIWSDirectHTTPClient = &http.Client{
-	CheckRedirect: openAIWSRedirectPolicy,
-}
-
 func openAIWSRedirectPolicy(req *http.Request, via []*http.Request) error {
 	if len(via) >= 10 {
 		return errors.New("stopped after 10 redirects")
 	}
 	if len(via) > 0 && isOfficialOpenAIRequest(via[0]) != isOfficialOpenAIRequest(req) {
 		return errors.New("refused cross-host websocket redirect across official OpenAI boundary")
+	}
+	if len(via) > 0 && isOfficialOpenAIRequest(via[0]) {
+		scheme := strings.ToLower(strings.TrimSpace(req.URL.Scheme))
+		if (scheme != "https" && scheme != "wss") || !sameOfficialOpenAIOrigin(via[0].URL, req.URL) {
+			return errors.New("refused cross-origin or insecure websocket redirect from official OpenAI endpoint")
+		}
 	}
 	return SanitizeOfficialOpenAIRedirectRequest(req)
 }
@@ -164,19 +166,15 @@ func (d *coderOpenAIWSClientDialer) Dial(
 			return true
 		},
 	}
-	if proxy := strings.TrimSpace(proxyURL); proxy != "" {
-		accountScope := openAIWSAccountScopeFromContext(ctx)
-		if accountScope == "" {
-			accountScope = strings.TrimSpace(headers.Get("chatgpt-account-id"))
-		}
-		proxyClient, err := d.proxyHTTPClientForAccount(proxy, accountScope)
-		if err != nil {
-			return nil, 0, nil, err
-		}
-		opts.HTTPClient = proxyClient
-	} else {
-		opts.HTTPClient = openAIWSDirectHTTPClient
+	accountScope := openAIWSAccountScopeFromContext(ctx)
+	if accountScope == "" {
+		accountScope = strings.TrimSpace(headers.Get("chatgpt-account-id"))
 	}
+	httpClient, err := d.httpClientForAccount(proxyURL, accountScope)
+	if err != nil {
+		return nil, 0, nil, err
+	}
+	opts.HTTPClient = httpClient
 
 	conn, resp, err := coderws.Dial(ctx, targetURL, opts)
 	if err != nil {
@@ -209,25 +207,39 @@ func (d *coderOpenAIWSClientDialer) proxyHTTPClient(proxy string) (*http.Client,
 }
 
 func (d *coderOpenAIWSClientDialer) proxyHTTPClientForAccount(proxy, accountScope string) (*http.Client, error) {
+	if strings.TrimSpace(proxy) == "" {
+		return nil, errors.New("proxy url is empty")
+	}
+	return d.httpClientForAccount(proxy, accountScope)
+}
+
+func (d *coderOpenAIWSClientDialer) httpClientForAccount(proxy, accountScope string) (*http.Client, error) {
 	if d == nil {
 		return nil, errors.New("openai ws dialer is nil")
 	}
 	normalizedProxy := strings.TrimSpace(proxy)
-	if normalizedProxy == "" {
-		return nil, errors.New("proxy url is empty")
-	}
-	parsedProxyURL, err := url.Parse(normalizedProxy)
-	if err != nil {
-		return nil, fmt.Errorf("invalid proxy url: %w", err)
+	var parsedProxyURL *url.URL
+	if normalizedProxy != "" {
+		var err error
+		parsedProxyURL, err = url.Parse(normalizedProxy)
+		if err != nil {
+			return nil, fmt.Errorf("invalid proxy url: %w", err)
+		}
 	}
 	cacheKey := normalizedProxy
+	if cacheKey == "" {
+		cacheKey = "direct"
+	}
 	if trimmedScope := strings.TrimSpace(accountScope); trimmedScope != "" {
-		cacheKey = normalizedProxy + "|acct:" + trimmedScope
+		cacheKey = cacheKey + "|acct:" + trimmedScope
 	}
 	now := time.Now().UnixNano()
 
 	d.proxyMu.Lock()
 	defer d.proxyMu.Unlock()
+	if d.proxyClients == nil {
+		d.proxyClients = make(map[string]*openAIWSProxyClientEntry)
+	}
 	if entry, ok := d.proxyClients[cacheKey]; ok && entry != nil && entry.client != nil {
 		entry.lastUsedUnixNano = now
 		d.proxyHits.Add(1)
@@ -235,14 +247,17 @@ func (d *coderOpenAIWSClientDialer) proxyHTTPClientForAccount(proxy, accountScop
 	}
 	d.cleanupProxyClientsLocked(now)
 	transport := &http.Transport{
+		Proxy:               nil,
 		MaxIdleConns:        openAIWSProxyTransportMaxIdleConns,
 		MaxIdleConnsPerHost: openAIWSProxyTransportMaxIdleConnsPerHost,
 		IdleConnTimeout:     openAIWSProxyTransportIdleConnTimeout,
 		TLSHandshakeTimeout: 10 * time.Second,
 		ForceAttemptHTTP2:   true,
 	}
-	if err := proxyutil.ConfigureTransportProxy(transport, parsedProxyURL); err != nil {
-		return nil, fmt.Errorf("configure ws proxy transport: %w", err)
+	if parsedProxyURL != nil {
+		if err := proxyutil.ConfigureTransportProxy(transport, parsedProxyURL); err != nil {
+			return nil, fmt.Errorf("configure ws proxy transport: %w", err)
+		}
 	}
 	client := &http.Client{
 		Transport:     transport,

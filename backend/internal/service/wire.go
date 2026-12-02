@@ -111,9 +111,11 @@ func ProvideOpenAIOAuthService(
 	scopedPrivacyClientFactory ScopedPrivacyClientFactory,
 	accountRepo AccountRepository,
 	invalidator TokenCacheInvalidator,
+	refreshAPI *OAuthRefreshAPI,
 ) *OpenAIOAuthService {
 	svc := NewOpenAIOAuthService(proxyRepo, oauthClient)
 	svc.accountRepo, svc.cacheInvalidator = accountRepo, invalidator
+	svc.SetRefreshAPI(refreshAPI)
 	svc.SetPrivacyClientFactory(privacyClientFactory)
 	svc.SetScopedPrivacyClientFactory(scopedPrivacyClientFactory)
 	return svc
@@ -325,6 +327,9 @@ func ProvideAccountUsageService(
 		tlsFPProfileService,
 	)
 	service.agentIdentityWS = openAIGatewayService
+	if openAIGatewayService != nil {
+		service.openAITokenProvider = openAIGatewayService.openAITokenProvider
+	}
 	service.SetTempUnschedCache(tempUnschedCache)
 	service.SetSettingService(settingService)
 	if rateLimitService != nil {

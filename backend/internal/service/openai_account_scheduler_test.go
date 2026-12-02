@@ -4091,14 +4091,14 @@ func TestOpenAIGatewayService_SelectAccountWithScheduler_LegacyAccountModelRoute
 		sessionBindings   map[string]int64
 	}{
 		{name: "initial filter excludes non owner", requiredTransport: OpenAIUpstreamTransportAny},
-		{name: "initial filter excludes non owner for websocket transport", requiredTransport: OpenAIUpstreamTransportResponsesWebsocket},
+		{name: "initial filter excludes non owner for websocket transport", requiredTransport: OpenAIUpstreamTransportResponsesWebsocketV2},
 		{name: "non owner sticky hit is rejected", requiredTransport: OpenAIUpstreamTransportAny, sessionHash: "non-owner", sessionBindings: map[string]int64{"openai:non-owner": nonOwner.ID}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			cfg := &config.Config{}
 			cfg.Gateway.OpenAIWS.Enabled = true
 			cfg.Gateway.OpenAIWS.APIKeyEnabled = true
-			cfg.Gateway.OpenAIWS.ResponsesWebsockets = true
+			cfg.Gateway.OpenAIWS.ResponsesWebsocketsV2 = true
 			svc := &OpenAIGatewayService{
 				accountRepo:        repo,
 				cache:              &schedulerTestGatewayCache{sessionBindings: tt.sessionBindings},

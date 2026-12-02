@@ -1149,12 +1149,17 @@ func buildOpenAIAPIKeyModelsRequest(ctx context.Context, account *Account, valid
 // OAuth subscriptions do not expose the public Platform API /v1/models endpoint,
 // so treating them like API-key accounts makes the admin sync button fail locally.
 func (s *AccountTestService) buildOpenAIOAuthUpstreamModelsRequest(ctx context.Context, account *Account) (*http.Request, error) {
+	req, _, err := s.buildOpenAIOAuthUpstreamModelsRequestWithIdentity(ctx, account)
+	return req, err
+}
+
+func (s *AccountTestService) buildOpenAIOAuthUpstreamModelsRequestWithIdentity(ctx context.Context, account *Account) (*http.Request, *Account, error) {
 	credentialAccount, err := resolveCredentialAccount(ctx, s.accountRepo, account)
 	if err != nil {
-		return nil, newUpstreamModelSyncConfigError("Failed to resolve OpenAI account credentials", err)
+		return nil, nil, newUpstreamModelSyncConfigError("Failed to resolve OpenAI account credentials", err)
 	}
 	if !credentialAccount.IsOpenAIOAuth() {
-		return nil, newUpstreamModelSyncUnsupportedError(
+		return nil, nil, newUpstreamModelSyncUnsupportedError(
 			fmt.Sprintf("Unsupported OpenAI account type for upstream model sync: %s", credentialAccount.Type), nil,
 		)
 	}
@@ -1165,11 +1170,11 @@ func (s *AccountTestService) buildOpenAIOAuthUpstreamModelsRequest(ctx context.C
 		CodexCanonicalClientVersion(),
 	)
 	if err != nil {
-		return nil, newUpstreamModelSyncConfigError("Invalid OpenAI Codex model list URL", err)
+		return nil, nil, newUpstreamModelSyncConfigError("Invalid OpenAI Codex model list URL", err)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, modelsURL.String(), nil)
 	if err != nil {
-		return nil, newUpstreamModelSyncConfigError("Invalid OpenAI Codex model list request", err)
+		return nil, nil, newUpstreamModelSyncConfigError("Invalid OpenAI Codex model list request", err)
 	}
 
 	if credentialAccount.IsOpenAIAgentIdentity() {
@@ -1181,7 +1186,7 @@ func (s *AccountTestService) buildOpenAIOAuthUpstreamModelsRequest(ctx context.C
 			credentialAccount,
 		)
 		if authErr != nil {
-			return nil, newUpstreamModelSyncUpstreamError("Failed to build OpenAI Agent Identity authentication", authErr)
+			return nil, nil, newUpstreamModelSyncUpstreamError("Failed to build OpenAI Agent Identity authentication", authErr)
 		}
 		for key, values := range authHeaders {
 			for _, value := range values {
@@ -1189,10 +1194,14 @@ func (s *AccountTestService) buildOpenAIOAuthUpstreamModelsRequest(ctx context.C
 			}
 		}
 	} else {
-		accessToken := strings.TrimSpace(credentialAccount.GetOpenAIAccessToken())
-		if accessToken == "" {
-			return nil, newUpstreamModelSyncConfigError("No OpenAI access token is available", nil)
+		accessToken, resolvedAccount, tokenErr := resolveOpenAIOAuthProbeAccessToken(ctx, s.accountRepo, s.openaiGatewayService, nil, credentialAccount)
+		if tokenErr != nil {
+			return nil, nil, newUpstreamModelSyncUpstreamError("Failed to resolve OpenAI access token", tokenErr)
 		}
+		if accessToken == "" {
+			return nil, nil, newUpstreamModelSyncConfigError("No OpenAI access token is available", nil)
+		}
+		credentialAccount = resolvedAccount
 		req.Header.Set("Authorization", "Bearer "+accessToken)
 	}
 
@@ -1205,7 +1214,7 @@ func (s *AccountTestService) buildOpenAIOAuthUpstreamModelsRequest(ctx context.C
 	credentialAccount.ApplyHeaderOverrides(withoutHeaderOverrideRequestScope(req.Context()), req.Header)
 	enforceCodexIdentityHeadersWithUA(req.Header, credentialAccount.GetOpenAIUserAgent())
 	sanitizeOfficialOpenAIRequestHeaders(req)
-	return req, nil
+	return req, credentialAccount, nil
 }
 
 func (s *AccountTestService) fetchAntigravityOAuthUpstreamModels(ctx context.Context, account *Account) ([]string, []byte, error) {

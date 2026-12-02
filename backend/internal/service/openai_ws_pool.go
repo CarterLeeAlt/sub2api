@@ -2,6 +2,9 @@ package service
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"math"
@@ -14,6 +17,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/tidwall/gjson"
 	"golang.org/x/sync/errgroup"
 )
 
@@ -84,6 +88,9 @@ type openAIWSAcquireRequest struct {
 }
 
 type openAIWSHandshakeCompatibilityKey struct {
+	wsURL               string
+	proxyURL            string
+	authOwner           string
 	betaFeatures        string
 	codexInstallationID string
 	sessionIDHyphen     string
@@ -1179,7 +1186,7 @@ func (p *openAIWSConnPool) acquire(ctx context.Context, req openAIWSAcquireReque
 
 retryAcquire:
 	accountID := req.Account.ID
-	compatibility := normalizeOpenAIWSHandshakeCompatibility(req.Account, req.Headers)
+	compatibility := normalizeOpenAIWSHandshakeCompatibilityForRequest(req)
 	routingAffinity := normalizeOpenAIWSRoutingAffinity(req.Headers)
 	effectiveMaxConns := p.effectiveMaxConnsByAccount(req.Account)
 	if effectiveMaxConns <= 0 {
@@ -2224,7 +2231,7 @@ func (p *openAIWSConnPool) dialConn(ctx context.Context, req openAIWSAcquireRequ
 	accountID := req.Account.ID
 	evict := func() { p.evictConn(accountID, id) }
 	pooledConn.onPeerClosed.Store(&evict)
-	pooledConn.handshakeCompatibility = normalizeOpenAIWSHandshakeCompatibility(req.Account, req.Headers)
+	pooledConn.handshakeCompatibility = normalizeOpenAIWSHandshakeCompatibilityForRequest(req)
 	pooledConn.routingAffinity = normalizeOpenAIWSRoutingAffinity(req.Headers)
 	return pooledConn, nil
 }
@@ -2403,9 +2410,7 @@ func cloneOpenAIWSAcquireRequestPtr(req *openAIWSAcquireRequest) *openAIWSAcquir
 }
 
 func sameOpenAIWSPrewarmTarget(a, b openAIWSAcquireRequest) bool {
-	return stringsTrim(a.WSURL) == stringsTrim(b.WSURL) &&
-		stringsTrim(a.ProxyURL) == stringsTrim(b.ProxyURL) &&
-		normalizeOpenAIWSHandshakeCompatibility(a.Account, a.Headers) == normalizeOpenAIWSHandshakeCompatibility(b.Account, b.Headers)
+	return normalizeOpenAIWSHandshakeCompatibilityForRequest(a) == normalizeOpenAIWSHandshakeCompatibilityForRequest(b)
 }
 
 func normalizeOpenAIWSBetaFeatures(headers http.Header) string {
@@ -2433,8 +2438,16 @@ func normalizeOpenAIWSBetaFeatures(headers http.Header) string {
 	return strings.Join(normalized, ",")
 }
 
+func normalizeOpenAIWSHandshakeCompatibilityForRequest(req openAIWSAcquireRequest) openAIWSHandshakeCompatibilityKey {
+	key := normalizeOpenAIWSHandshakeCompatibility(req.Account, req.Headers)
+	key.wsURL = stringsTrim(req.WSURL)
+	key.proxyURL = stringsTrim(req.ProxyURL)
+	return key
+}
+
 func normalizeOpenAIWSHandshakeCompatibility(account *Account, headers http.Header) openAIWSHandshakeCompatibilityKey {
 	key := openAIWSHandshakeCompatibilityKey{
+		authOwner:        normalizeOpenAIWSAuthOwner(account, headers),
 		betaFeatures:     normalizeOpenAIWSBetaFeatures(headers),
 		reportedIdentity: account.headerOverrideReportedIdentity(headers),
 	}
@@ -2452,6 +2465,91 @@ func normalizeOpenAIWSHandshakeCompatibility(account *Account, headers http.Head
 	key.clientRequestID = normalizeOpenAIWSStableIdentityHeader(headers, "x-client-request-id")
 	key.codexWindowID = normalizeOpenAIWSStableIdentityHeader(headers, "x-codex-window-id")
 	return key
+}
+
+func extractOpenAIWSJWTOwnerClaims(authHeader string) (sub, chatgptUserID, chatgptAccountID string) {
+	trimmed := strings.TrimSpace(authHeader)
+	if len(trimmed) > 7 && strings.EqualFold(trimmed[:7], "bearer ") {
+		trimmed = strings.TrimSpace(trimmed[7:])
+	}
+	parts := strings.Split(trimmed, ".")
+	if len(parts) != 3 || parts[1] == "" {
+		return "", "", ""
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		payload, err = base64.URLEncoding.DecodeString(parts[1])
+		if err != nil {
+			return "", "", ""
+		}
+	}
+	if !gjson.ValidBytes(payload) {
+		return "", "", ""
+	}
+	sub = strings.TrimSpace(gjson.GetBytes(payload, "sub").String())
+	chatgptUserID = strings.TrimSpace(gjson.GetBytes(payload, `https://api\.openai\.com/auth.chatgpt_user_id`).String())
+	chatgptAccountID = strings.TrimSpace(gjson.GetBytes(payload, `https://api\.openai\.com/auth.chatgpt_account_id`).String())
+	return sub, chatgptUserID, chatgptAccountID
+}
+
+func normalizeOpenAIWSAuthOwner(account *Account, headers http.Header) string {
+	if account == nil {
+		return ""
+	}
+	firstNonEmpty := func(values ...string) string {
+		for _, v := range values {
+			if trimmed := strings.TrimSpace(v); trimmed != "" {
+				return trimmed
+			}
+		}
+		return ""
+	}
+	authHeader := normalizeOpenAIWSStableIdentityHeader(headers, "authorization")
+	acctID := firstNonEmpty(
+		normalizeOpenAIWSStableIdentityHeader(headers, "chatgpt-account-id"),
+		account.GetCredential("chatgpt_account_id"),
+	)
+	orgID := strings.TrimSpace(account.GetCredential("organization_id"))
+	agentID := strings.TrimSpace(account.GetCredential("agent_runtime_id"))
+	taskID := strings.TrimSpace(account.GetCredential("task_id"))
+	isAgentIdentity := account.IsOpenAIAgentIdentity()
+
+	parts := []string{
+		"type=" + strings.ToLower(strings.TrimSpace(account.Type)),
+		"mode=" + strings.ToLower(firstNonEmpty(
+			account.GetCredential("auth_mode"),
+			account.GetCredential("openai_auth_mode"),
+		)),
+		"pat=" + strconv.FormatBool(account.IsOpenAIPersonalAccessToken()),
+		"agent_id=" + strconv.FormatBool(isAgentIdentity),
+		"acct=" + acctID,
+		"org=" + orgID,
+		"fedramp=" + strconv.FormatBool(account.IsChatGPTAccountFedRAMP()),
+		"agent=" + agentID,
+		"task=" + taskID,
+	}
+	// WebSocket connections are authenticated once at HTTP upgrade time. Always bind
+	// pool identity to the actual credential hash so unverified, rotated, or edited
+	// credentials never bypass upstream handshake authentication by reusing a prior
+	// connection, while identical tokens keep full multi-turn connection reuse.
+	secret := ""
+	if isAgentIdentity {
+		secret = firstNonEmpty(
+			account.GetCredential("agent_private_key"),
+			authHeader,
+		)
+	} else {
+		secret = firstNonEmpty(
+			authHeader,
+			account.GetCredential("api_key"),
+			account.GetCredential("access_token"),
+		)
+	}
+	if secret != "" {
+		sum := sha256.Sum256([]byte(secret))
+		parts = append(parts, "cred="+hex.EncodeToString(sum[:8]))
+	}
+	return strings.Join(parts, "|")
 }
 
 func activeCodexFingerprintMode(account *Account) codexFingerprintMode {

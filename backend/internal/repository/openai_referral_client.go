@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strings"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/google/uuid"
 	"github.com/imroc/req/v3"
 )
 
@@ -16,16 +18,20 @@ const openAIReferralURL = "https://chatgpt.com/backend-api/referrals/invite"
 const openAIReferralEntrypoint = "persistent"
 
 type openAIReferralClient struct {
-	clientFactory service.PrivacyClientFactory
+	clientFactory service.ScopedPrivacyClientFactory
 	baseURL       string
 }
 
-func NewOpenAIReferralClient(factory service.PrivacyClientFactory) service.OpenAIReferralClient {
+func NewOpenAIReferralClient(factory service.ScopedPrivacyClientFactory) service.OpenAIReferralClient {
 	return &openAIReferralClient{clientFactory: factory, baseURL: openAIReferralURL}
 }
 
 func (c *openAIReferralClient) request(ctx context.Context, call service.OpenAIReferralCall) (*req.Request, error) {
-	client, err := c.clientFactory(call.ProxyURL)
+	scope := strings.TrimSpace(call.Scope)
+	if scope == "" {
+		scope = "ephemeral:" + uuid.NewString()
+	}
+	client, err := c.clientFactory(scope, call.ProxyURL)
 	if err != nil {
 		return nil, infraerrors.New(http.StatusBadGateway, "OPENAI_REFERRAL_CLIENT_ERROR", "failed to build referral client")
 	}

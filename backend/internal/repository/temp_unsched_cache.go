@@ -108,10 +108,41 @@ func (c *tempUnschedCache) GetTempUnsched(ctx context.Context, accountID int64) 
 	return &state, nil
 }
 
+var tempUnschedDeleteIfPrefixScript = redis.NewScript(`
+local raw = redis.call('GET', KEYS[1])
+if not raw then
+	return 0
+end
+local ok, decoded = pcall(cjson.decode, raw)
+if not ok or type(decoded) ~= 'table' or type(decoded.error_message) ~= 'string' then
+	return 0
+end
+local prefix = ARGV[1]
+if string.sub(decoded.error_message, 1, string.len(prefix)) == prefix then
+	return redis.call('DEL', KEYS[1])
+end
+return 0
+`)
+
 // DeleteTempUnsched 删除临时不可调度状态
 func (c *tempUnschedCache) DeleteTempUnsched(ctx context.Context, accountID int64) error {
 	key := fmt.Sprintf("%s%d", tempUnschedPrefix, accountID)
 	return c.rdb.Del(ctx, key).Err()
+}
+
+// DeleteTempUnschedIfErrorPrefix atomically removes a cached temp-unsched entry
+// only when its error_message starts with prefix, preventing an auth recovery
+// from erasing a concurrent scheduling-threshold or rate-limit pause.
+func (c *tempUnschedCache) DeleteTempUnschedIfErrorPrefix(ctx context.Context, accountID int64, prefix string) (bool, error) {
+	if prefix == "" {
+		return false, nil
+	}
+	key := fmt.Sprintf("%s%d", tempUnschedPrefix, accountID)
+	deleted, err := tempUnschedDeleteIfPrefixScript.Run(ctx, c.rdb, []string{key}, prefix).Int64()
+	if err != nil {
+		return false, err
+	}
+	return deleted > 0, nil
 }
 
 func (c *tempUnschedCache) openAIAPIKeyHealthKey(accountID int64) string {

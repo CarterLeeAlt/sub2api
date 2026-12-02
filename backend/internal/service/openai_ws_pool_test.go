@@ -289,16 +289,18 @@ func TestOpenAIWSConnPool_AcquireQueueWaitMetrics(t *testing.T) {
 	pool := newOpenAIWSConnPool(cfg)
 	accountID := int64(99)
 	account := &Account{ID: accountID, Platform: PlatformOpenAI, Type: AccountTypeAPIKey}
+	req := openAIWSAcquireRequest{
+		Account: account,
+		WSURL:   "wss://example.com/v1/responses",
+	}
 	conn := newOpenAIWSConn("busy", accountID, &openAIWSFakeConn{}, nil)
+	conn.handshakeCompatibility = normalizeOpenAIWSHandshakeCompatibilityForRequest(req)
 	require.True(t, conn.tryAcquire()) // 占用连接，触发后续排队
 
 	ap := pool.ensureAccountPoolLocked(accountID)
 	ap.mu.Lock()
 	ap.conns[conn.id] = conn
-	ap.lastAcquire = &openAIWSAcquireRequest{
-		Account: account,
-		WSURL:   "wss://example.com/v1/responses",
-	}
+	ap.lastAcquire = &req
 	ap.mu.Unlock()
 
 	go func() {
@@ -306,10 +308,7 @@ func TestOpenAIWSConnPool_AcquireQueueWaitMetrics(t *testing.T) {
 		conn.release()
 	}()
 
-	lease, err := pool.Acquire(context.Background(), openAIWSAcquireRequest{
-		Account: account,
-		WSURL:   "wss://example.com/v1/responses",
-	})
+	lease, err := pool.Acquire(context.Background(), req)
 	require.NoError(t, err)
 	require.NotNil(t, lease)
 	require.True(t, lease.Reused())
@@ -334,6 +333,8 @@ func TestOpenAIWSConnPool_AcquireAtCapacityWakesWhenAnotherConnReleases(t *testi
 	req := openAIWSAcquireRequest{Account: account, WSURL: "wss://example.com/v1/responses"}
 	target := newOpenAIWSConn("target", accountID, &openAIWSFakeConn{}, nil)
 	other := newOpenAIWSConn("other", accountID, &openAIWSFakeConn{}, nil)
+	target.handshakeCompatibility = normalizeOpenAIWSHandshakeCompatibilityForRequest(req)
+	other.handshakeCompatibility = normalizeOpenAIWSHandshakeCompatibilityForRequest(req)
 	require.True(t, target.tryAcquire())
 	require.True(t, other.tryAcquire())
 	// other 上已有一个等待者，新来的等待者会挂到 target 上。
@@ -394,6 +395,8 @@ func TestOpenAIWSConnPool_AcquireAtCapacityWakesWhenCapacityFreedByEviction(t *t
 	req := openAIWSAcquireRequest{Account: account, WSURL: "wss://example.com/v1/responses"}
 	target := newOpenAIWSConn("target", accountID, &openAIWSFakeConn{}, nil)
 	other := newOpenAIWSConn("other", accountID, &openAIWSFakeConn{}, nil)
+	target.handshakeCompatibility = normalizeOpenAIWSHandshakeCompatibilityForRequest(req)
+	other.handshakeCompatibility = normalizeOpenAIWSHandshakeCompatibilityForRequest(req)
 	require.True(t, target.tryAcquire())
 	require.True(t, other.tryAcquire())
 	other.waiters.Add(1)
@@ -452,6 +455,8 @@ func TestOpenAIWSConnPool_AcquireAtCapacityCanceledWaiterDoesNotTakeReleasedConn
 	pool := newOpenAIWSConnPool(cfg)
 	target := newOpenAIWSConn("target", accountID, &openAIWSFakeConn{}, nil)
 	other := newOpenAIWSConn("other", accountID, &openAIWSFakeConn{}, nil)
+	target.handshakeCompatibility = normalizeOpenAIWSHandshakeCompatibilityForRequest(req)
+	other.handshakeCompatibility = normalizeOpenAIWSHandshakeCompatibilityForRequest(req)
 	require.True(t, target.tryAcquire())
 	require.True(t, other.tryAcquire())
 	other.waiters.Add(1)
@@ -802,6 +807,9 @@ func activeCodexFingerprintPoolAccountForTest(id int64) *Account {
 		ID:       id,
 		Platform: PlatformOpenAI,
 		Type:     AccountTypeOAuth,
+		Credentials: map[string]any{
+			"chatgpt_account_id": "acct-fingerprint-test",
+		},
 		Extra: map[string]any{
 			codexFingerprintModeExtraKey: "session",
 			codexFingerprintSeedExtraKey: "11111111-1111-4111-8111-111111111111",
@@ -831,8 +839,9 @@ func TestOpenAIWSConnPool_AcquireReusesSameStableIdentityWithDifferentTurnMetada
 	dialer := &openAIWSCountingDialer{}
 	pool.setClientDialerForTest(dialer)
 	account := activeCodexFingerprintPoolAccountForTest(132)
+	sharedBearer := "Bearer token-shared"
 	headers := stableOpenAIWSIdentityHeadersForTest()
-	headers.Set("Authorization", "Bearer token-a")
+	headers.Set("Authorization", sharedBearer)
 	headers.Set("x-codex-turn-metadata", `{"turn_id":"turn-a"}`)
 
 	first, err := pool.Acquire(context.Background(), openAIWSAcquireRequest{
@@ -845,7 +854,7 @@ func TestOpenAIWSConnPool_AcquireReusesSameStableIdentityWithDifferentTurnMetada
 	first.Release()
 
 	nextHeaders := stableOpenAIWSIdentityHeadersForTest()
-	nextHeaders.Set("Authorization", "Bearer token-b")
+	nextHeaders.Set("Authorization", sharedBearer)
 	nextHeaders.Set("x-codex-turn-metadata", `{"turn_id":"turn-b"}`)
 	nextHeaders.Set(openAICodexRoutingHintHeader, "model=gpt-5.6-codex;tier=priority")
 	second, err := pool.Acquire(context.Background(), openAIWSAcquireRequest{
@@ -857,7 +866,7 @@ func TestOpenAIWSConnPool_AcquireReusesSameStableIdentityWithDifferentTurnMetada
 	require.True(t, second.Reused())
 	require.Equal(t, firstConnID, second.ConnID())
 	second.Release()
-	require.Equal(t, 1, dialer.DialCount(), "stable identity match should ignore auth, turn metadata, and soft routing hints")
+	require.Equal(t, 1, dialer.DialCount(), "stable identity match with same credential should ignore turn metadata and soft routing hints")
 }
 
 func TestOpenAIWSConnPool_AcquireDoesNotReuseDifferentStableIdentity(t *testing.T) {
@@ -1148,6 +1157,14 @@ func TestOpenAIWSConnPool_AcquireForcePreferredConnQueuesOnPreferredOnly(t *test
 	ap := pool.getOrCreateAccountPool(account.ID)
 	preferredConn := newOpenAIWSConn("preferred_conn", account.ID, &openAIWSFakeConn{}, nil)
 	otherConn := newOpenAIWSConn("other_conn_idle", account.ID, &openAIWSFakeConn{}, nil)
+	req := openAIWSAcquireRequest{
+		Account:            account,
+		WSURL:              "wss://example.com/v1/responses",
+		PreferredConnID:    preferredConn.id,
+		ForcePreferredConn: true,
+	}
+	preferredConn.handshakeCompatibility = normalizeOpenAIWSHandshakeCompatibilityForRequest(req)
+	otherConn.handshakeCompatibility = normalizeOpenAIWSHandshakeCompatibilityForRequest(req)
 	require.True(t, preferredConn.tryAcquire(), "先占用 preferred 连接，触发排队获取")
 	ap.mu.Lock()
 	ap.conns[preferredConn.id] = preferredConn
@@ -1162,12 +1179,7 @@ func TestOpenAIWSConnPool_AcquireForcePreferredConnQueuesOnPreferredOnly(t *test
 
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	lease, err := pool.Acquire(ctx, openAIWSAcquireRequest{
-		Account:            account,
-		WSURL:              "wss://example.com/v1/responses",
-		PreferredConnID:    preferredConn.id,
-		ForcePreferredConn: true,
-	})
+	lease, err := pool.Acquire(ctx, req)
 	require.NoError(t, err)
 	require.NotNil(t, lease)
 	require.Equal(t, preferredConn.id, lease.ConnID(), "严格模式应只等待并复用 preferred 连接，不可漂移")
@@ -1189,18 +1201,21 @@ func TestOpenAIWSConnPool_AcquireForcePreferredConnDirectAndQueueFull(t *testing
 	ap := pool.getOrCreateAccountPool(account.ID)
 	preferredConn := newOpenAIWSConn("preferred_conn_direct", account.ID, &openAIWSFakeConn{}, nil)
 	otherConn := newOpenAIWSConn("other_conn_direct", account.ID, &openAIWSFakeConn{}, nil)
+	req := openAIWSAcquireRequest{
+		Account:            account,
+		WSURL:              "wss://example.com/v1/responses",
+		PreferredConnID:    preferredConn.id,
+		ForcePreferredConn: true,
+	}
+	preferredConn.handshakeCompatibility = normalizeOpenAIWSHandshakeCompatibilityForRequest(req)
+	otherConn.handshakeCompatibility = normalizeOpenAIWSHandshakeCompatibilityForRequest(req)
 	ap.mu.Lock()
 	ap.conns[preferredConn.id] = preferredConn
 	ap.conns[otherConn.id] = otherConn
 	ap.lastCleanupAt = time.Now()
 	ap.mu.Unlock()
 
-	lease, err := pool.Acquire(context.Background(), openAIWSAcquireRequest{
-		Account:            account,
-		WSURL:              "wss://example.com/v1/responses",
-		PreferredConnID:    preferredConn.id,
-		ForcePreferredConn: true,
-	})
+	lease, err := pool.Acquire(context.Background(), req)
 	require.NoError(t, err)
 	require.Equal(t, preferredConn.id, lease.ConnID(), "preferred 空闲时应直接命中")
 	lease.Release()
@@ -2281,18 +2296,20 @@ func TestOpenAIWSConnPool_Acquire_ErrorBranches(t *testing.T) {
 
 	// queue full 分支：waiters 达上限
 	account2 := &Account{ID: 2002, Platform: PlatformOpenAI, Type: AccountTypeAPIKey}
+	req2 := openAIWSAcquireRequest{
+		Account: account2,
+		WSURL:   "wss://example.com/v1/responses",
+	}
 	ap2 := fullPool.getOrCreateAccountPool(account2.ID)
 	conn := newOpenAIWSConn("queue_full", account2.ID, &openAIWSFakeConn{}, nil)
+	conn.handshakeCompatibility = normalizeOpenAIWSHandshakeCompatibilityForRequest(req2)
 	require.True(t, conn.tryAcquire())
 	conn.waiters.Store(1)
 	ap2.mu.Lock()
 	ap2.conns[conn.id] = conn
 	ap2.lastCleanupAt = time.Now()
 	ap2.mu.Unlock()
-	_, err = fullPool.Acquire(context.Background(), openAIWSAcquireRequest{
-		Account: account2,
-		WSURL:   "wss://example.com/v1/responses",
-	})
+	_, err = fullPool.Acquire(context.Background(), req2)
 	require.ErrorIs(t, err, errOpenAIWSConnQueueFull)
 }
 

@@ -165,3 +165,33 @@ func TestCreatePrivacyReqClient_OverridesFirefoxAcceptLanguageOnWire(t *testing.
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	require.Empty(t, capturedHeader.Values("Accept-Language"))
 }
+
+func TestGetSharedReqClient_RefusesRedirectsAndIgnoresEnvProxyWhenDirect(t *testing.T) {
+	sharedReqClients = sync.Map{}
+	t.Setenv("HTTP_PROXY", "http://127.0.0.1:1")
+	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:1")
+
+	var targetHits int
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		targetHits++
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer target.Close()
+
+	redirector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL, http.StatusTemporaryRedirect)
+	}))
+	defer redirector.Close()
+
+	client, err := getSharedReqClient(reqClientOptions{
+		ProxyURL: "",
+		Timeout:  5 * time.Second,
+		Scope:    "ephemeral:redirect-guard-test",
+	})
+	require.NoError(t, err)
+
+	resp, err := client.R().SetBodyString("refresh_token=secret").Post(redirector.URL)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusTemporaryRedirect, resp.StatusCode)
+	require.Zero(t, targetHits, "sensitive req clients must not automatically follow 307 redirects")
+}

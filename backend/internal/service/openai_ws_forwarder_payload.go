@@ -154,11 +154,7 @@ func (s *OpenAIGatewayService) buildOpenAIWSHeaders(
 		headers.Set("originator", resolveOpenAIUpstreamOriginator(c, isCodexCLI))
 	}
 
-	betaValue := openAIWSBetaV2Value
-	if decision.Transport == OpenAIUpstreamTransportResponsesWebsocket {
-		betaValue = openAIWSBetaV1Value
-	}
-	headers.Set("OpenAI-Beta", betaValue)
+	headers.Set("OpenAI-Beta", openAIWSBetaV2Value)
 
 	customUA := ""
 	if account != nil {

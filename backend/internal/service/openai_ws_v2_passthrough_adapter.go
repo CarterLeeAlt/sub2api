@@ -914,9 +914,9 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 	if buildHdrErr != nil {
 		return fmt.Errorf("build ws headers: %w", buildHdrErr)
 	}
-	proxyURL := ""
-	if account.ProxyID != nil && account.Proxy != nil {
-		proxyURL = account.Proxy.URL()
+	proxyURL, proxyErr := resolveStrictAccountProxyURL(ctx, nil, account)
+	if proxyErr != nil {
+		return proxyErr
 	}
 
 	dialer := s.getOpenAIWSPassthroughDialer()

@@ -3,6 +3,7 @@ package admin
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 	"strconv"
 	"strings"
@@ -15,6 +16,14 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
 )
+
+type scopedRefreshNeedsLockError struct {
+	account *service.Account
+}
+
+func (e *scopedRefreshNeedsLockError) Error() string {
+	return "scoped OpenAI OAuth refresh requires refresh lock before DB transaction"
+}
 
 func scopedAdminAccountDTO(a *service.Account, p adminaccess.Policy) gin.H {
 	resource := adminaccess.Account{ID: a.ID, Type: a.Type, Platform: a.Platform, GroupIDs: a.GroupIDs}
@@ -174,6 +183,7 @@ func (h *AccountHandler) ScopedAdminKeyAccounts(c *gin.Context) {
 	fields := map[string]json.RawMessage{}
 	action := ""
 	var run func(context.Context, *service.Account) (*service.Account, error)
+	var preReadRefreshAccount *service.Account
 	switch {
 	case path == base && c.Request.Method == "POST":
 		id = 0
@@ -205,8 +215,14 @@ func (h *AccountHandler) ScopedAdminKeyAccounts(c *gin.Context) {
 			response.Error(c, 404, "账户不存在")
 			return
 		}
+		preReadRefreshAccount = a
 
 		run = func(txctx context.Context, a *service.Account) (*service.Account, error) {
+			if h.openaiOAuthService != nil && a != nil &&
+				a.Platform == service.PlatformOpenAI && a.Type == service.AccountTypeOAuth &&
+				!h.openaiOAuthService.HasAccountRefreshLock(txctx, a) {
+				return nil, &scopedRefreshNeedsLockError{account: a}
+			}
 			updated, _, err := h.refreshSingleAccount(txctx, a)
 			if err != nil {
 				code := infraerrors.Code(err)
@@ -224,7 +240,24 @@ func (h *AccountHandler) ScopedAdminKeyAccounts(c *gin.Context) {
 		response.Error(c, 400, "账户 ID 无效")
 		return
 	}
-	a, err := api.ScopedAdminWrite(ctx, id, action, fields, run)
+	var a *service.Account
+	var err error
+	if action == "accounts.refresh" && h.openaiOAuthService != nil &&
+		preReadRefreshAccount != nil &&
+		preReadRefreshAccount.Platform == service.PlatformOpenAI &&
+		preReadRefreshAccount.Type == service.AccountTypeOAuth {
+		a, err = h.openaiOAuthService.WithAccountRefreshLock(ctx, preReadRefreshAccount, func(lockedCtx context.Context) (*service.Account, error) {
+			return api.ScopedAdminWrite(lockedCtx, id, action, fields, run)
+		})
+	} else {
+		a, err = api.ScopedAdminWrite(ctx, id, action, fields, run)
+		var needsLockErr *scopedRefreshNeedsLockError
+		if action == "accounts.refresh" && h.openaiOAuthService != nil && errors.As(err, &needsLockErr) && needsLockErr.account != nil {
+			a, err = h.openaiOAuthService.WithAccountRefreshLock(ctx, needsLockErr.account, func(lockedCtx context.Context) (*service.Account, error) {
+				return api.ScopedAdminWrite(lockedCtx, id, action, fields, run)
+			})
+		}
+	}
 	if err != nil {
 		scopedAdminAccountError(c, err)
 		return

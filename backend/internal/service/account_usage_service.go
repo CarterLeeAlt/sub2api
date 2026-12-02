@@ -352,6 +352,7 @@ type AccountUsageService struct {
 	grokQuotaFetcher        *GrokQuotaFetcher
 	grokQuotaService        *GrokQuotaService
 	openAIQuotaService      *OpenAIQuotaService
+	openAITokenProvider     *OpenAITokenProvider
 	cache                   *UsageCache
 	identityCache           IdentityCache
 	tlsFPProfileService     *TLSFingerprintProfileService
@@ -1143,34 +1144,47 @@ func (s *AccountUsageService) shouldProbeOpenAICodexSnapshot(accountID int64, no
 	}
 }
 
+var openAICodexUsageProbeURL = chatgptCodexURL
+
 func (s *AccountUsageService) probeOpenAICodexSnapshot(ctx context.Context, account *Account) (map[string]any, error) {
 	if account == nil || !account.IsOAuth() {
 		return nil, nil
 	}
-	accessToken := ""
-	if !account.IsOpenAIAgentIdentity() {
-		accessToken = account.GetOpenAIAccessToken()
+	tokenProvider := s.openAITokenProvider
+	if tokenProvider == nil && s.openAIQuotaService != nil {
+		tokenProvider = s.openAIQuotaService.tokenProvider
 	}
-	if accessToken == "" && !account.IsOpenAIAgentIdentity() {
+	accessToken, credentialAccount, err := resolveOpenAIOAuthProbeAccessToken(ctx, s.accountRepo, nil, tokenProvider, account)
+	if err != nil {
+		return nil, fmt.Errorf("resolve access token: %w", err)
+	}
+	if accessToken == "" && !credentialAccount.IsOpenAIAgentIdentity() {
 		return nil, fmt.Errorf("no access token available")
 	}
 	modelID := openaipkg.CodexUsageProbeModel
+	probeSessionID, probeFPIDs := resolveOpenAICodexProbeSession(account, compactProbeSessionID(account.ID))
 	payload := createOpenAITestPayload(modelID, true)
+	payload["prompt_cache_key"] = probeSessionID
 	payloadBytes, err := json.Marshal(payload)
 	if err != nil {
 		return nil, fmt.Errorf("marshal openai probe payload: %w", err)
 	}
 
+	outboundAccount := resolveEffectiveOpenAIOutboundAccount(account, credentialAccount)
+	proxyURL, proxyErr := resolveStrictAccountProxyURL(ctx, nil, outboundAccount)
+	if proxyErr != nil {
+		return nil, proxyErr
+	}
+
 	reqCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, chatgptCodexURL, bytes.NewReader(payloadBytes))
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, openAICodexUsageProbeURL, bytes.NewReader(payloadBytes))
 	if err != nil {
 		return nil, fmt.Errorf("create openai probe request: %w", err)
 	}
-	req.Host = "chatgpt.com"
 	req.Header.Set("Content-Type", "application/json")
-	if account.IsOpenAIAgentIdentity() {
-		authHeaders, authErr := buildAgentIdentityAuthenticationHeaders(ctx, s.accountRepo, s.agentIdentityWS, &s.agentIdentityTaskMu, account)
+	if credentialAccount.IsOpenAIAgentIdentity() {
+		authHeaders, authErr := buildAgentIdentityAuthenticationHeaders(ctx, s.accountRepo, s.agentIdentityWS, &s.agentIdentityTaskMu, credentialAccount)
 		if authErr != nil {
 			return nil, fmt.Errorf("build Agent Identity authentication: %w", authErr)
 		}
@@ -1182,32 +1196,21 @@ func (s *AccountUsageService) probeOpenAICodexSnapshot(ctx context.Context, acco
 	} else {
 		req.Header.Set("Authorization", "Bearer "+accessToken)
 	}
-	req.Header.Set("Accept", "text/event-stream")
-	canonical := resolveCodexOutboundIdentity("")
-	req.Header.Set("Originator", canonical.originator)
-	req.Header.Set("Version", canonical.version)
-	req.Header.Set("User-Agent", canonical.userAgent)
+	fallbackUA := ""
 	if s.identityCache != nil {
 		if fp, fpErr := s.identityCache.GetFingerprint(reqCtx, account.ID); fpErr == nil && fp != nil && strings.TrimSpace(fp.UserAgent) != "" {
-			req.Header.Set("User-Agent", strings.TrimSpace(fp.UserAgent))
+			fallbackUA = strings.TrimSpace(fp.UserAgent)
 		}
 	}
-	// 与真实转发一致：账号级自定义 UA 同样作为管理员显式配置传入。
-	// 上面写进 header 的指纹缓存 UA 只在强制统一被关闭时才参与配对（保持回滚后的历史语义）；
-	// 强制统一开启时客户端身份不参与构造，探针与真实转发用同一套规范身份出站。
-	enforceCodexIdentityHeadersWithUA(req.Header, account.GetOpenAIUserAgent())
-	setOpenAIChatGPTAccountHeaders(req.Header, account)
+	applyOpenAICodexProbeRequestHeaders(req, credentialAccount, payloadBytes, probeSessionID, probeFPIDs, fallbackUA)
 
-	proxyURL := ""
-	if account.ProxyID != nil && account.Proxy != nil {
-		proxyURL = account.Proxy.URL()
-	}
 	client, err := httppool.GetClient(httppool.Options{
 		ProxyURL:              proxyURL,
 		Timeout:               15 * time.Second,
 		ResponseHeaderTimeout: 10 * time.Second,
-		IsolationKey:          fmt.Sprintf("openai-usage-probe:%d", account.ID),
+		IsolationKey:          fmt.Sprintf("openai-usage-probe:%d", outboundAccount.ID),
 		ForceAttemptHTTP2:     true,
+		DisallowRedirects:     true,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("build openai probe client: %w", err)

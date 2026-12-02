@@ -1509,15 +1509,6 @@ func TestClassifyOpsLocalBusinessLimitErrorsExcludedFromSLA(t *testing.T) {
 			wantErrType: "forbidden_error",
 			wantPhase:   "request",
 		},
-		{
-			name:        "openai wsv1 unsupported feature gate",
-			errType:     "invalid_request_error",
-			message:     "OpenAI WSv1 is temporarily unsupported. Please enable responses_websockets_v2.",
-			code:        "",
-			status:      http.StatusBadRequest,
-			wantErrType: "invalid_request_error",
-			wantPhase:   "request",
-		},
 	}
 
 	for _, tt := range tests {
@@ -1739,12 +1730,6 @@ func TestClassifyOpsUpstreamAuthTextStillCountsForSLA(t *testing.T) {
 			message: "This account only allows Codex official clients",
 			code:    "403",
 			status:  http.StatusForbidden,
-		},
-		{
-			name:    "provider wsv1 unsupported shaped error",
-			message: "OpenAI WSv1 is temporarily unsupported. Please enable responses_websockets_v2.",
-			code:    "400",
-			status:  http.StatusBadRequest,
 		},
 	}
 

@@ -867,6 +867,7 @@ func (s *TokenRefreshService) refreshWithRetryWithRateGate(
 		var err error
 		shortCircuit := false
 		credentialsPersisted := false
+		clearedAuthTempUnsched := false
 
 		// 优先使用统一 API（带分布式锁 + DB 重读保护）
 		if s.refreshAPI != nil && executor != nil {
@@ -893,6 +894,7 @@ func (s *TokenRefreshService) refreshWithRetryWithRateGate(
 				shortCircuit = true
 			} else {
 				credentialsPersisted = result.NewCredentials != nil
+				clearedAuthTempUnsched = result.ClearedTempUnschedulable
 				_ = result.NewCredentials // 统一 API 已设置 _token_version 并更新 DB，无需重复操作
 			}
 		} else {
@@ -913,6 +915,8 @@ func (s *TokenRefreshService) refreshWithRetryWithRateGate(
 				var durableAccount *Account
 				durableAccount, credentialsPersisted, err = persistOpenAIRefreshCredentials(attemptCtx, s.accountRepo, attemptedAccount, newCredentials)
 				if err == nil {
+					clearedAuthTempUnsched = credentialsPersisted && attemptedAccount.TempUnschedulableUntil != nil &&
+						durableAccount != nil && durableAccount.TempUnschedulableUntil == nil
 					account = durableAccount
 					if !credentialsPersisted {
 						err = errRefreshSkipped
@@ -962,7 +966,7 @@ func (s *TokenRefreshService) refreshWithRetryWithRateGate(
 				s.postRefreshStateSyncWithCleanup(ctx, account)
 				return nil
 			}
-			s.postRefreshActions(ctx, account)
+			s.postRefreshActions(ctx, account, clearedAuthTempUnsched)
 			return nil
 		}
 		if ctxErr := ctx.Err(); ctxErr != nil {
@@ -987,6 +991,10 @@ func (s *TokenRefreshService) refreshWithRetryWithRateGate(
 			// the provider for this cycle instead of disabling an account on a
 			// possible WAF or shared provider failure.
 			return &providerCycleContainmentRefreshError{err: err}
+		}
+
+		if infraerrors.Reason(err) == "ACCOUNT_PROXY_UNAVAILABLE" {
+			return err
 		}
 
 		// Provider-wide OAuth client/scope failures are not evidence that every
@@ -1181,7 +1189,7 @@ func (s *TokenRefreshService) retryBackoff(accountID int64, attempt int) time.Du
 }
 
 // postRefreshActions 刷新成功后的后续动作（清除错误状态、缓存失效、调度器同步等）
-func (s *TokenRefreshService) postRefreshActions(ctx context.Context, account *Account) {
+func (s *TokenRefreshService) postRefreshActions(ctx context.Context, account *Account, clearedAuthTempUnsched bool) {
 	s.clearAntigravityForceTokenRefresh(ctx, account, "success")
 
 	// Antigravity 账户：如果之前是因为缺少 project_id 而标记为 error，现在成功获取到了，清除错误状态
@@ -1198,8 +1206,24 @@ func (s *TokenRefreshService) postRefreshActions(ctx context.Context, account *A
 			s.notifyAccountSchedulingBlockCleared(account.ID)
 		}
 	}
-	// 刷新成功后清除临时不可调度状态（处理 OAuth 401 恢复场景）
-	if account.TempUnschedulableUntil != nil && time.Now().Before(*account.TempUnschedulableUntil) {
+	// 刷新成功后同步临时不可调度恢复：
+	// 对使用条件 OAuth 状态事务的平台（OpenAI/Anthropic OAuth），认证暂停的解除已由
+	// UpdateOAuthCredentialsIfUnchanged 原子限定为仅匹配 auth_refresh_required 并经
+	// scheduler_outbox 同步，此处绝不无条件清空 DB、进程内阻塞或非认证 Redis 暂停，
+	// 仅在缓存支持前缀条件删除时清理可能残留的 "OAuth 401: " 缓存项。
+	if usesConditionalOAuthState(account) {
+		if clearedAuthTempUnsched {
+			slog.Info("token_refresh.cleared_temp_unschedulable", "account_id", account.ID)
+			if conditionalCache, ok := s.tempUnschedCache.(ConditionalTempUnschedCache); ok {
+				if _, clearErr := conditionalCache.DeleteTempUnschedIfErrorPrefix(ctx, account.ID, "OAuth 401: "); clearErr != nil {
+					slog.Warn("token_refresh.clear_temp_unsched_cache_failed",
+						"account_id", account.ID,
+						"error", clearErr,
+					)
+				}
+			}
+		}
+	} else if account.TempUnschedulableUntil != nil && time.Now().Before(*account.TempUnschedulableUntil) {
 		if clearErr := s.accountRepo.ClearTempUnschedulable(ctx, account.ID); clearErr != nil {
 			slog.Warn("token_refresh.clear_temp_unschedulable_failed",
 				"account_id", account.ID,
@@ -1413,6 +1437,9 @@ func isSharedProviderRefreshError(err error) bool {
 	if err == nil {
 		return false
 	}
+	if infraerrors.Reason(err) == "ACCOUNT_PROXY_UNAVAILABLE" {
+		return false
+	}
 	msg := strings.ToLower(err.Error())
 	for _, needle := range []string{
 		"invalid_client",
@@ -1432,6 +1459,9 @@ func isSharedProviderRefreshError(err error) bool {
 // 注意：missing_project_id 错误只在真正缺失（从未获取过）时返回，临时获取失败不会返回此错误
 func isNonRetryableRefreshError(err error) bool {
 	if err == nil {
+		return false
+	}
+	if infraerrors.Reason(err) == "ACCOUNT_PROXY_UNAVAILABLE" {
 		return false
 	}
 	msg := strings.ToLower(err.Error())
@@ -1465,7 +1495,7 @@ func isNonRetryableRefreshError(err error) bool {
 // ensureOpenAIPrivacy 检查 OpenAI OAuth 账号是否已设置 privacy_mode，
 // 未设置则调用 disableOpenAITraining 并持久化结果到 Extra。
 func (s *TokenRefreshService) ensureOpenAIPrivacy(ctx context.Context, account *Account) {
-	if account.Platform != PlatformOpenAI || account.Type != AccountTypeOAuth {
+	if !isOpenAIPrivacyEligible(account) {
 		return
 	}
 	if s.privacyClientFactory == nil && s.scopedPrivacyClientFactory == nil {
@@ -1480,11 +1510,13 @@ func (s *TokenRefreshService) ensureOpenAIPrivacy(ctx context.Context, account *
 		return
 	}
 
-	var proxyURL string
-	if account.ProxyID != nil && s.proxyRepo != nil {
-		if p, err := s.proxyRepo.GetByID(ctx, *account.ProxyID); err == nil && p != nil {
-			proxyURL = p.URL()
-		}
+	proxyURL, err := resolveStrictAccountProxyURL(ctx, s.proxyRepo, account)
+	if err != nil {
+		slog.Warn("token_refresh.openai_privacy_proxy_unavailable",
+			"account_id", account.ID,
+			"error", err,
+		)
+		return
 	}
 
 	scope := ""

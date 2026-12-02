@@ -754,8 +754,15 @@ func TestOpenAIWSRedirectPolicy_RefusesCrossHostUpgradeToOfficialOpenAI(t *testi
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "cross-host websocket redirect")
 
-	// Official -> official redirect is allowed and stripped of geo headers.
-	officialHop.Header.Set("Accept-Language", "zh-CN")
-	require.NoError(t, openAIWSRedirectPolicy(officialHop, []*http.Request{officialStart}))
-	require.Empty(t, headerValuesCI(officialHop.Header, "Accept-Language"))
+	// Cross-origin redirect even between different official hosts (chatgpt.com -> api.openai.com)
+	// must be refused so auth headers/sessions are never replayed across origins.
+	err = openAIWSRedirectPolicy(officialHop, []*http.Request{officialStart})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "cross-origin or insecure websocket redirect")
+
+	// Same-origin HTTPS redirect on official OpenAI is allowed and stripped of geo headers.
+	sameOriginHop := httptest.NewRequest(http.MethodGet, "https://chatgpt.com/backend-api/codex/responses?v=2", nil)
+	sameOriginHop.Header.Set("Accept-Language", "zh-CN")
+	require.NoError(t, openAIWSRedirectPolicy(sameOriginHop, []*http.Request{officialStart}))
+	require.Empty(t, headerValuesCI(sameOriginHop.Header, "Accept-Language"))
 }

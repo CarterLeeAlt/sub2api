@@ -10,6 +10,7 @@ import (
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/httpclient"
+	"github.com/google/uuid"
 )
 
 const openAICodexPATWhoamiURLDefault = "https://auth.openai.com/api/accounts/v1/user-auth-credential/whoami"
@@ -35,6 +36,10 @@ type openAICodexPATWhoamiResponse struct {
 // ValidateCodexPersonalAccessToken validates a Codex at-* token using the same
 // first-class PAT endpoint used by the Codex client.
 func (s *OpenAIOAuthService) ValidateCodexPersonalAccessToken(ctx context.Context, accessToken, proxyURL string) (*OpenAITokenInfo, error) {
+	return s.validateCodexPersonalAccessTokenWithScope(ctx, accessToken, proxyURL, "")
+}
+
+func (s *OpenAIOAuthService) validateCodexPersonalAccessTokenWithScope(ctx context.Context, accessToken, proxyURL, isolationKey string) (*OpenAITokenInfo, error) {
 	accessToken = strings.TrimSpace(accessToken)
 	if accessToken == "" {
 		return nil, infraerrors.New(http.StatusBadRequest, "OPENAI_CODEX_PAT_REQUIRED", "access token is required")
@@ -43,13 +48,24 @@ func (s *OpenAIOAuthService) ValidateCodexPersonalAccessToken(ctx context.Contex
 		return nil, infraerrors.New(http.StatusBadRequest, "OPENAI_CODEX_PAT_INVALID_PREFIX", "Codex personal access token must start with at-")
 	}
 
+	scope := strings.TrimSpace(isolationKey)
+	ephemeral := false
+	if scope == "" {
+		scope = "ephemeral:" + uuid.NewString()
+		ephemeral = true
+	}
 	client, err := httpclient.GetClient(httpclient.Options{
 		ProxyURL:              proxyURL,
 		Timeout:               20 * time.Second,
 		ResponseHeaderTimeout: 15 * time.Second,
+		IsolationKey:          scope,
+		DisallowRedirects:     true,
 	})
 	if err != nil {
 		return nil, infraerrors.Newf(http.StatusBadRequest, "OPENAI_CODEX_PAT_PROXY_INVALID", "invalid proxy configuration: %v", err)
+	}
+	if ephemeral {
+		defer client.CloseIdleConnections()
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, openAICodexPATWhoamiURL, nil)

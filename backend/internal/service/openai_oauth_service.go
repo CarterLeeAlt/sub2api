@@ -18,6 +18,7 @@ import (
 type OpenAIOAuthService struct {
 	accountRepo                AccountRepository
 	cacheInvalidator           TokenCacheInvalidator
+	refreshAPI                 *OAuthRefreshAPI
 	sessionStore               *openai.SessionStore
 	proxyRepo                  ProxyRepository
 	oauthClient                OpenAIOAuthClient
@@ -32,6 +33,11 @@ func NewOpenAIOAuthService(proxyRepo ProxyRepository, oauthClient OpenAIOAuthCli
 		proxyRepo:    proxyRepo,
 		oauthClient:  oauthClient,
 	}
+}
+
+// SetRefreshAPI 注入统一 OAuth 刷新 API，使手动刷新与后台/请求路径共用同一刷新锁与凭据重读逻辑。
+func (s *OpenAIOAuthService) SetRefreshAPI(api *OAuthRefreshAPI) {
+	s.refreshAPI = api
 }
 
 // SetPrivacyClientFactory 注入浏览器指纹客户端工厂，
@@ -487,6 +493,46 @@ func resolveChatGPTSubscriptionAccountID(tokenInfo *OpenAITokenInfo, orgID strin
 	return ""
 }
 
+// resolveStrictAccountProxyURL resolves the outbound proxy URL for an account.
+// If account.ProxyID == nil, it returns ("", nil) (direct egress).
+// If account.ProxyID != nil, it requires a valid preloaded Proxy or a successful
+// proxyRepo lookup and returns an error instead of silently downgrading to direct egress.
+func resolveStrictAccountProxyURL(ctx context.Context, proxyRepo ProxyRepository, account *Account) (string, error) {
+	if account == nil || account.ProxyID == nil {
+		return "", nil
+	}
+	if account.Proxy != nil {
+		if u := strings.TrimSpace(account.Proxy.URL()); u != "" {
+			return u, nil
+		}
+		return "", infraerrors.Newf(http.StatusBadGateway, "ACCOUNT_PROXY_UNAVAILABLE", "account %d proxy %d has empty URL", account.ID, *account.ProxyID)
+	}
+	if proxyRepo == nil {
+		return "", infraerrors.Newf(http.StatusBadGateway, "ACCOUNT_PROXY_UNAVAILABLE", "account %d requires proxy %d but proxy repository is unavailable", account.ID, *account.ProxyID)
+	}
+	proxy, err := proxyRepo.GetByID(ctx, *account.ProxyID)
+	if err != nil {
+		return "", infraerrors.Newf(http.StatusBadGateway, "ACCOUNT_PROXY_UNAVAILABLE", "account %d proxy %d lookup failed: %v", account.ID, *account.ProxyID, err)
+	}
+	if proxy == nil || strings.TrimSpace(proxy.URL()) == "" {
+		return "", infraerrors.Newf(http.StatusBadGateway, "ACCOUNT_PROXY_UNAVAILABLE", "account %d proxy %d not found", account.ID, *account.ProxyID)
+	}
+	return strings.TrimSpace(proxy.URL()), nil
+}
+
+func isOpenAIPrivacyEligible(account *Account) bool {
+	if account == nil || account.IsCredentialShadow() {
+		return false
+	}
+	if account.Platform != PlatformOpenAI || account.Type != AccountTypeOAuth {
+		return false
+	}
+	if account.IsOpenAIPersonalAccessToken() || account.IsOpenAIAgentIdentity() {
+		return false
+	}
+	return true
+}
+
 // RefreshAccountToken refreshes token for an OpenAI OAuth account
 func (s *OpenAIOAuthService) RefreshAccountToken(ctx context.Context, account *Account) (*OpenAITokenInfo, error) {
 	if account.Platform != PlatformOpenAI {
@@ -496,12 +542,9 @@ func (s *OpenAIOAuthService) RefreshAccountToken(ctx context.Context, account *A
 		return nil, infraerrors.New(http.StatusBadRequest, "OPENAI_OAUTH_INVALID_ACCOUNT_TYPE", "account is not an OAuth account")
 	}
 
-	var proxyURL string
-	if account.ProxyID != nil && s.proxyRepo != nil {
-		proxy, err := s.proxyRepo.GetByID(ctx, *account.ProxyID)
-		if err == nil && proxy != nil {
-			proxyURL = proxy.URL()
-		}
+	proxyURL, err := resolveStrictAccountProxyURL(ctx, s.proxyRepo, account)
+	if err != nil {
+		return nil, err
 	}
 
 	accessToken := account.GetCredential("access_token")
@@ -509,7 +552,11 @@ func (s *OpenAIOAuthService) RefreshAccountToken(ctx context.Context, account *A
 		if accessToken == "" {
 			return nil, infraerrors.New(http.StatusBadRequest, "OPENAI_CODEX_PAT_REQUIRED", "access token is required")
 		}
-		return s.ValidateCodexPersonalAccessToken(ctx, accessToken, proxyURL)
+		scope := ""
+		if account.ID > 0 {
+			scope = fmt.Sprintf("acct:%d", account.ID)
+		}
+		return s.validateCodexPersonalAccessTokenWithScope(ctx, accessToken, proxyURL, scope)
 	}
 
 	refreshToken := account.GetCredential("refresh_token")
@@ -545,8 +592,99 @@ func (s *OpenAIOAuthService) RefreshAccountToken(ctx context.Context, account *A
 	return s.refreshTokenWithAccount(ctx, refreshToken, proxyURL, clientID, account)
 }
 
+// WithAccountRefreshLock executes fn while holding the shared OpenAI OAuth
+// refresh lock so transactional callers (such as scoped admin key refresh)
+// acquire the refresh lock before any database row lock.
+func (s *OpenAIOAuthService) WithAccountRefreshLock(
+	ctx context.Context,
+	account *Account,
+	fn func(context.Context) (*Account, error),
+) (*Account, error) {
+	if s == nil || s.refreshAPI == nil || account == nil || account.ID <= 0 ||
+		account.Platform != PlatformOpenAI || account.Type != AccountTypeOAuth {
+		return fn(ctx)
+	}
+	executor := NewOpenAITokenRefresher(s, s.accountRepo)
+	const maxLockRetries = 4
+	wait := 80 * time.Millisecond
+	for attemptIdx := 0; attemptIdx <= maxLockRetries; attemptIdx++ {
+		res, lockHeld, err := s.refreshAPI.WithRefreshLock(ctx, account, executor, fn)
+		if err != nil {
+			return nil, err
+		}
+		if !lockHeld {
+			return res, nil
+		}
+		if attemptIdx == maxLockRetries {
+			return nil, infraerrors.Conflict("OPENAI_REFRESH_IN_PROGRESS", "账号正在刷新中，请稍后重试")
+		}
+		timer := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, ctx.Err()
+		case <-timer.C:
+		}
+		wait = min(wait*2, 500*time.Millisecond)
+	}
+	return nil, infraerrors.Conflict("OPENAI_REFRESH_IN_PROGRESS", "账号正在刷新中，请稍后重试")
+}
+
+// HasAccountRefreshLock reports whether ctx already holds the OpenAI OAuth
+// refresh lock for account.
+func (s *OpenAIOAuthService) HasAccountRefreshLock(ctx context.Context, account *Account) bool {
+	if s == nil || s.refreshAPI == nil || account == nil || account.ID <= 0 {
+		return false
+	}
+	executor := NewOpenAITokenRefresher(s, s.accountRepo)
+	return s.refreshAPI.HasHeldRefreshLock(ctx, account, executor)
+}
+
 // RefreshAndSaveAccountToken commits a manual refresh only for the credentials used to obtain it.
+// When refreshAPI is configured, it shares the same local + distributed lock and DB reread path as
+// background and request-path refreshes so rotating refresh tokens are never submitted concurrently.
 func (s *OpenAIOAuthService) RefreshAndSaveAccountToken(ctx context.Context, account *Account) (*Account, error) {
+	if s.refreshAPI != nil && account != nil && account.ID > 0 {
+		executor := NewOpenAITokenRefresher(s, s.accountRepo)
+		const maxLockRetries = 4
+		wait := 80 * time.Millisecond
+		for attemptIdx := 0; attemptIdx <= maxLockRetries; attemptIdx++ {
+			result, err := s.refreshAPI.ForceRefresh(ctx, account, executor)
+			if err != nil {
+				return nil, err
+			}
+			if result != nil && result.LockHeld {
+				if attemptIdx == maxLockRetries {
+					return nil, infraerrors.Conflict("OPENAI_REFRESH_IN_PROGRESS", "账号正在刷新中，请稍后重试")
+				}
+				timer := time.NewTimer(wait)
+				select {
+				case <-ctx.Done():
+					timer.Stop()
+					return nil, ctx.Err()
+				case <-timer.C:
+				}
+				wait = min(wait*2, 500*time.Millisecond)
+				continue
+			}
+			if result != nil && result.Superseded {
+				return nil, infraerrors.Conflict("OPENAI_REFRESH_SUPERSEDED", "账号授权已变更，已保留新凭据")
+			}
+			current := account
+			if result != nil && result.Account != nil {
+				current = result.Account
+			}
+			if result != nil && result.Refreshed && s.cacheInvalidator != nil {
+				AfterAccountCommit(ctx, func(committed context.Context) {
+					if err := s.cacheInvalidator.InvalidateToken(committed, current); err != nil {
+						slog.Warn("openai_refresh_token_cache_invalidation_failed", "account_id", current.ID, "error", err)
+					}
+				})
+			}
+			return current, nil
+		}
+	}
+
 	attempt := snapshotOAuthRefreshAccount(account)
 	info, err := s.RefreshAccountToken(ctx, attempt)
 	if err != nil {

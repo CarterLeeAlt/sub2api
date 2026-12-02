@@ -2,6 +2,7 @@ package service
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"maps"
 	"net"
@@ -24,10 +25,10 @@ var openAIGeoSensitiveHeaders = [...]string{
 	"forwarded",
 }
 
-func isOfficialOpenAIHost(host string) bool {
+func normalizeOfficialOpenAIHost(host string) string {
 	h := strings.TrimSpace(host)
 	if h == "" {
-		return false
+		return ""
 	}
 	if parsedHost, _, err := net.SplitHostPort(h); err == nil {
 		h = parsedHost
@@ -36,7 +37,14 @@ func isOfficialOpenAIHost(host string) bool {
 	if ascii, err := idna.Lookup.ToASCII(h); err == nil && ascii != "" {
 		h = ascii
 	}
-	h = strings.ToLower(strings.TrimSuffix(h, "."))
+	return strings.ToLower(strings.TrimSuffix(h, "."))
+}
+
+func isOfficialOpenAIHost(host string) bool {
+	h := normalizeOfficialOpenAIHost(host)
+	if h == "" {
+		return false
+	}
 	switch h {
 	case "chatgpt.com", "api.openai.com", "auth.openai.com":
 		return true
@@ -108,6 +116,54 @@ func sanitizeOfficialOpenAIHeadersForURL(targetURL string, h http.Header) {
 		return
 	}
 	stripOpenAIGeoHeaders(h)
+}
+
+func effectiveURLPort(u *url.URL) string {
+	if u == nil {
+		return ""
+	}
+	if port := strings.TrimSpace(u.Port()); port != "" {
+		return port
+	}
+	switch strings.ToLower(strings.TrimSpace(u.Scheme)) {
+	case "https", "wss":
+		return "443"
+	case "http", "ws":
+		return "80"
+	default:
+		return ""
+	}
+}
+
+func sameOfficialOpenAIOrigin(a, b *url.URL) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	return strings.EqualFold(strings.TrimSpace(a.Scheme), strings.TrimSpace(b.Scheme)) &&
+		normalizeOfficialOpenAIHost(a.Hostname()) == normalizeOfficialOpenAIHost(b.Hostname()) &&
+		effectiveURLPort(a) == effectiveURLPort(b)
+}
+
+// ValidateAndSanitizeOfficialOpenAIRedirectRequest enforces strict redirect
+// boundaries for official OpenAI endpoints (same-origin HTTPS only so Bearer
+// tokens and replayable 307/308 bodies cannot be redirected to another host or
+// downgraded to plaintext) and strips geo headers/fields on allowed hops.
+func ValidateAndSanitizeOfficialOpenAIRedirectRequest(req *http.Request, via []*http.Request) error {
+	if len(via) > 0 && req != nil && req.URL != nil {
+		prev := via[len(via)-1]
+		if prev != nil && isOfficialOpenAIRequest(prev) {
+			if !strings.EqualFold(req.URL.Scheme, "https") || !sameOfficialOpenAIOrigin(prev.URL, req.URL) {
+				return errors.New("refused cross-origin or insecure redirect from official OpenAI endpoint")
+			}
+		} else if via[0] != nil && isOfficialOpenAIRequest(via[0]) {
+			if !strings.EqualFold(req.URL.Scheme, "https") || !sameOfficialOpenAIOrigin(via[0].URL, req.URL) {
+				return errors.New("refused cross-origin or insecure redirect from official OpenAI endpoint")
+			}
+		} else if isOfficialOpenAIRequest(req) && req.Method != http.MethodGet && req.Method != http.MethodHead {
+			return errors.New("refused cross-boundary non-idempotent redirect to official OpenAI endpoint")
+		}
+	}
+	return SanitizeOfficialOpenAIRedirectRequest(req)
 }
 
 // SanitizeOfficialOpenAIRedirectRequest strips geo headers (and replayed JSON

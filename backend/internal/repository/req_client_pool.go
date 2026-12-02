@@ -36,7 +36,7 @@ var (
 )
 
 func buildNewReqClient(opts reqClientOptions) (*req.Client, error) {
-	client := req.C().SetTimeout(opts.Timeout).SetCookieJar(nil)
+	client := req.C().SetTimeout(opts.Timeout).SetCookieJar(nil).SetRedirectPolicy(req.NoRedirectPolicy())
 	if opts.ForceHTTP2 {
 		client = client.EnableForceHTTP2()
 	}
@@ -59,6 +59,8 @@ func buildNewReqClient(opts reqClientOptions) (*req.Client, error) {
 	}
 	if trimmed != "" {
 		client.SetProxyURL(trimmed)
+	} else {
+		client.SetProxy(nil)
 	}
 	return instrumentReqClient(client), nil
 }

@@ -12,7 +12,6 @@ func TestOpenAIWSProtocolResolver_Resolve(t *testing.T) {
 	baseCfg.Gateway.OpenAIWS.Enabled = true
 	baseCfg.Gateway.OpenAIWS.OAuthEnabled = true
 	baseCfg.Gateway.OpenAIWS.APIKeyEnabled = true
-	baseCfg.Gateway.OpenAIWS.ResponsesWebsockets = false
 	baseCfg.Gateway.OpenAIWS.ResponsesWebsocketsV2 = true
 
 	openAIOAuthEnabled := &Account{
@@ -55,14 +54,13 @@ func TestOpenAIWSProtocolResolver_Resolve(t *testing.T) {
 		require.Equal(t, "platform_not_openai", decision.Reason)
 	})
 
-	t.Run("v2关闭时回退v1", func(t *testing.T) {
+	t.Run("v2关闭时回退HTTP", func(t *testing.T) {
 		cfg := *baseCfg
 		cfg.Gateway.OpenAIWS.ResponsesWebsocketsV2 = false
-		cfg.Gateway.OpenAIWS.ResponsesWebsockets = true
 
 		decision := NewOpenAIWSProtocolResolver(&cfg).Resolve(openAIOAuthEnabled)
-		require.Equal(t, OpenAIUpstreamTransportResponsesWebsocket, decision.Transport)
-		require.Equal(t, "ws_v1_enabled", decision.Reason)
+		require.Equal(t, OpenAIUpstreamTransportHTTPSSE, decision.Transport)
+		require.Equal(t, "feature_disabled", decision.Reason)
 	})
 
 	t.Run("透传开关不影响WS协议判定", func(t *testing.T) {

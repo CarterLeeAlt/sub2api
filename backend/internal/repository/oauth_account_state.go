@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"sort"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/lib/pq"
 )
 
 // lockOpenAIQuotaCredentialOwner keeps a Spark parent's identity stable through
@@ -56,6 +58,13 @@ func (r *accountRepository) UpdateOAuthCredentialsIfUnchanged(ctx context.Contex
 			patch[key] = value
 		}
 	}
+	deletedKeys := make([]string, 0)
+	for key := range expected.Credentials {
+		if _, exists := credentials[key]; !exists {
+			deletedKeys = append(deletedKeys, key)
+		}
+	}
+	sort.Strings(deletedKeys)
 	identity, nulls, err := marshalOAuthCredentialIdentity(expected.Credentials)
 	if err != nil {
 		return false, err
@@ -69,7 +78,7 @@ func (r *accountRepository) UpdateOAuthCredentialsIfUnchanged(ctx context.Contex
 		key = service.ClaudeOAuthStateKey
 	}
 	result, err := r.sql.ExecContext(ctx, `WITH changed AS (
-	 UPDATE accounts SET credentials=credentials || $2::jsonb,
+	 UPDATE accounts SET credentials=(COALESCE(credentials,'{}'::jsonb) - $9::text[]) || $2::jsonb,
 	 temp_unschedulable_until=CASE WHEN extra->$7->>'kind'='auth_refresh_required'
 	   AND temp_unschedulable_reason='OAuth 401: ' || (extra->$7->>'message') THEN NULL ELSE temp_unschedulable_until END,
 	 temp_unschedulable_reason=CASE WHEN extra->$7->>'kind'='auth_refresh_required'
@@ -80,7 +89,7 @@ func (r *accountRepository) UpdateOAuthCredentialsIfUnchanged(ctx context.Contex
 	 AND ($8::jsonb || COALESCE(credentials,'{}'::jsonb)) @> $3::jsonb
 	 RETURNING id
 	) INSERT INTO scheduler_outbox(event_type,account_id,payload) SELECT 'account_changed',id,'{}'::jsonb FROM changed`,
-		expected.ID, string(payload), identity, expected.Platform, expected.Type, expected.ProxyID, key, nulls)
+		expected.ID, string(payload), identity, expected.Platform, expected.Type, expected.ProxyID, key, nulls, pq.Array(deletedKeys))
 	if err != nil {
 		return false, err
 	}

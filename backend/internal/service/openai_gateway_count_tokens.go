@@ -4,8 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -62,7 +62,11 @@ func (s *OpenAIGatewayService) ForwardResponsesInputTokens(
 	}
 
 	if shouldEstimateOpenAIInputTokensLocally(account) {
-		writeOpenAIResponsesInputTokensFallback(c, account, prepared, 0, "custom_relay")
+		reason := "custom_relay"
+		if shouldSkipOpenAIPlatformInputTokensUpstream(account) {
+			reason = "non_platform_auth"
+		}
+		writeOpenAIResponsesInputTokensFallback(c, account, prepared, 0, reason)
 		return nil
 	}
 
@@ -80,9 +84,10 @@ func (s *OpenAIGatewayService) ForwardResponsesInputTokens(
 		return fmt.Errorf("responses input_tokens: build upstream request: %w", err)
 	}
 
-	proxyURL := ""
-	if account.ProxyID != nil && account.Proxy != nil {
-		proxyURL = account.Proxy.URL()
+	proxyURL, err := resolveStrictAccountProxyURL(ctx, nil, account)
+	if err != nil {
+		writeOpenAIResponsesInputTokensError(c, http.StatusBadGateway, "upstream_error", "Account proxy is unavailable")
+		return fmt.Errorf("responses input_tokens: %w", err)
 	}
 	resp, err := s.doOpenAIUpstream(upstreamReq, proxyURL, account)
 	if err != nil {
@@ -93,9 +98,13 @@ func (s *OpenAIGatewayService) ForwardResponsesInputTokens(
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	respBody, err := io.ReadAll(resp.Body)
+	respBody, err := ReadUpstreamResponseBody(resp.Body, s.cfg, c, func(c *gin.Context) {
+		writeOpenAIResponsesInputTokensError(c, http.StatusBadGateway, "upstream_error", "Upstream response too large")
+	})
 	if err != nil {
-		writeOpenAIResponsesInputTokensError(c, http.StatusBadGateway, "upstream_error", "Failed to read response")
+		if !errors.Is(err, ErrUpstreamResponseBodyTooLarge) {
+			writeOpenAIResponsesInputTokensError(c, http.StatusBadGateway, "upstream_error", "Failed to read response")
+		}
 		return fmt.Errorf("responses input_tokens: read upstream response: %w", err)
 	}
 
@@ -150,12 +159,21 @@ func prepareNativeOpenAIInputTokensCountRequest(body []byte, account *Account) (
 	}, nil
 }
 
-func shouldEstimateOpenAIInputTokensLocally(account *Account) bool {
-	if account == nil || account.IsGrok() || account.RoutesProtocolByInbound() || account.Type == AccountTypeUpstream {
+// shouldSkipOpenAIPlatformInputTokensUpstream reports whether the account does not
+// hold a Platform API key capable of calling /v1/responses/input_tokens (for example
+// ChatGPT/Codex OAuth, PAT, Setup Token, Agent Identity, Grok, or upstream relays).
+// Estimating locally up front avoids sending repeated doomed 401/403 requests to
+// api.openai.com.
+func shouldSkipOpenAIPlatformInputTokensUpstream(account *Account) bool {
+	if account == nil || account.IsGrok() || account.RoutesProtocolByInbound() {
 		return true
 	}
-	if account.Type != AccountTypeAPIKey {
-		return false
+	return account.Type != AccountTypeAPIKey
+}
+
+func shouldEstimateOpenAIInputTokensLocally(account *Account) bool {
+	if shouldSkipOpenAIPlatformInputTokensUpstream(account) {
+		return true
 	}
 	rawBaseURL := strings.TrimSpace(account.GetCredential("base_url"))
 	if rawBaseURL == "" {
@@ -168,11 +186,8 @@ func shouldEstimateOpenAIInputTokensLocally(account *Account) bool {
 	return !strings.EqualFold(parsed.Hostname(), "api.openai.com")
 }
 
-func isOpenAIResponsesInputTokensUnsupported(account *Account, statusCode int, body []byte) bool {
-	if statusCode == http.StatusNotFound {
-		return true
-	}
-	return account != nil && account.Type == AccountTypeOAuth && isOpenAIOAuthInputTokensUnsupported(statusCode, body)
+func isOpenAIResponsesInputTokensUnsupported(_ *Account, statusCode int, _ []byte) bool {
+	return statusCode == http.StatusNotFound
 }
 
 func writeOpenAIResponsesInputTokensFallback(c *gin.Context, account *Account, prepared *openAIInputTokensCountPrepared, statusCode int, reason string) {
@@ -294,6 +309,11 @@ func (s *OpenAIGatewayService) ForwardCountTokensAsAnthropic(
 		return err
 	}
 
+	if shouldSkipOpenAIPlatformInputTokensUpstream(account) {
+		writeOpenAIOAuthInputTokensFallback(c, account, prepared, 0)
+		return nil
+	}
+
 	upstreamBody, err := marshalOpenAIUpstreamJSON(prepared.Request)
 	if err != nil {
 		writeAnthropicCountTokensError(c, http.StatusInternalServerError, "api_error", "Failed to build request")
@@ -321,9 +341,10 @@ func (s *OpenAIGatewayService) ForwardCountTokensAsAnthropic(
 		return fmt.Errorf("build input_tokens request: %w", err)
 	}
 
-	proxyURL := ""
-	if account.ProxyID != nil && account.Proxy != nil {
-		proxyURL = account.Proxy.URL()
+	proxyURL, err := resolveStrictAccountProxyURL(ctx, nil, account)
+	if err != nil {
+		writeAnthropicCountTokensError(c, http.StatusBadGateway, "upstream_error", "Account proxy is unavailable")
+		return fmt.Errorf("openai input_tokens: %w", err)
 	}
 	resp, err := s.doOpenAIUpstream(upstreamReq, proxyURL, account)
 	if err != nil {
@@ -334,18 +355,18 @@ func (s *OpenAIGatewayService) ForwardCountTokensAsAnthropic(
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	respBody, err := io.ReadAll(resp.Body)
+	respBody, err := ReadUpstreamResponseBody(resp.Body, s.cfg, c, func(c *gin.Context) {
+		writeAnthropicCountTokensError(c, http.StatusBadGateway, "upstream_error", "Upstream response too large")
+	})
 	if err != nil {
-		writeAnthropicCountTokensError(c, http.StatusBadGateway, "upstream_error", "Failed to read response")
+		if !errors.Is(err, ErrUpstreamResponseBodyTooLarge) {
+			writeAnthropicCountTokensError(c, http.StatusBadGateway, "upstream_error", "Failed to read response")
+		}
 		return fmt.Errorf("read input_tokens response: %w", err)
 	}
 
 	if resp.StatusCode >= 400 {
 		upstreamMsg := sanitizeUpstreamErrorMessage(strings.TrimSpace(extractUpstreamErrorMessage(respBody)))
-		if account.Type == AccountTypeOAuth && isOpenAIOAuthInputTokensUnsupported(resp.StatusCode, respBody) {
-			writeOpenAIOAuthInputTokensFallback(c, account, prepared, resp.StatusCode)
-			return nil
-		}
 
 		if s.rateLimitService != nil {
 			s.rateLimitService.HandleUpstreamError(ctx, account, resp.StatusCode, resp.Header, respBody, prepared.UpstreamModel)
@@ -532,42 +553,6 @@ func writeOpenAIOAuthInputTokensFallback(c *gin.Context, account *Account, prepa
 	c.JSON(http.StatusOK, gin.H{
 		"input_tokens": estimated,
 	})
-}
-
-func isOpenAIOAuthInputTokensUnsupported(statusCode int, body []byte) bool {
-	switch statusCode {
-	case http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound:
-	default:
-		return false
-	}
-
-	bodyLower := strings.ToLower(string(body))
-	msg := strings.ToLower(strings.TrimSpace(extractUpstreamErrorMessage(body)))
-	code := strings.ToLower(strings.TrimSpace(extractUpstreamErrorCode(body)))
-
-	if code == "missing_scope" ||
-		strings.Contains(bodyLower, "api.responses.write") ||
-		strings.Contains(bodyLower, "missing scopes") ||
-		strings.Contains(bodyLower, "insufficient_scope") {
-		return true
-	}
-
-	if statusCode == http.StatusNotFound && isOpenAIInputTokensUnsupported(statusCode, body) {
-		return true
-	}
-
-	// OAuth's platform endpoint can be blocked by an upstream proxy before it
-	// reaches the API and return an HTML 403 page without a structured error.
-	// Treat that endpoint-level response like the other unsupported cases so
-	// count_tokens remains a local, non-health-affecting convenience request.
-	if statusCode == http.StatusForbidden && isHTMLResponse(body) {
-		return true
-	}
-
-	return strings.Contains(msg, "input_tokens") &&
-		(strings.Contains(msg, "not found") ||
-			strings.Contains(msg, "not supported") ||
-			strings.Contains(msg, "unsupported"))
 }
 
 func isHTMLResponse(body []byte) bool {

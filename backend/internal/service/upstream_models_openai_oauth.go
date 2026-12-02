@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/httpclient"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 )
@@ -39,47 +40,64 @@ func (s *AccountTestService) fetchOpenAIOAuthUpstreamModels(ctx context.Context,
 	if err != nil {
 		return nil, nil, newUpstreamModelSyncConfigError("Failed to resolve OpenAI OAuth credentials", err)
 	}
-	entries, body, err := s.fetchOpenAICodexManifestEntries(ctx, account, owner)
+	entries, body, resolvedOwner, err := s.fetchOpenAICodexManifestEntriesWithIdentity(ctx, account, owner)
 	if err != nil {
 		return nil, nil, err
+	}
+	if resolvedOwner != nil {
+		owner = resolvedOwner
 	}
 	models, _, err := resolveOAuthCatalogModels(owner, entries, officialImageModels.Load())
 	return models, body, err
 }
 
 func (s *AccountTestService) fetchOpenAICodexManifestEntries(ctx context.Context, account, credentialAccount *Account) ([]openAICodexManifestModel, []byte, error) {
+	entries, body, _, err := s.fetchOpenAICodexManifestEntriesWithIdentity(ctx, account, credentialAccount)
+	return entries, body, err
+}
+
+func (s *AccountTestService) fetchOpenAICodexManifestEntriesWithIdentity(ctx context.Context, account, credentialAccount *Account) ([]openAICodexManifestModel, []byte, *Account, error) {
 	if credentialAccount == nil || !credentialAccount.IsOpenAIOAuth() {
-		return nil, nil, newUpstreamModelSyncUnsupportedError("OpenAI OAuth credentials are required for Codex model sync", nil)
-	}
-	if !credentialAccount.IsOpenAIAgentIdentity() && strings.TrimSpace(credentialAccount.GetOpenAIAccessToken()) == "" {
-		return nil, nil, newUpstreamModelSyncConfigError("No OpenAI access token is available", nil)
+		return nil, nil, credentialAccount, newUpstreamModelSyncUnsupportedError("OpenAI OAuth credentials are required for Codex model sync", nil)
 	}
 
 	var body []byte
 	if s.httpUpstream != nil {
-		req, err := s.buildOpenAIOAuthUpstreamModelsRequest(ctx, account)
-		if err != nil {
-			return nil, nil, err
+		preOutbound := resolveEffectiveOpenAIOutboundAccount(account, credentialAccount)
+		if _, preProxyErr := resolveStrictAccountProxyURL(ctx, nil, preOutbound); preProxyErr != nil {
+			return nil, nil, credentialAccount, newUpstreamModelSyncUpstreamError("Account proxy is unavailable", preProxyErr)
 		}
-		resp, err := s.doUpstreamModelsRequest(req, upstreamModelsProxyURL(account), account)
+		req, resolvedAccount, err := s.buildOpenAIOAuthUpstreamModelsRequestWithIdentity(ctx, account)
 		if err != nil {
-			return nil, nil, newUpstreamModelSyncUpstreamError("Failed to request upstream model list", err)
+			return nil, nil, credentialAccount, err
+		}
+		if resolvedAccount != nil {
+			credentialAccount = resolvedAccount
+		}
+		outboundAccount := resolveEffectiveOpenAIOutboundAccount(account, credentialAccount)
+		proxyURL, proxyErr := resolveStrictAccountProxyURL(ctx, nil, outboundAccount)
+		if proxyErr != nil {
+			return nil, nil, credentialAccount, newUpstreamModelSyncUpstreamError("Account proxy is unavailable", proxyErr)
+		}
+		resp, err := s.doUpstreamModelsRequest(req, proxyURL, outboundAccount)
+		if err != nil {
+			return nil, nil, credentialAccount, newUpstreamModelSyncUpstreamError("Failed to request upstream model list", err)
 		}
 		defer func() { _ = resp.Body.Close() }()
 		if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
 			errorBody, readErr := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
 			if readErr != nil {
-				return nil, nil, newUpstreamModelSyncUpstreamError("Failed to read upstream error", readErr)
+				return nil, nil, credentialAccount, newUpstreamModelSyncUpstreamError("Failed to read upstream error", readErr)
 			}
 			if credentialAccount.IsOpenAIAgentIdentity() && !agentIdentityTaskRecoveryWasTried(ctx) && isAgentIdentityTaskInvalidHTTPResponse(resp.StatusCode, errorBody) {
 				_ = resp.Body.Close()
 				if err := ensureAgentIdentityTaskForAccount(ctx, s.accountRepo, s.agentIdentityWS, &s.agentIdentityTaskMu, credentialAccount, credentialAccount.GetCredential("task_id")); err != nil {
-					return nil, nil, newUpstreamModelSyncUpstreamError("Failed to renew Agent Identity task", err)
+					return nil, nil, credentialAccount, newUpstreamModelSyncUpstreamError("Failed to renew Agent Identity task", err)
 				}
-				return s.fetchOpenAICodexManifestEntries(markAgentIdentityTaskRecoveryTried(ctx), account, credentialAccount)
+				return s.fetchOpenAICodexManifestEntriesWithIdentity(markAgentIdentityTaskRecoveryTried(ctx), account, credentialAccount)
 			}
 			_ = observeOpenAIUpstreamResponse(ctx, s.accountRepo, credentialAccount, "models", resp.StatusCode, errorBody)
-			return nil, nil, &UpstreamModelSyncError{
+			return nil, nil, credentialAccount, &UpstreamModelSyncError{
 				Kind:       UpstreamModelSyncErrorUpstream,
 				Message:    fmt.Sprintf("Upstream model list request failed with HTTP %d", resp.StatusCode),
 				StatusCode: resp.StatusCode,
@@ -89,10 +107,10 @@ func (s *AccountTestService) fetchOpenAICodexManifestEntries(ctx context.Context
 		bodyLimit := resolveModelsListReadLimit(s.cfg)
 		body, err = io.ReadAll(io.LimitReader(resp.Body, bodyLimit+1))
 		if err != nil {
-			return nil, nil, newUpstreamModelSyncUpstreamError("Failed to read upstream model list", err)
+			return nil, nil, credentialAccount, newUpstreamModelSyncUpstreamError("Failed to read upstream model list", err)
 		}
 		if int64(len(body)) > bodyLimit {
-			return nil, nil, newUpstreamModelSyncUpstreamError("Upstream model list response is too large", fmt.Errorf("response exceeds %d bytes", bodyLimit))
+			return nil, nil, credentialAccount, newUpstreamModelSyncUpstreamError("Upstream model list response is too large", fmt.Errorf("response exceeds %d bytes", bodyLimit))
 		}
 		_ = observeOpenAIUpstreamResponse(ctx, s.accountRepo, credentialAccount, "models", http.StatusOK, nil)
 	} else {
@@ -107,11 +125,18 @@ func (s *AccountTestService) fetchOpenAICodexManifestEntries(ctx context.Context
 		// only ship to >= 0.153.0), so pinning the compiled constant would freeze the
 		// synced catalog at whatever models shipped with that historical version.
 		// Transport errors are classified here with the request's credential owner.
-		gateway := &OpenAIGatewayService{accountRepo: s.accountRepo}
+		gateway := s.openaiGatewayService
+		if gateway == nil {
+			gateway = &OpenAIGatewayService{accountRepo: s.accountRepo}
+		}
 		var manifest *OpenAIModelsResponse
 		err := httpclient.RetryRead(ctx, 15*time.Second, func(attemptCtx context.Context) (int, http.Header, error) {
+			var resolvedCred *Account
 			var fetchErr error
-			manifest, fetchErr = gateway.FetchCodexModelsManifest(attemptCtx, account, "", "")
+			manifest, resolvedCred, fetchErr = gateway.fetchCodexModelsManifestWithIdentity(attemptCtx, account, "", "")
+			if resolvedCred != nil {
+				credentialAccount = resolvedCred
+			}
 			if fetchErr == nil {
 				return http.StatusOK, nil, nil
 			}
@@ -122,27 +147,30 @@ func (s *AccountTestService) fetchOpenAICodexManifestEntries(ctx context.Context
 			return http.StatusBadRequest, nil, fetchErr
 		})
 		if err != nil {
+			if infraerrors.Reason(err) == "OPENAI_CODEX_MODELS_TOKEN_MISSING" {
+				return nil, nil, credentialAccount, newUpstreamModelSyncConfigError("No OpenAI access token is available", err)
+			}
 			var upstreamErr *codexModelsManifestUpstreamError
 			if errors.As(err, &upstreamErr) {
 				_ = observeOpenAIUpstreamResponse(ctx, s.accountRepo, credentialAccount, "models", upstreamErr.statusCode, upstreamErr.body)
 			}
-			return nil, nil, newUpstreamModelSyncUpstreamError("Failed to fetch OpenAI Codex model list", err)
+			return nil, nil, credentialAccount, newUpstreamModelSyncUpstreamError("Failed to fetch OpenAI Codex model list", err)
 		}
 		if manifest == nil || len(manifest.Body) == 0 {
-			return nil, nil, newUpstreamModelSyncUpstreamError("Upstream returned no supported models", nil)
+			return nil, nil, credentialAccount, newUpstreamModelSyncUpstreamError("Upstream returned no supported models", nil)
 		}
 		body = manifest.Body
 		_ = observeOpenAIUpstreamResponse(ctx, s.accountRepo, credentialAccount, "models", http.StatusOK, nil)
 	}
 
 	if len(body) == 0 {
-		return nil, nil, newUpstreamModelSyncUpstreamError("Upstream returned no supported models", nil)
+		return nil, nil, credentialAccount, newUpstreamModelSyncUpstreamError("Upstream returned no supported models", nil)
 	}
 	manifestModels, err := parseOpenAICodexManifestModels(body)
 	if err != nil {
-		return nil, nil, newUpstreamModelSyncUpstreamError("OpenAI Codex model list response was not valid JSON", err)
+		return nil, nil, credentialAccount, newUpstreamModelSyncUpstreamError("OpenAI Codex model list response was not valid JSON", err)
 	}
-	return manifestModels, body, nil
+	return manifestModels, body, credentialAccount, nil
 }
 
 func resolveOAuthCatalogModels(account *Account, manifestModels []openAICodexManifestModel, spec *imageSpecSnapshot) ([]string, bool, error) {

@@ -58,7 +58,9 @@ func classifyOpenAIUpstreamHealth(account *Account, source string, status int, b
 	if account == nil || !account.IsOpenAIOAuth() || account.IsOpenAIAgentIdentity() {
 		return state
 	}
-	if isOpenAIHTTPUpstreamAccessStateError(status, "", body) || (status == 401 && (code == "token_invalidated" || code == "token_revoked" || gjson.GetBytes(body, "detail").String() == "Unauthorized" || strings.Contains(strings.ToLower(message), "invalidated oauth token"))) {
+	explicitAuthInvalid := isOpenAIHTTPUpstreamAccessStateError(status, "", body) ||
+		(status == 401 && (code == "token_invalidated" || code == "token_revoked" || strings.Contains(strings.ToLower(message), "invalidated oauth token")))
+	if explicitAuthInvalid || (status == 401 && source != "reset_credits" && gjson.GetBytes(body, "detail").String() == "Unauthorized") {
 		state.Kind = "auth_invalid"
 	} else if status == 401 {
 		if source == "reset_credits" {

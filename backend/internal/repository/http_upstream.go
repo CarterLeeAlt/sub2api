@@ -717,7 +717,7 @@ func (s *httpUpstreamService) openAIGeoRedirectChecker(req *http.Request, via []
 	if len(via) >= 10 {
 		return errors.New("stopped after 10 redirects")
 	}
-	return service.SanitizeOfficialOpenAIRedirectRequest(req)
+	return service.ValidateAndSanitizeOfficialOpenAIRedirectRequest(req, via)
 }
 
 func (s *httpUpstreamService) redirectChecker(req *http.Request, via []*http.Request) error {
@@ -727,7 +727,7 @@ func (s *httpUpstreamService) redirectChecker(req *http.Request, via []*http.Req
 	if err := s.validateRequestHost(req); err != nil {
 		return err
 	}
-	return service.SanitizeOfficialOpenAIRedirectRequest(req)
+	return service.ValidateAndSanitizeOfficialOpenAIRedirectRequest(req, via)
 }
 
 // acquireClient 获取或创建客户端，并标记为进行中请求
