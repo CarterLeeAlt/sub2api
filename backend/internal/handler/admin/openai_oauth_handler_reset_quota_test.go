@@ -25,6 +25,9 @@ type openAIQuotaWorkflowStub struct {
 	creditsCacheErr    error
 	creditsCacheCalls  int
 	cachedCreditsUsage *service.OpenAIQuotaUsage
+	whamCacheErr       error
+	whamCacheCalls     int
+	cachedWhamUsage    *service.OpenAIQuotaUsage
 
 	resetCalls int
 	queryCalls int
@@ -61,6 +64,12 @@ func (s *openAIQuotaWorkflowStub) CachePostResetSnapshot(ctx context.Context, _ 
 	s.cacheCalls++
 	s.cacheCtxErr = ctx.Err()
 	return s.cacheErr
+}
+
+func (s *openAIQuotaWorkflowStub) CacheWhamWindowsSnapshot(_ context.Context, _ int64, usage *service.OpenAIQuotaUsage) error {
+	s.whamCacheCalls++
+	s.cachedWhamUsage = usage
+	return s.whamCacheErr
 }
 
 type openAIAccountStateRecovererStub struct {
@@ -248,13 +257,13 @@ func TestOpenAIResetQuota_RecoveryFailureStopsWorkflow(t *testing.T) {
 	require.Equal(t, http.StatusOK, status)
 	require.Equal(t, service.OpenAIQuotaResetWarningAccountRecoveryFailed, envelope.Data.WarningCode)
 	require.False(t, envelope.Data.AccountStateRecovered)
-	require.False(t, envelope.Data.CacheRefreshed)
-	require.Nil(t, envelope.Data.Quota)
-	require.Nil(t, envelope.Data.Account)
+	require.True(t, envelope.Data.CacheRefreshed)
+	require.NotNil(t, envelope.Data.Quota)
+	require.NotNil(t, envelope.Data.Account)
 	require.Equal(t, 1, recoverer.calls)
-	require.Zero(t, quota.queryCalls)
-	require.Zero(t, quota.cacheCalls)
-	require.Zero(t, adminService.calls)
+	require.Equal(t, 1, quota.queryCalls)
+	require.Equal(t, 1, quota.cacheCalls)
+	require.Equal(t, 1, adminService.calls)
 }
 
 func TestOpenAIResetQuota_MissingRecovererReportsRecoveryFailure(t *testing.T) {
@@ -270,8 +279,10 @@ func TestOpenAIResetQuota_MissingRecovererReportsRecoveryFailure(t *testing.T) {
 	require.Equal(t, http.StatusOK, status)
 	require.Equal(t, service.OpenAIQuotaResetWarningAccountRecoveryFailed, envelope.Data.WarningCode)
 	require.False(t, envelope.Data.AccountStateRecovered)
-	require.Zero(t, quota.queryCalls)
-	require.Zero(t, adminService.calls)
+	require.True(t, envelope.Data.CacheRefreshed)
+	require.Equal(t, 1, quota.queryCalls)
+	require.Equal(t, 1, quota.cacheCalls)
+	require.Equal(t, 1, adminService.calls)
 }
 
 // A failed cache refresh must not hide the recovered account row: the operator
@@ -458,6 +469,8 @@ func TestOpenAIRefreshQuota_CreditsPersistIndependently(t *testing.T) {
 			require.Equal(t, quota.queryResult.Credits, envelope.Data.Credits)
 			require.Equal(t, quota.queryResult, quota.cachedCreditsUsage)
 			require.Equal(t, 1, quota.creditsCacheCalls)
+			require.Equal(t, 1, quota.whamCacheCalls)
+			require.Equal(t, quota.queryResult, quota.cachedWhamUsage)
 			require.Zero(t, quota.resetCalls)
 		})
 	}

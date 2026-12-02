@@ -1157,14 +1157,19 @@ const requestParentBatchUsage = (options?: { force?: boolean; invalidateCache?: 
   props.requestBatchedUsage?.(props.account, options)
 }
 
+let usageRequestSeq = 0
+let loadRequestSeq = 0
+let activeRequestSeq = 0
+
 const syncManagedUsageState = () => {
   if (!isBatchManaged.value) return
+  usageRequestSeq++
   usageInfo.value = props.batchedUsage ?? null
   error.value = props.batchedUsageError ?? null
   loading.value = props.batchedUsageLoading === true
 }
 
-const refreshAccountStateAfterUsage = async () => {
+const refreshAccountStateAfterUsage = async (reqSeq: number) => {
   const quota429State = props.account.extra?.openai_codex_rate_limit_state as
     | Record<string, unknown>
     | undefined
@@ -1173,9 +1178,18 @@ const refreshAccountStateAfterUsage = async () => {
   )
   if (props.account.platform !== 'openai' && !props.account.temp_unschedulable_until && !hasRecoverableQuota429) return
   const accountID = props.account.id
+  const refreshKey = usageRefreshKey.value
   try {
     const updated = await adminAPI.accounts.getById(accountID)
-    if (updated?.id !== accountID || props.account.id !== accountID) return
+    if (
+      unmounted.value ||
+      updated?.id !== accountID ||
+      props.account.id !== accountID ||
+      reqSeq !== usageRequestSeq ||
+      usageRefreshKey.value !== refreshKey
+    ) {
+      return
+    }
     const previousHealth = props.account.extra?.openai_upstream_health as { kind?: string; message?: string } | undefined
     const nextHealth = updated.extra?.openai_upstream_health as { kind?: string; message?: string } | undefined
     const stateChanged = updated.status !== props.account.status || updated.error_message !== props.account.error_message ||
@@ -1208,27 +1222,40 @@ const loadUsage = async (options?: { source?: 'passive' | 'active'; bypassCache?
     }
   }
 
+  const accountID = props.account.id
+  const refreshKey = usageRefreshKey.value
+  const reqSeq = ++usageRequestSeq
+  const myLoadSeq = ++loadRequestSeq
   loading.value = true
   error.value = null
-  const refreshKey = usageRefreshKey.value
 
   try {
-		const fetchFn = () => options?.source
-			? adminAPI.accounts.getUsage(props.account.id, options.source, options.bypassCache === true)
-			: adminAPI.accounts.getUsage(props.account.id)
+    const fetchFn = () => (options?.source || options?.bypassCache === true)
+      ? adminAPI.accounts.getUsage(accountID, options?.source, options?.bypassCache === true)
+      : adminAPI.accounts.getUsage(accountID)
     const result = await enqueueUsageRequest(props.account, fetchFn)
-    if (!unmounted.value) {
-      usageInfo.value = result
-      _usageCache.set(props.account.id, { data: result, ts: Date.now(), refreshKey })
+    if (
+      unmounted.value ||
+      props.account.id !== accountID ||
+      reqSeq !== usageRequestSeq ||
+      usageRefreshKey.value !== refreshKey
+    ) {
+      return
     }
+    usageInfo.value = result
+    _usageCache.set(accountID, { data: result, ts: Date.now(), refreshKey })
   } catch (e: any) {
-    if (!unmounted.value) {
+    if (!unmounted.value && props.account.id === accountID && reqSeq === usageRequestSeq) {
       error.value = t('common.error')
       console.error('Failed to load usage:', e)
     }
   } finally {
-    await refreshAccountStateAfterUsage()
-    if (!unmounted.value) loading.value = false
+    if (!unmounted.value && props.account.id === accountID && reqSeq === usageRequestSeq) {
+      await refreshAccountStateAfterUsage(reqSeq)
+    }
+    if (!unmounted.value && myLoadSeq === loadRequestSeq) {
+      loading.value = false
+    }
   }
 }
 
@@ -1285,20 +1312,31 @@ const attachVisibilityObserver = () => {
 const loadActiveUsage = async () => {
   const accountID = props.account.id
   const refreshKey = usageRefreshKey.value
+  const reqSeq = ++usageRequestSeq
+  const myActiveSeq = ++activeRequestSeq
   activeQueryLoading.value = true
   error.value = null
   try {
     const result = await adminAPI.accounts.getUsage(accountID, 'active', true)
-    if (unmounted.value || props.account.id !== accountID) return
+    if (
+      unmounted.value ||
+      props.account.id !== accountID ||
+      reqSeq !== usageRequestSeq ||
+      usageRefreshKey.value !== refreshKey
+    ) {
+      return
+    }
     usageInfo.value = result
     _usageCache.set(accountID, { data: result, ts: Date.now(), refreshKey })
   } catch (e: any) {
-    if (unmounted.value || props.account.id !== accountID) return
+    if (unmounted.value || props.account.id !== accountID || reqSeq !== usageRequestSeq) return
     error.value = e?.message || t('common.error')
     console.error('Failed to load active usage:', e)
   } finally {
-    if (!unmounted.value && props.account.id === accountID) {
-      await refreshAccountStateAfterUsage()
+    if (!unmounted.value && props.account.id === accountID && reqSeq === usageRequestSeq) {
+      await refreshAccountStateAfterUsage(reqSeq)
+    }
+    if (!unmounted.value && myActiveSeq === activeRequestSeq) {
       activeQueryLoading.value = false
     }
   }
@@ -1464,6 +1502,7 @@ watch(
 
 watch(usageRefreshKey, (nextKey, prevKey) => {
   if (!prevKey || nextKey === prevKey) return
+  usageRequestSeq++
   if (!shouldFetchUsage.value) return
 
   if (isBatchManaged.value) {

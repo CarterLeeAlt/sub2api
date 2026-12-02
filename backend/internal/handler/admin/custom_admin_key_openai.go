@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"context"
 	"strconv"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
@@ -95,6 +96,11 @@ func (h *OpenAIOAuthHandler) scopedOpenAIQuota(c *gin.Context, refresh bool) {
 		return
 	}
 	result := openAIQuotaRefreshResponse{OpenAIQuotaUsage: *safe}
+	if windowCacher, ok := h.quotaService.(interface {
+		CacheWhamWindowsSnapshot(ctx context.Context, accountID int64, usage *service.OpenAIQuotaUsage) error
+	}); ok {
+		result.WindowsCachePersisted = windowCacher.CacheWhamWindowsSnapshot(c.Request.Context(), id, u) == nil
+	}
 	result.CreditsCachePersisted = h.quotaService.CacheCreditsSnapshot(c.Request.Context(), id, safe) == nil
 	result.CachePersisted = h.quotaService.CacheResetCreditsSnapshot(c.Request.Context(), id, u) == nil
 	response.Success(c, result)

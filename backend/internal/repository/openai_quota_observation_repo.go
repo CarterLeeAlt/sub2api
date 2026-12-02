@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -34,6 +35,50 @@ func insertOpenAIQuotaObservations(ctx context.Context, exec sqlExecutor, identi
 		// JSON 中也使用统一时区，数据库驱动的会话时区不能制造同代冲突。
 		observation.QueryStarted, observation.QueryEnded = observation.QueryStarted.UTC(), observation.QueryEnded.UTC()
 		observation.PeriodStart, observation.ResetAt = observation.PeriodStart.UTC(), observation.ResetAt.UTC()
+		// 连续空闲滑窗（已验证 0% 且 reset_at 随墙钟前移）不重复落表，避免无意义行刷屏与分段碎片化。
+		// 仅与严格更早（query_ended < $6）的同态空闲滑窗样本比较，确保同代重复提交仍进入 ON CONFLICT 校验，
+		// 重置标记变更或区间内存在真实消耗时绝不跳过。
+		if observation.Verified && service.IsOpenAIQuotaObservationIdleSliding(observation) {
+			generation := observation.QueryEnded.UTC().Format(time.RFC3339Nano)
+			creditMarker := observation.ResetMarker
+			if idx := strings.IndexByte(creditMarker, '/'); idx >= 0 {
+				creditMarker = creditMarker[:idx]
+			}
+			var skipIdle bool
+			err := scanSingleRow(ctx, exec, `SELECT COALESCE((
+				SELECT COALESCE((reading->>'present')::boolean, FALSE)
+					AND COALESCE((reading->>'verified')::boolean, FALSE)
+					AND COALESCE((reading->>'used_percent')::float8, -1) = 0
+					AND reading->>'plan' = $4
+					AND reading->>'window_seconds' = $5
+					AND split_part(COALESCE(reading->>'reset_marker', ''), '/', 1) = $11
+					AND EXTRACT(EPOCH FROM (reset_at - query_ended)) >= ($9::float8 - 60)
+					AND EXTRACT(EPOCH FROM (reset_at - query_ended)) <= ($9::float8 + 60)
+					AND cost_usd = 0 AND requests = 0
+					AND NOT EXISTS (
+						SELECT 1 FROM openai_quota_observations same
+						WHERE same.member_identity = $1 AND same.pool = $2
+							AND same.window_kind = $3 AND same.generation = $10
+					)
+					AND NOT EXISTS (
+						SELECT 1 FROM openai_consumption c
+						WHERE c.member_identity = $1 AND c.pool = $2
+							AND c.completed_at >= $7 AND c.completed_at <= $8
+					)
+				FROM openai_quota_observations
+				WHERE member_identity=$1 AND pool=$2 AND window_kind=$3 AND query_ended < $6
+				ORDER BY query_ended DESC LIMIT 1
+			), FALSE)`, []any{observation.MemberIdentity, observation.Pool, observation.Window,
+				observation.Plan, fmt.Sprint(observation.WindowSeconds), observation.QueryEnded,
+				observation.PeriodStart, observation.QueryStarted, observation.WindowSeconds,
+				generation, creditMarker}, &skipIdle)
+			if err != nil && err != sql.ErrNoRows {
+				return err
+			}
+			if skipIdle {
+				continue
+			}
+		}
 		// 成员锁内先锚定边界再累计费用，避免整数秒倒计时把首单反复移出累计。
 		var periodStart, resetAt time.Time
 		err := scanSingleRow(ctx, exec, `SELECT period_start,reset_at FROM openai_quota_observations

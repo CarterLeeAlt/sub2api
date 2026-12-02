@@ -3275,7 +3275,9 @@ func (r *accountRepository) UpdateOpenAICodexWhamSnapshotIfNewer(
 		return false, err
 	}
 	var weeklyReset *service.OpenAIWeeklyReset
-	if _, hasWeek := updates["codex_wham_7d_window_present"]; hasWeek {
+	_, hasWeek := updates["codex_wham_7d_window_present"]
+	_, hasFive := updates["codex_wham_5h_window_present"]
+	if hasWeek || hasFive {
 		row, err := client.Account.Query().Where(dbaccount.IDEQ(id), dbaccount.DeletedAtIsNil()).Select(dbaccount.FieldExtra).ForUpdate().Only(ctx)
 		if dbent.IsNotFound(err) {
 			return false, nil

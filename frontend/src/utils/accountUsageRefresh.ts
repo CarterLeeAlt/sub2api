@@ -41,14 +41,25 @@ export const buildOpenAIUsageRefreshKey = (account: Pick<Account, 'id' | 'platfo
     account.last_used_at,
     account.rate_limit_reset_at,
     extra.codex_usage_updated_at,
+    extra.codex_wham_usage_updated_at,
+    extra.codex_wham_5h_window_present,
+    extra.codex_wham_7d_window_present,
     extra.codex_5h_used_percent,
+    extra.codex_wham_5h_used_percent,
     extra.codex_5h_reset_at,
+    extra.codex_wham_5h_reset_at,
     extra.codex_5h_reset_after_seconds,
     extra.codex_5h_window_minutes,
+    extra.codex_wham_5h_period_start,
     extra.codex_7d_used_percent,
+    extra.codex_wham_7d_used_percent,
     extra.codex_7d_reset_at,
+    extra.codex_wham_7d_reset_at,
     extra.codex_7d_reset_after_seconds,
-    extra.codex_7d_window_minutes
+    extra.codex_7d_window_minutes,
+    extra.codex_wham_7d_period_start,
+    extra.codex_wham_credit_redeemed_at,
+    extra.codex_wham_credit_reset_windows
   ].map(normalizeUsageRefreshValue).join('|')
 }
 

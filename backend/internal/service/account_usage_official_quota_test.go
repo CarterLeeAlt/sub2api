@@ -65,7 +65,8 @@ func TestAccountUsageOfficialQuotaUsesMemberPoolAndRetainedLedger(t *testing.T) 
 			account := parent
 			account.Extra = map[string]any{codexWhamPresenceSchemaKey: codexWhamPresenceSchemaV1, codexWhamUsageUpdatedAtKey: formatCodexWhamSnapshotGeneration(now), codexWham5hWindowPresentKey: fiveHourPresent, codexWham7dWindowPresentKey: sevenDayPresent, codexWham5hUsedPercentKey: 20.0, codexWham7dUsedPercentKey: 60.0, "codex_wham_5h_reset_at": now.Add(time.Hour).Format(time.RFC3339), "codex_wham_7d_reset_at": now.Add(24 * time.Hour).Format(time.RFC3339)}
 			if scenario == "weekly_period" {
-				sevenDayStart = now.Add(-8 * 24 * time.Hour)
+				// 周期内重置/换档产生的起点位于当前 7d 窗口 [now-6d, now] 之内，不得倒流到上一周期。
+				sevenDayStart = now.Add(-2 * 24 * time.Hour)
 				account.Extra[OpenAIWeeklyPeriodStartKey] = sevenDayStart.Format(time.RFC3339)
 			}
 			if scenario == "spark" {

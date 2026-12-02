@@ -954,12 +954,65 @@ func TestOpenAIWindowStatsClampsFiveHourToSevenDayAndExpiredReset(t *testing.T) 
 	t.Run("expired 5h and 7d windows start from reset_at instead of rolling lookback", func(t *testing.T) {
 		expired5h := now.Add(-2 * time.Minute)
 		expired7d := now.Add(-5 * time.Minute)
-		require.Equal(t, expired5h, codexWindowStatsStart(&UsageProgress{Utilization: 0, ResetsAt: &expired5h}, 5*time.Hour, now))
-		require.Equal(t, expired7d, codexWindowStatsStart(&UsageProgress{Utilization: 0, ResetsAt: &expired7d}, 7*24*time.Hour, now))
+		require.Equal(t, expired5h, codexFiveHourStatsStart(nil, &UsageProgress{Utilization: 0, ResetsAt: &expired5h}, now))
+		require.Equal(t, expired7d, codexWeeklyStatsStart(nil, &UsageProgress{Utilization: 0, ResetsAt: &expired7d}, now))
 
 		oldPeriodStart := expired7d.Add(-7 * 24 * time.Hour)
 		extra := map[string]any{OpenAIWeeklyPeriodStartKey: oldPeriodStart.Format(time.RFC3339)}
 		require.Equal(t, expired7d, codexWeeklyStatsStart(extra, &UsageProgress{Utilization: 0, ResetsAt: &expired7d}, now))
+	})
+
+	t.Run("independent 7d rollover mid-5h does not truncate active 5h stats", func(t *testing.T) {
+		fiveHourStart := now.Add(-2 * time.Hour)
+		sevenDayStart := now.Add(-5 * time.Minute)
+		account := Account{ID: 22, Platform: PlatformOpenAI, Type: AccountTypeOAuth}
+		account.Extra = buildCodexWhamWindowExtraUpdates(&OpenAIQuotaUsage{RateLimit: &OpenAIRateLimit{
+			PrimaryWindow:   &OpenAIRateLimitWindow{UsedPercent: 15, LimitWindowSeconds: 18000, ResetAt: fiveHourStart.Add(5 * time.Hour).Unix()},
+			SecondaryWindow: &OpenAIRateLimitWindow{UsedPercent: 0, LimitWindowSeconds: 604800, ResetAt: sevenDayStart.Add(7 * 24 * time.Hour).Unix()},
+		}}, now.Add(-time.Minute), false)
+		account.Extra[OpenAIWeeklyPeriodStartKey] = sevenDayStart.Format(time.RFC3339Nano)
+		account.Extra[OpenAIFiveHourPeriodStartKey] = fiveHourStart.Format(time.RFC3339Nano)
+
+		logs := &dynamicWindowStatsRepo{}
+		svc := &AccountUsageService{
+			accountRepo:        &stubOpenAIAccountRepo{accounts: []Account{account}},
+			usageLogRepo:       logs,
+			cache:              NewUsageCache(),
+			openAIQuotaService: &OpenAIQuotaService{},
+		}
+		svc.cache.openAIProbeCache.Store(account.ID, now.Add(openAIProbeCacheTTL))
+		usage, err := svc.GetUsage(t.Context(), account.ID)
+		require.NoError(t, err)
+		require.NotNil(t, usage.FiveHour)
+		require.NotNil(t, usage.SevenDay)
+		require.Len(t, logs.starts, 2)
+		require.True(t, logs.starts[0].Equal(fiveHourStart.Add(-OpenAIQuotaObservationResetJitter)), "独立 7d 滚窗不得截断仍在运行中的 5h 统计起点")
+		require.True(t, logs.starts[1].Equal(sevenDayStart))
+	})
+
+	t.Run("5h credit redemption is not undercut by jitter buffer", func(t *testing.T) {
+		redeemedAt := now.Add(-15 * time.Minute)
+		fiveHourEnd := redeemedAt.Add(5 * time.Hour)
+		extra := map[string]any{
+			codexWham5hWindowPresentKey:       true,
+			"codex_wham_5h_window_seconds":    18000,
+			"codex_wham_credit_redeemed_at":   redeemedAt.Format(time.RFC3339Nano),
+			"codex_wham_credit_windows_reset": 1,
+			OpenAICreditResetWindowsKey:       "5h",
+			OpenAIFiveHourPeriodStartKey:      redeemedAt.Format(time.RFC3339Nano),
+		}
+		got := codexFiveHourStatsStart(extra, &UsageProgress{Utilization: 12, ResetsAt: &fiveHourEnd}, now)
+		require.True(t, got.Equal(redeemedAt), "5h 抖动缓冲不得越过手动重置时间")
+	})
+
+	t.Run("expired 7d window does not truncate still-active 5h window", func(t *testing.T) {
+		expired7d := now.Add(-10 * time.Minute)
+		active5hReset := now.Add(3 * time.Hour)
+		require.False(t, shouldClampCodexFiveHourToSevenDay(nil,
+			&UsageProgress{Utilization: 25, ResetsAt: &active5hReset},
+			&UsageProgress{Utilization: 0, ResetsAt: &expired7d},
+			now,
+		))
 	})
 }
 

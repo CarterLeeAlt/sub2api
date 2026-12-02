@@ -854,8 +854,11 @@ func (s *AccountUsageService) getOpenAIUsage(ctx context.Context, account *Accou
 	}
 
 	whamOnly := s.openAIQuotaService != nil
-	applyExtraToUsage(usage, account.Extra, now, whamOnly)
-	if health := accountOpenAIUpstreamHealth(account); isOpenAIUpstreamHealthActiveForQuota(health, usage.UpdatedAt) {
+	snapshotIdentityConflict := openAICodexSnapshotHasIdentityConflict(account)
+	if !snapshotIdentityConflict {
+		applyExtraToUsage(usage, account.Extra, now, whamOnly)
+	}
+	if health := accountOpenAIUpstreamHealth(account); !snapshotIdentityConflict && isOpenAIUpstreamHealthActiveForQuota(health, usage.UpdatedAt) {
 		usage.Error = health.Message
 		usage.ErrorCode = health.Kind
 		if health.Source == "quota" {
@@ -864,15 +867,16 @@ func (s *AccountUsageService) getOpenAIUsage(ctx context.Context, account *Accou
 		usage.NeedsReauth = health.Kind == "auth_invalid"
 	}
 	ctx = WithScopedAdminAccountOperation(ctx, scopedAccountOperation(ctx, "accounts.usage.read"))
-	shouldRefreshSnapshot := force || shouldRefreshOpenAICodexSnapshot(account, usage, now)
+	forceRefresh := force || snapshotIdentityConflict
+	shouldRefreshSnapshot := forceRefresh || shouldRefreshOpenAICodexSnapshot(account, usage, now)
 	allowThresholdRecovery := adminaccess.RestrictedFromContext(ctx) == nil
 	// Older lightweight deployments may not wire OpenAIQuotaService. Preserve
 	// their existing WS-header behavior instead of attempting an unauthenticated
 	// /responses probe for every account; production wiring uses /wham/usage.
-	if s.openAIQuotaService == nil && !account.IsShadow() && !account.IsOpenAIResponsesWebSocketV2Enabled() && !force {
+	if s.openAIQuotaService == nil && !account.IsShadow() && !account.IsOpenAIResponsesWebSocketV2Enabled() && !forceRefresh {
 		shouldRefreshSnapshot = false
 	}
-	if shouldRefreshSnapshot && s.shouldProbeOpenAICodexSnapshot(account.ID, now, force) {
+	if shouldRefreshSnapshot && s.shouldProbeOpenAICodexSnapshot(account.ID, now, forceRefresh) {
 		var updates map[string]any
 		var queryIdentity *Account
 		probeSucceeded := false
@@ -1054,17 +1058,27 @@ func (s *AccountUsageService) getOpenAIUsage(ctx context.Context, account *Accou
 	}
 	hasFiveHourStats := usage.FiveHour != nil || s.openAIQuotaService == nil
 	hasSevenDayStats := usage.SevenDay != nil || s.openAIQuotaService == nil
+	statsEnd := time.Now()
+	if now.After(statsEnd) {
+		statsEnd = now
+	}
+	queryWindowStats := func(start time.Time) (*usagestats.AccountStats, error) {
+		if rangeReader, ok := s.usageLogRepo.(accountWindowStatsRangeReader); ok {
+			return rangeReader.GetAccountWindowStatsInRange(ctx, account.ID, start, statsEnd)
+		}
+		return s.usageLogRepo.GetAccountWindowStats(ctx, account.ID, start)
+	}
 	var sevenDayStart time.Time
 	if hasSevenDayStats {
 		sevenDayStart = codexWeeklyStatsStart(account.Extra, usage.SevenDay, now)
 	}
 	if hasFiveHourStats {
-		fiveHourStart := codexWindowStatsStart(usage.FiveHour, 5*time.Hour, now)
-		// 短窗（5h）统计区间必须是长窗（7d）的子集，防止 5h 抖动缓冲或 7d 切周期后出现 5h > 7d。
-		if hasSevenDayStats && fiveHourStart.Before(sevenDayStart) {
+		fiveHourStart := codexFiveHourStatsStart(account.Extra, usage.FiveHour, now)
+		// 仅在 7d 不是独立滚窗/单清 7d（即两者共享同一换档或重置边界）时，防止 5h 因抖动早于 7d。
+		if hasSevenDayStats && fiveHourStart.Before(sevenDayStart) && shouldClampCodexFiveHourToSevenDay(account.Extra, usage.FiveHour, usage.SevenDay, now) {
 			fiveHourStart = sevenDayStart
 		}
-		if stats, err := s.usageLogRepo.GetAccountWindowStats(ctx, account.ID, fiveHourStart); err == nil {
+		if stats, err := queryWindowStats(fiveHourStart); err == nil {
 			if usage.FiveHour == nil {
 				usage.FiveHour = &UsageProgress{UtilizationUnknown: true}
 			}
@@ -1073,7 +1087,7 @@ func (s *AccountUsageService) getOpenAIUsage(ctx context.Context, account *Accou
 	}
 
 	if hasSevenDayStats {
-		if stats, err := s.usageLogRepo.GetAccountWindowStats(ctx, account.ID, sevenDayStart); err == nil {
+		if stats, err := queryWindowStats(sevenDayStart); err == nil {
 			if usage.SevenDay == nil {
 				usage.SevenDay = &UsageProgress{UtilizationUnknown: true}
 			}
@@ -2099,32 +2113,122 @@ func buildCodexUsageProgressFromExtra(extra map[string]any, window string, now t
 	return progress
 }
 
-func codexWindowStatsStart(progress *UsageProgress, fallbackWindow time.Duration, now time.Time) time.Time {
-	if progress != nil && progress.ResetsAt != nil {
-		if !now.Before(*progress.ResetsAt) {
-			// 窗口已过重置时刻且 Utilization 已归零，从该重置时刻起算新周期，不再倒捞上一周期数据。
-			return *progress.ResetsAt
+type accountWindowStatsRangeReader interface {
+	GetAccountWindowStatsInRange(ctx context.Context, accountID int64, startTime, endTime time.Time) (*usagestats.AccountStats, error)
+}
+
+func codexWindowNominalDuration(extra map[string]any, window string, fallback time.Duration) time.Duration {
+	if secs := parseExtraInt(extra["codex_wham_"+window+"_window_seconds"]); secs > 0 {
+		return time.Duration(secs) * time.Second
+	}
+	return fallback
+}
+
+func codexEffectiveWindowStatsStart(extra map[string]any, progress *UsageProgress, window, periodStartKey, periodEndKey string, fallbackWindow time.Duration, now time.Time) time.Time {
+	windowDur := codexWindowNominalDuration(extra, window, fallbackWindow)
+	saved := parseSchedulingResetAt(extra[periodStartKey])
+	if saved != nil && saved.After(now) {
+		saved = nil
+	}
+	savedEnd := parseSchedulingResetAt(extra[periodEndKey])
+	identityBoundAt := parseSchedulingResetAt(extra[OpenAIIdentityBoundAtKey])
+	if identityBoundAt != nil && identityBoundAt.After(now) {
+		identityBoundAt = nil
+	}
+	var redeemed *time.Time
+	if openAICreditResetAppliesToWindow(extra, window) {
+		if r := parseSchedulingResetAt(extra["codex_wham_credit_redeemed_at"]); r != nil && !r.After(now) {
+			redeemed = r
 		}
-		start := progress.ResetsAt.Add(-fallbackWindow)
-		if fallbackWindow == 5*time.Hour && progress.Utilization > 0 {
-			start = start.Add(-OpenAIQuotaObservationResetJitter)
+	}
+
+	applyFloors := func(start time.Time) time.Time {
+		if redeemed != nil && redeemed.After(start) {
+			start = *redeemed
+		}
+		if identityBoundAt != nil && identityBoundAt.After(start) {
+			start = *identityBoundAt
+		}
+		if start.After(now) {
+			return now
 		}
 		return start
 	}
-	return now.Add(-fallbackWindow)
+
+	if progress == nil || progress.ResetsAt == nil {
+		start := now.Add(-windowDur)
+		if saved != nil && saved.After(start) {
+			start = *saved
+		}
+		return applyFloors(start)
+	}
+
+	if !now.Before(*progress.ResetsAt) {
+		start := *progress.ResetsAt
+		if saved != nil && saved.After(start) {
+			start = *saved
+		}
+		return applyFloors(start)
+	}
+
+	nominal := progress.ResetsAt.Add(-windowDur)
+	start := nominal
+	hasConfirmedWindowBoundary := false
+	// 若持久化边界的 period_end 与当前窗口 reset_at 对齐（如换档时由 5h 起点向前补齐 8s），
+	// 则该边界明确属于当前窗口；否则仅在未落后于当前名义起点时采纳，防止卡死旧起点倒流。
+	if saved != nil {
+		sameWindowByEnd := savedEnd != nil && absDuration(savedEnd.Sub(*progress.ResetsAt)) <= OpenAIQuotaObservationResetJitter
+		notStaleByNominal := !nominal.After(saved.Add(OpenAIQuotaObservationResetJitter))
+		if sameWindowByEnd || notStaleByNominal {
+			start = *saved
+			if saved.After(nominal.Add(OpenAIQuotaObservationResetJitter)) || sameWindowByEnd && saved.Before(nominal.Add(-OpenAIQuotaObservationResetJitter)) {
+				hasConfirmedWindowBoundary = true
+			}
+		}
+	}
+	if window == "5h" && progress.Utilization > 0 && !hasConfirmedWindowBoundary {
+		start = start.Add(-OpenAIQuotaObservationResetJitter)
+	}
+	return applyFloors(start)
+}
+
+func codexFiveHourStatsStart(extra map[string]any, progress *UsageProgress, now time.Time) time.Time {
+	return codexEffectiveWindowStatsStart(extra, progress, "5h", OpenAIFiveHourPeriodStartKey, OpenAIFiveHourPeriodEndKey, 5*time.Hour, now)
 }
 
 func codexWeeklyStatsStart(extra map[string]any, progress *UsageProgress, now time.Time) time.Time {
-	if progress != nil && progress.ResetsAt != nil && !now.Before(*progress.ResetsAt) {
-		if start := parseSchedulingResetAt(extra[OpenAIWeeklyPeriodStartKey]); start != nil && !start.Before(*progress.ResetsAt) && !start.After(now) {
-			return *start
+	return codexEffectiveWindowStatsStart(extra, progress, "7d", OpenAIWeeklyPeriodStartKey, OpenAIWeeklyPeriodEndKey, 7*24*time.Hour, now)
+}
+
+func shouldClampCodexFiveHourToSevenDay(extra map[string]any, fiveHour, sevenDay *UsageProgress, now time.Time) bool {
+	if fiveHour == nil || sevenDay == nil {
+		return false
+	}
+	// 单清 7d 时 5h 仍处于原窗口内，不得把 5h 截断到 7d 起点。
+	if openAICreditResetAppliesToWindow(extra, "7d") && !openAICreditResetAppliesToWindow(extra, "5h") {
+		return false
+	}
+	// 7d 已自然到期但 5h 仍在运行中，7d 独立滚窗不得截断未重置的 5h。
+	if sevenDay.ResetsAt != nil && !now.Before(*sevenDay.ResetsAt) &&
+		fiveHour.ResetsAt != nil && now.Before(*fiveHour.ResetsAt) {
+		return false
+	}
+	// 当 5h 拥有状态机独立持久化的起点且早于 7d 起点（例如 7d 同 reset_at 独立归零），
+	// 尊重各自持久化边界（换档/换绑/双清在状态机写入时已同步推进 5h）。
+	if saved5h := parseSchedulingResetAt(extra[OpenAIFiveHourPeriodStartKey]); saved5h != nil {
+		if saved7d := parseSchedulingResetAt(extra[OpenAIWeeklyPeriodStartKey]); saved7d != nil && saved5h.Before(*saved7d) {
+			return false
 		}
-		return *progress.ResetsAt
 	}
-	if start := parseSchedulingResetAt(extra[OpenAIWeeklyPeriodStartKey]); progress != nil && start != nil && !start.After(now) {
-		return *start
+	// 7d 自然滚窗晚于 5h 名义开窗（7d 在 5h 进行中独立刷新）时，5h 保留自身合法请求。
+	if fiveHour.ResetsAt != nil && sevenDay.ResetsAt != nil && now.Before(*fiveHour.ResetsAt) && now.Before(*sevenDay.ResetsAt) {
+		fiveNominal := fiveHour.ResetsAt.Add(-codexWindowNominalDuration(extra, "5h", 5*time.Hour))
+		sevenNominal := sevenDay.ResetsAt.Add(-codexWindowNominalDuration(extra, "7d", 7*24*time.Hour))
+		if sevenNominal.After(fiveNominal.Add(OpenAIQuotaObservationResetJitter)) {
+			return false
+		}
 	}
-	return codexWindowStatsStart(progress, 7*24*time.Hour, now)
+	return true
 }
 
 func (s *AccountUsageService) GetAccountUsageStats(ctx context.Context, accountID int64, startTime, endTime time.Time) (*usagestats.AccountUsageStatsResponse, error) {

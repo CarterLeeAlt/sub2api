@@ -53,6 +53,13 @@ describe('UsageProgressBar', () => {
     const estimatedCost = wrapper.get('[data-test="estimated-total-cost"]')
     expect(estimatedCost.text()).toBe('T $124.54')
     expect(estimatedCost.attributes('title')).toBe('admin.accounts.usageWindow.estimatedTotalCostTooltip')
+    expect(estimatedCost.classes()).toContain('font-medium')
+    expect(estimatedCost.classes()).toContain('bg-sky-50')
+
+    // 统计行应位于对应进度条下方，避免把 7d 统计错看成上方 5h 窗口数据
+    const children = wrapper.element.children
+    expect(children[0]?.getAttribute('data-test')).toBe('progress-bar-row')
+    expect(children[1]?.getAttribute('data-test')).toBe('window-stats-row')
   })
 
   it.each(['ready', 'collecting', 'pending', 'historical'])('保持原统计行，将 %s 的估算范围与缺口放入悬停提示', (status) => {
@@ -88,6 +95,9 @@ describe('UsageProgressBar', () => {
     if (priced) {
       expect(wrapper.get('[data-test="estimated-total-cost"]').text()).toBe('T $50.00')
       expect(wrapper.get('[data-test="estimated-total-cost"]').attributes('title')).toBe(title)
+      expect(wrapper.get('[data-test="estimated-total-cost"]').classes()).toContain(
+        status === 'historical' ? 'bg-amber-50' : 'bg-sky-50'
+      )
     }
     wrapper.unmount()
   })
@@ -109,7 +119,7 @@ describe('UsageProgressBar', () => {
     wrapper.unmount()
   })
 
-  it.each([undefined, null, { requests: 0, tokens: 0, cost: 0 }])('无窗口统计（零消耗或日志为空）时不孤立渲染 T 徽标，悬停提示保留官方估值', (windowStats) => {
+  it.each([undefined, null, { requests: 0, tokens: 0, cost: 0 }, { requests: 0, tokens: 500, cost: 0 }])('无请求（含 requests=0 且 tokens>0）时不渲染统计行与孤立 T 徽标，悬停提示保留官方估值', (windowStats) => {
     const wrapper = mount(UsageProgressBar, {
       props: {
         label: '7d', utilization: 0, color: 'emerald', windowStats, estimatedTotalCost: 66.23,

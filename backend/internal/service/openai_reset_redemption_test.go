@@ -53,22 +53,40 @@ func TestOpenAIResetRetryAndReplayConsumeOnce(t *testing.T) {
 	out, err := svc.ResetCredit(context.Background(), 100, "confirmation")
 	require.NoError(t, err)
 	require.Equal(t, 2, out.WindowsReset)
-	for id, want := range map[int64]string{100: "2026-11-28T01:00:00Z", 101: ""} {
-		got, windows, err := svc.latestQuotaRedemption(t.Context(), id, openAIResetIdentity(false, "upstream-account"), weeklyQuotaIdentity(a, "upstream-account"))
-		require.NoError(t, err)
-		require.Equal(t, want, got)
-		if want == "" {
-			require.Zero(t, windows)
-		} else {
-			require.Equal(t, 2, windows)
-		}
-	}
 	replay, err := svc.ResetCredit(context.Background(), 100, "confirmation")
 	require.NoError(t, err)
 	require.True(t, replay.Replayed)
 	require.Len(t, ids, 2)
 	require.Equal(t, ids[0], ids[1])
 	require.Len(t, consumed, 1)
+	// 同成员副本（101）共享成员级回执；同工作区其他成员（102）隔离且不会覆盖 100 的回执。
+	memberA := weeklyQuotaIdentity(a, "upstream-account")
+	otherMemberAcc := &Account{ID: 102, Platform: PlatformOpenAI, Type: AccountTypeOAuth, Credentials: map[string]any{"access_token": "fake-token", "chatgpt_account_id": "upstream-account", "chatgpt_user_id": "other-member"}}
+	memberB := weeklyQuotaIdentity(otherMemberAcc, "upstream-account")
+	for _, tc := range []struct {
+		id     int64
+		member string
+		want   string
+		win    int
+	}{
+		{100, memberA, "2026-11-28T01:00:00Z", 2},
+		{101, memberA, "2026-11-28T01:00:00Z", 2},
+		{102, memberB, "", 0},
+	} {
+		got, windows, _, err := svc.latestQuotaRedemption(t.Context(), tc.id, openAIResetIdentity(false, "upstream-account"), tc.member)
+		require.NoError(t, err)
+		require.Equal(t, tc.want, got)
+		require.Equal(t, tc.win, windows)
+	}
+	// 其他成员在同工作区触发重置不会覆盖 memberA 的成员级回执。
+	repo.accounts[102] = otherMemberAcc
+	cache.tokens[OpenAITokenCacheKey(otherMemberAcc)] = "fake-token"
+	_, err = svc.ResetCredit(context.Background(), 102, "member-b-confirmation")
+	require.NoError(t, err)
+	gotA, winA, _, err := svc.latestQuotaRedemption(t.Context(), 100, openAIResetIdentity(false, "upstream-account"), memberA)
+	require.NoError(t, err)
+	require.Equal(t, "2026-11-28T01:00:00Z", gotA)
+	require.Equal(t, 2, winA)
 }
 
 func TestOpenAIResetRejectsUnconfirmedSuccessResponse(t *testing.T) {

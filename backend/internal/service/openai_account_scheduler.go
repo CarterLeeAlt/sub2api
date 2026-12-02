@@ -3174,15 +3174,28 @@ type openAICanonicalQuotaWindow struct {
 	reset       bool
 }
 
-// 规范字段优先；历史原始字段复用写入端 Normalize 的窗口分类，不能固定把 primary 当作 7d。
+// 规范字段优先；权威 WHAM 已明确窗口缺席时不得回退历史 primary/secondary 脏键。
 func openAICanonicalQuotaWindows(extra map[string]any, now time.Time) (window5h, window7d openAICanonicalQuotaWindow) {
-	if used, ok := resolveAccountExtraNumber(extra, "codex_5h_used_percent"); ok {
-		window5h = openAICanonicalQuotaWindow{usedPercent: used, hasUsed: true, reset: openAIQuotaWindowReset(extra, "5h", now)}
+	present5h, known5h := codexWhamWindowPresence(extra, "5h")
+	present7d, known7d := codexWhamWindowPresence(extra, "7d")
+	absent5h := known5h && !present5h
+	absent7d := known7d && !present7d
+
+	if !absent5h {
+		if used, ok := resolveAccountExtraNumber(extra, codexWham5hUsedPercentKey); ok {
+			window5h = openAICanonicalQuotaWindow{usedPercent: used, hasUsed: true, reset: openAIQuotaWindowReset(extra, "5h", now)}
+		} else if used, ok := resolveAccountExtraNumber(extra, "codex_5h_used_percent"); ok {
+			window5h = openAICanonicalQuotaWindow{usedPercent: used, hasUsed: true, reset: openAIQuotaWindowReset(extra, "5h", now)}
+		}
 	}
-	if used, ok := resolveAccountExtraNumber(extra, "codex_7d_used_percent"); ok {
-		window7d = openAICanonicalQuotaWindow{usedPercent: used, hasUsed: true, reset: openAIQuotaWindowReset(extra, "7d", now)}
+	if !absent7d {
+		if used, ok := resolveAccountExtraNumber(extra, codexWham7dUsedPercentKey); ok {
+			window7d = openAICanonicalQuotaWindow{usedPercent: used, hasUsed: true, reset: openAIQuotaWindowReset(extra, "7d", now)}
+		} else if used, ok := resolveAccountExtraNumber(extra, "codex_7d_used_percent"); ok {
+			window7d = openAICanonicalQuotaWindow{usedPercent: used, hasUsed: true, reset: openAIQuotaWindowReset(extra, "7d", now)}
+		}
 	}
-	if window5h.hasUsed && window7d.hasUsed {
+	if (window5h.hasUsed || absent5h) && (window7d.hasUsed || absent7d) {
 		return window5h, window7d
 	}
 
@@ -3214,10 +3227,10 @@ func openAICanonicalQuotaWindows(extra map[string]any, now time.Time) (window5h,
 		}
 		return openAICanonicalQuotaWindow{usedPercent: *used, hasUsed: true, reset: openAIQuotaWindowReset(extra, window, now)}
 	}
-	if !window5h.hasUsed {
+	if !window5h.hasUsed && !absent5h {
 		window5h = fromRaw(normalized.Used5hPercent)
 	}
-	if !window7d.hasUsed {
+	if !window7d.hasUsed && !absent7d {
 		window7d = fromRaw(normalized.Used7dPercent)
 	}
 	return window5h, window7d

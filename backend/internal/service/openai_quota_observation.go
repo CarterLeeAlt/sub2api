@@ -39,10 +39,39 @@ func BuildOpenAIQuotaObservations(identity *Account, updates map[string]any) []O
 			reading.ResetAt = *ended
 		}
 		reading.PeriodStart = reading.ResetAt.Add(-time.Duration(seconds) * time.Second)
-		// 单窗口兑换重置不切分另一个窗口的样本。
-		resetCount := parseExtraInt(updates["codex_wham_credit_windows_reset"])
-		hasFiveHour, _ := updates["codex_wham_5h_window_present"].(bool)
-		if pool == "main" && (window == "5h" && resetCount > 0 || window == "7d" && (resetCount > 1 || !hasFiveHour && resetCount == 1)) {
+		periodCrossedQueryStart := false
+		// 先确定窗口自身边界（含同窗换档前移起点），再叠加已确认的兑换时刻与换绑时刻下界，
+		// 防止同窗对齐把下界拉回到已确认的重置或换绑时刻之前。
+		if window == "7d" {
+			weeklyStartStr := strings.TrimSpace(optionalExtraString(updates, OpenAIWeeklyPeriodStartKey))
+			if periodStart := parseSchedulingResetAt(weeklyStartStr); periodStart != nil {
+				weeklyEnd := parseSchedulingResetAt(updates[OpenAIWeeklyPeriodEndKey])
+				sameWindowByEnd := weeklyEnd != nil && absDuration(weeklyEnd.Sub(reading.ResetAt)) <= OpenAIQuotaObservationResetJitter
+				if periodStart.After(reading.PeriodStart) || (sameWindowByEnd && !periodStart.After(*started)) {
+					if !periodStart.After(*started) {
+						reading.PeriodStart = *periodStart
+					} else {
+						// 新周期边界落在本次查询起止之间：绝不回退到上一周期起点累计旧成本，
+						// 并禁止此跨界过渡样本作为已验证估算基线。
+						reading.PeriodStart = *started
+						periodCrossedQueryStart = true
+					}
+				}
+			}
+		} else if window == "5h" {
+			if fiveHourStart := strings.TrimSpace(optionalExtraString(updates, OpenAIFiveHourPeriodStartKey)); fiveHourStart != "" {
+				if periodStart := parseSchedulingResetAt(fiveHourStart); periodStart != nil && periodStart.After(reading.PeriodStart) {
+					if !periodStart.After(*started) {
+						reading.PeriodStart = *periodStart
+					} else {
+						reading.PeriodStart = *started
+						periodCrossedQueryStart = true
+					}
+				}
+			}
+		}
+		// 统一复用单一重置归属规则，确保单窗口兑换重置只切分真正被清零的窗口。
+		if pool == "main" && openAICreditResetAppliesToWindow(updates, window) {
 			reading.ResetMarker = redeemed
 			if resetTime := parseSchedulingResetAt(redeemed); resetTime != nil && resetTime.After(reading.PeriodStart) && !resetTime.After(*started) {
 				reading.PeriodStart = *resetTime
@@ -50,18 +79,34 @@ func BuildOpenAIQuotaObservations(identity *Account, updates map[string]any) []O
 		}
 		if window == "7d" {
 			reading.ResetMarker += "/" + strings.TrimSpace(optionalExtraString(updates, OpenAIWeeklyPeriodStartKey))
-			if periodStart := parseSchedulingResetAt(updates[OpenAIWeeklyPeriodStartKey]); periodStart != nil && periodStart.After(reading.PeriodStart) && !periodStart.After(*started) {
-				reading.PeriodStart = *periodStart
+		} else if window == "5h" {
+			if fiveHourStart := strings.TrimSpace(optionalExtraString(updates, OpenAIFiveHourPeriodStartKey)); fiveHourStart != "" {
+				reading.ResetMarker += "/" + fiveHourStart
 			}
+		}
+		if boundAt := parseSchedulingResetAt(updates[OpenAIIdentityBoundAtKey]); boundAt != nil && boundAt.After(reading.PeriodStart) && !boundAt.After(*started) {
+			reading.PeriodStart = *boundAt
 		}
 		if reading.PeriodStart.After(*started) && reading.PeriodStart.Sub(*started) <= OpenAIQuotaObservationResetJitter {
 			reading.PeriodStart = *started
 		}
-		reading.Verified = known && present && reading.Plan != "" && seconds > 0 && reset != nil && reset.After(*ended) && !reading.PeriodStart.After(*started) && parseExtraInt(updates[prefix+"reported_reset_at"]) > 0 &&
+		reading.Verified = !periodCrossedQueryStart && known && present && reading.Plan != "" && seconds > 0 && reset != nil && reset.After(*ended) && !reading.PeriodStart.After(*started) && parseExtraInt(updates[prefix+"reported_reset_at"]) > 0 &&
 			quotaIdentityConfirmed(quotaMatchObservation(updates["codex_wham_workspace_matched"])) && quotaIdentityConfirmed(quotaMatchObservation(updates["codex_wham_member_matched"]))
 		observations = append(observations, reading)
 	}
 	return observations
+}
+
+// IsOpenAIQuotaObservationIdleSliding reports whether an observation represents
+// an unactivated 0% window whose reset_at slides forward with wall-clock time.
+func IsOpenAIQuotaObservationIdleSliding(obs OpenAIQuotaObservation) bool {
+	if !obs.Present || obs.UsedPercent != 0 || obs.WindowSeconds <= 0 || obs.QueryEnded.IsZero() || obs.ResetAt.IsZero() {
+		return false
+	}
+	slack := time.Duration(openAIIdleWindowSlackSeconds) * time.Second
+	fullWindow := time.Duration(obs.WindowSeconds) * time.Second
+	remaining := obs.ResetAt.Sub(obs.QueryEnded)
+	return remaining >= fullWindow-slack && remaining <= fullWindow+slack
 }
 
 func optionalExtraString(extra map[string]any, key string) string {

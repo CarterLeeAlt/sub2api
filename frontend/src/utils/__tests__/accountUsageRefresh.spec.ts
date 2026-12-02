@@ -75,6 +75,37 @@ describe('buildOpenAIUsageRefreshKey', () => {
     expect(buildOpenAIUsageRefreshKey(base)).not.toBe(buildOpenAIUsageRefreshKey(next))
   })
 
+  it('会在 WHAM 周期起点、重置回执或窗口存在性变化时生成不同 key', () => {
+    const base = {
+      id: 4,
+      platform: 'openai',
+      type: 'oauth',
+      updated_at: '2026-03-07T10:00:00Z',
+      last_used_at: '2026-03-07T10:00:00Z',
+      extra: {
+        codex_usage_updated_at: '2026-03-07T10:00:00Z',
+        codex_wham_usage_updated_at: '2026-03-07T10:00:00.000000000Z',
+        codex_wham_5h_window_present: true,
+        codex_wham_7d_window_present: true,
+        codex_wham_5h_period_start: '2026-03-07T08:00:00Z',
+        codex_wham_7d_period_start: '2026-03-01T00:00:00Z',
+        codex_wham_credit_redeemed_at: '',
+        codex_wham_credit_reset_windows: ''
+      }
+    } as any
+
+    for (const patch of [
+      { codex_wham_usage_updated_at: '2026-03-07T10:01:00.000000000Z' },
+      { codex_wham_5h_window_present: false },
+      { codex_wham_5h_period_start: '2026-03-07T09:30:00Z' },
+      { codex_wham_7d_period_start: '2026-03-07T09:30:00Z' },
+      { codex_wham_credit_redeemed_at: '2026-03-07T09:30:00Z', codex_wham_credit_reset_windows: '7d' }
+    ]) {
+      expect(buildOpenAIUsageRefreshKey({ ...base, extra: { ...base.extra, ...patch } }))
+        .not.toBe(buildOpenAIUsageRefreshKey(base))
+    }
+  })
+
   it('非 OpenAI OAuth 账号返回空 key', () => {
     expect(buildOpenAIUsageRefreshKey({
       id: 2,

@@ -62,6 +62,7 @@ type openAIQuotaRefreshResponse struct {
 	service.OpenAIQuotaUsage
 	CachePersisted        bool `json:"cache_persisted"`
 	CreditsCachePersisted bool `json:"credits_cache_persisted"`
+	WindowsCachePersisted bool `json:"windows_cache_persisted"`
 }
 
 // openAIQuotaResetPostProcessContext detaches the post-reset bookkeeping from the
@@ -531,6 +532,15 @@ func (h *OpenAIOAuthHandler) RefreshQuota(c *gin.Context) {
 		return
 	}
 	refreshResponse := openAIQuotaRefreshResponse{OpenAIQuotaUsage: *usage}
+	if windowCacher, ok := h.quotaService.(interface {
+		CacheWhamWindowsSnapshot(ctx context.Context, accountID int64, usage *service.OpenAIQuotaUsage) error
+	}); ok {
+		if err := windowCacher.CacheWhamWindowsSnapshot(c.Request.Context(), accountID, usage); err != nil {
+			slog.Warn("openai_quota_wham_windows_cache_persist_failed", "account_id", accountID, "error", err)
+		} else {
+			refreshResponse.WindowsCachePersisted = true
+		}
+	}
 	if err := h.quotaService.CacheCreditsSnapshot(c.Request.Context(), accountID, usage); err != nil {
 		slog.Warn("openai_quota_credits_cache_persist_failed", "account_id", accountID, "error", err)
 	} else {

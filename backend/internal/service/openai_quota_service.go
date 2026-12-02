@@ -143,6 +143,7 @@ type OpenAIQuotaUsage struct {
 	windowsQueryStartedAt  time.Time
 	creditRedeemedAt       string
 	creditWindowsReset     int
+	creditResetWindows     string
 	weeklyIdentity         string
 	cacheIdentity          string
 	workspaceMatched       *bool
@@ -205,6 +206,7 @@ type OpenAIQuotaResetCredit struct {
 type OpenAIQuotaResetResult struct {
 	memberIdentity  string
 	requestIdentity *Account
+	resetWindows    string
 	Replayed        bool                    `json:"replayed,omitempty"`
 	Code            string                  `json:"code"`
 	Credit          *OpenAIQuotaResetCredit `json:"credit,omitempty"`
@@ -375,6 +377,7 @@ func cloneOpenAIQuotaUsageForCache(src *OpenAIQuotaUsage) *OpenAIQuotaUsage {
 		cp.queryIdentity = nil
 		cp.creditRedeemedAt = ""
 		cp.creditWindowsReset = 0
+		cp.creditResetWindows = ""
 	}
 	return cp
 }
@@ -745,7 +748,7 @@ func (s *OpenAIQuotaService) queryUsageWithOptions(
 		payload.queryIdentity = identity
 		payload.cacheIdentity = member
 		payload.resetGen = capturedGen
-		payload.creditRedeemedAt, payload.creditWindowsReset, err = s.latestQuotaRedemption(ctx, accountID, openAIResetIdentity(fedRAMP, chatGPTAccountID), payload.weeklyIdentity)
+		payload.creditRedeemedAt, payload.creditWindowsReset, payload.creditResetWindows, err = s.latestQuotaRedemption(ctx, accountID, openAIResetIdentity(fedRAMP, chatGPTAccountID), payload.weeklyIdentity)
 		if err != nil {
 			return nil, fmt.Errorf("read confirmed quota redemption: %w", err)
 		}
@@ -1043,6 +1046,37 @@ func (s *OpenAIQuotaService) CacheCreditsSnapshot(ctx context.Context, accountID
 	return nil
 }
 
+// CacheWhamWindowsSnapshot persists observed 5h/7d WHAM windows (including
+// spark shadows) under the monotonic WHAM generation and identity guard.
+func (s *OpenAIQuotaService) CacheWhamWindowsSnapshot(ctx context.Context, accountID int64, usage *OpenAIQuotaUsage) error {
+	if err := scopedAccountIDAccess(ctx, s.accountRepo, accountID, scopedAccountOperation(ctx, "openai.quota.read"), true); err != nil {
+		return err
+	}
+	if usage == nil {
+		return infraerrors.New(http.StatusBadGateway, "OPENAI_QUOTA_EMPTY_USAGE", "openai quota query returned an empty result")
+	}
+	if !s.IsResetGenerationCurrent(usage) {
+		return errOpenAIQuotaSnapshotRejected
+	}
+	if !usage.RateLimitPresent || usage.windowsObservedAt.IsZero() {
+		return nil
+	}
+	writer, ok := s.accountRepo.(OpenAICodexWhamSnapshotRepository)
+	if !ok {
+		return fmt.Errorf("account repository does not support monotonic WHAM snapshots")
+	}
+	isShadow := usage.queryIdentity != nil && usage.queryIdentity.ID > 0 && usage.queryIdentity.ID != accountID
+	updates := buildCodexWhamWindowExtraUpdates(usage, usage.windowsObservedAt, isShadow)
+	applied, err := writer.UpdateOpenAICodexWhamSnapshotIfNewer(ctx, accountID, usage.queryIdentity, codexWhamSnapshotGeneration(updates), updates)
+	if err != nil {
+		return err
+	}
+	if !applied {
+		return errOpenAIQuotaSnapshotRejected
+	}
+	return nil
+}
+
 // CachePostResetSnapshot persists the observed windows and credit balance with
 // their own generation guards, including when only one window actually reset.
 func (s *OpenAIQuotaService) CachePostResetSnapshot(ctx context.Context, accountID int64, usage *OpenAIQuotaUsage) error {
@@ -1051,22 +1085,8 @@ func (s *OpenAIQuotaService) CachePostResetSnapshot(ctx context.Context, account
 		return err
 	}
 	if usage != nil {
-		if !s.IsResetGenerationCurrent(usage) {
-			return errOpenAIQuotaSnapshotRejected
-		}
-		if usage.RateLimitPresent && !usage.windowsObservedAt.IsZero() {
-			writer, ok := s.accountRepo.(OpenAICodexWhamSnapshotRepository)
-			if !ok {
-				return fmt.Errorf("account repository does not support monotonic WHAM snapshots")
-			}
-			updates := buildCodexWhamWindowExtraUpdates(usage, usage.windowsObservedAt, false)
-			applied, err := writer.UpdateOpenAICodexWhamSnapshotIfNewer(ctx, accountID, usage.queryIdentity, codexWhamSnapshotGeneration(updates), updates)
-			if err != nil {
-				return err
-			}
-			if !applied {
-				return errOpenAIQuotaSnapshotRejected
-			}
+		if err := s.CacheWhamWindowsSnapshot(ctx, accountID, usage); err != nil {
+			return err
 		}
 	}
 	return s.CacheResetCreditsSnapshot(ctx, accountID, usage)
@@ -1146,7 +1166,7 @@ func (s *OpenAIQuotaService) queryResetCreditDetails(ctx context.Context, client
 	return &details, nil
 }
 
-func (s *OpenAIQuotaService) resetCredit(ctx context.Context, accountID int64, redeemRequestID, expectedIdentity string) (*OpenAIQuotaResetResult, error) {
+func (s *OpenAIQuotaService) resetCredit(ctx context.Context, accountID int64, redeemRequestID, expectedIdentity string, expectedMemberIdentity ...string) (*OpenAIQuotaResetResult, error) {
 	ctx = WithScopedAdminAccountOperation(ctx, "openai.quota.reset")
 	if err := scopedAccountIDAccess(ctx, s.accountRepo, accountID, "openai.quota.reset", false); err != nil {
 		return nil, err
@@ -1182,6 +1202,9 @@ func (s *OpenAIQuotaService) resetCredit(ctx context.Context, accountID int64, r
 	identity, err := captureOpenAIQuotaIdentity(ctx, s.accountRepo, accountID, accessToken, chatGPTAccountID, proxyURL, fedRAMP)
 	if err != nil {
 		return nil, err
+	}
+	if len(expectedMemberIdentity) > 0 && expectedMemberIdentity[0] != "" && weeklyQuotaIdentity(identity, chatGPTAccountID) != expectedMemberIdentity[0] {
+		return nil, infraerrors.Conflict("OPENAI_CREDENTIALS_CHANGED", "Account member identity changed during reset")
 	}
 
 	client, err := s.buildQuotaHTTPClient(identity.ID, proxyURL)
@@ -1250,6 +1273,7 @@ func (s *OpenAIQuotaService) resetCredit(ctx context.Context, accountID int64, r
 	_ = observeOpenAIUpstreamResponse(ctx, s.accountRepo, identity, "quota_reset", http.StatusOK, nil)
 	payload.memberIdentity = weeklyQuotaIdentity(identity, chatGPTAccountID)
 	payload.requestIdentity = identity
+	payload.resetWindows = inferResetWindowsFromPreResetSnapshot(identity, payload.WindowsReset)
 	s.bumpResetGenAndInvalidate(quotaCacheIdentity(identity, chatGPTAccountID))
 	return &payload, nil
 }
@@ -1530,6 +1554,9 @@ func buildCodexWhamWindowExtraUpdates(usage *OpenAIQuotaUsage, now time.Time, sp
 	} else {
 		updates["codex_wham_credit_redeemed_at"] = usage.creditRedeemedAt
 		updates["codex_wham_credit_windows_reset"] = usage.creditWindowsReset
+		if usage.creditResetWindows != "" {
+			updates[OpenAICreditResetWindowsKey] = usage.creditResetWindows
+		}
 		updates["codex_wham_plan_type"] = strings.TrimSpace(usage.PlanType)
 	}
 	updates[weeklyQuotaIdentityKey] = usage.weeklyIdentity
@@ -1666,6 +1693,12 @@ func clearAbsentCodexWindowExtra(updates map[string]any, window string) {
 	updates["codex_wham_"+window+"_window_seconds"] = nil
 	updates["codex_wham_"+window+"_reported_reset_at"] = nil
 	updates["codex_wham_"+window+"_reset_after_seconds"] = nil
+	// 同步清除历史遗留 primary/secondary 原始键，防止降档去窗后调度回退读取脏键。
+	for _, legacy := range []string{"codex_primary_", "codex_secondary_"} {
+		for _, suffix := range []string{"used_percent", "reset_after_seconds", "window_minutes", "reset_at"} {
+			updates[legacy+suffix] = nil
+		}
+	}
 }
 
 // mapUpstreamStatus collapses upstream HTTP statuses into a stable set we

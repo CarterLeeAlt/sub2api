@@ -296,6 +296,47 @@ func openAICodexSnapshotIdentityTrusted(account *Account) bool {
 	return true
 }
 
+// openAICodexSnapshotHasIdentityConflict reports whether the persisted quota
+// snapshot explicitly contradicts the account's current OAuth credentials.
+// Unlike openAICodexSnapshotIdentityTrusted, missing credentials do not count
+// as a conflict so lightweight fixtures without user IDs still render.
+func openAICodexSnapshotHasIdentityConflict(account *Account) bool {
+	if account == nil || !account.IsOpenAIOAuth() || len(account.Extra) == 0 {
+		return false
+	}
+	if match := quotaMatchObservation(account.Extra["codex_wham_workspace_matched"]); match != nil && !*match {
+		return true
+	}
+	if match := quotaMatchObservation(account.Extra["codex_wham_member_matched"]); match != nil && !*match {
+		return true
+	}
+	if observed := strings.TrimSpace(optionalExtraString(account.Extra, weeklyQuotaIdentityKey)); observed != "" {
+		workspace := firstStringValue(account.Credentials, "chatgpt_account_id", "organization_id")
+		if current := weeklyQuotaIdentity(account, workspace); current != "" && observed != current {
+			return true
+		}
+	}
+	if identityValuesConflict(
+		firstStringValue(account.Credentials, "email"),
+		firstStringValue(account.Extra, "email", "email_address"),
+	) {
+		return true
+	}
+	if identityValuesConflict(
+		firstStringValue(account.Credentials, "chatgpt_account_id"),
+		firstStringValue(account.Extra, "chatgpt_account_id", "account_id"),
+	) {
+		return true
+	}
+	if identityValuesConflict(
+		firstStringValue(account.Credentials, "workspace_id", "chatgpt_workspace_id", "organization_id", "org_id"),
+		firstStringValue(account.Extra, "workspace_id", "chatgpt_workspace_id", "organization_id", "org_id"),
+	) {
+		return true
+	}
+	return false
+}
+
 func identityValuesConflict(left, right string) bool {
 	left = strings.TrimSpace(left)
 	right = strings.TrimSpace(right)
@@ -333,16 +374,22 @@ func openAIThresholdCandidate(extra map[string]any, window string, now time.Time
 	}
 
 	var (
-		usedPercentKey string
-		resetAtKey     string
+		usedPercentKey     string
+		resetAtKey         string
+		whamUsedPercentKey string
+		whamResetAtKey     string
 	)
 	switch window {
 	case "5h":
 		usedPercentKey = "codex_5h_used_percent"
 		resetAtKey = "codex_5h_reset_at"
+		whamUsedPercentKey = codexWham5hUsedPercentKey
+		whamResetAtKey = "codex_wham_5h_reset_at"
 	case "7d":
 		usedPercentKey = "codex_7d_used_percent"
 		resetAtKey = "codex_7d_reset_at"
+		whamUsedPercentKey = codexWham7dUsedPercentKey
+		whamResetAtKey = "codex_wham_7d_reset_at"
 	default:
 		return nil
 	}
@@ -353,14 +400,30 @@ func openAIThresholdCandidate(extra map[string]any, window string, now time.Time
 		return nil
 	}
 
-	usedPercent, ok := extra[usedPercentKey]
+	// 与恢复预检统一：存在权威 WHAM 代际与专写副本时优先读取 WHAM 副本，避免头路径与 WHAM 口径分裂。
+	var (
+		usedPercent any
+		ok          bool
+	)
+	if codexWhamSnapshotGeneration(extra) != "" {
+		usedPercent, ok = extra[whamUsedPercentKey]
+	}
+	if !ok {
+		usedPercent, ok = extra[usedPercentKey]
+	}
 	if !ok {
 		return nil
 	}
 	if openAIQuotaWindowReset(extra, window, now) || (openAICodexSnapshotStaleForPause(extra, now) && !openAIQuotaWindowResetPending(extra, window, now)) {
 		return nil
 	}
-	until := parseSchedulingResetAt(extra[resetAtKey])
+	var until *time.Time
+	if codexWhamSnapshotGeneration(extra) != "" {
+		until = parseSchedulingResetAt(extra[whamResetAtKey])
+	}
+	if until == nil {
+		until = parseSchedulingResetAt(extra[resetAtKey])
+	}
 	if until == nil {
 		if resetAt, ok := openAICodexWindowResetAt(extra, window); ok {
 			until = &resetAt

@@ -1,40 +1,7 @@
 <template>
   <div :title="officialDetails || undefined">
-    <!-- Window stats row (above progress bar) -->
-    <div
-      v-if="hasWindowStats"
-      class="mb-0.5 flex items-center"
-    >
-      <div class="flex items-center gap-1.5 text-[9px] text-gray-500 dark:text-gray-400">
-        <span class="rounded bg-gray-100 px-1.5 py-0.5 dark:bg-gray-800">
-          {{ formatRequests }} req
-        </span>
-        <span class="rounded bg-gray-100 px-1.5 py-0.5 dark:bg-gray-800">
-          {{ formatTokens }}
-        </span>
-        <span class="rounded bg-gray-100 px-1.5 py-0.5 dark:bg-gray-800" :title="t('usage.accountBilled')">
-          A ${{ formatAccountCost }}
-        </span>
-        <span
-          v-if="windowStats?.user_cost != null"
-          class="rounded bg-gray-100 px-1.5 py-0.5 dark:bg-gray-800"
-          :title="t('usage.userBilled')"
-        >
-          U ${{ formatUserCost }}
-        </span>
-        <span
-          v-if="displayedTotalCost != null"
-          data-test="estimated-total-cost"
-          class="rounded bg-gray-100 px-1.5 py-0.5 dark:bg-gray-800"
-          :title="officialDetails || t('admin.accounts.usageWindow.estimatedTotalCostTooltip')"
-        >
-          {{ t('admin.accounts.usageWindow.estimatedTotalCost', { cost: displayedTotalCost.toFixed(2) }) }}
-        </span>
-      </div>
-    </div>
-
     <!-- Progress bar row -->
-    <div class="flex items-center gap-1">
+    <div data-test="progress-bar-row" class="flex items-center gap-1">
       <!-- Label badge (label-width: fixed = 定宽居中, auto = 限宽截断左对齐) -->
       <span :class="[labelSizeClass, labelClass]">
         {{ label }}
@@ -65,6 +32,40 @@
           {{ formatResetTime }}
         </span>
       </template>
+    </div>
+
+    <!-- Window stats row (below progress bar; hidden when there are no requests) -->
+    <div
+      v-if="hasWindowStats"
+      data-test="window-stats-row"
+      class="mt-0.5 flex items-center"
+    >
+      <div class="flex items-center gap-1.5 text-[9px] text-gray-500 dark:text-gray-400">
+        <span class="rounded bg-gray-100 px-1.5 py-0.5 dark:bg-gray-800">
+          {{ formatRequests }} req
+        </span>
+        <span class="rounded bg-gray-100 px-1.5 py-0.5 dark:bg-gray-800">
+          {{ formatTokens }}
+        </span>
+        <span class="rounded bg-gray-100 px-1.5 py-0.5 dark:bg-gray-800" :title="t('usage.accountBilled')">
+          A ${{ formatAccountCost }}
+        </span>
+        <span
+          v-if="windowStats?.user_cost != null"
+          class="rounded bg-gray-100 px-1.5 py-0.5 dark:bg-gray-800"
+          :title="t('usage.userBilled')"
+        >
+          U ${{ formatUserCost }}
+        </span>
+        <span
+          v-if="displayedTotalCost != null"
+          data-test="estimated-total-cost"
+          :class="['rounded px-1.5 py-0.5 font-medium', estimatedTotalCostClass]"
+          :title="officialDetails || t('admin.accounts.usageWindow.estimatedTotalCostTooltip')"
+        >
+          {{ t('admin.accounts.usageWindow.estimatedTotalCost', { cost: displayedTotalCost.toFixed(2) }) }}
+        </span>
+      </div>
     </div>
   </div>
 </template>
@@ -99,13 +100,20 @@ const props = withDefaults(
 const { t } = useI18n()
 
 const hasWindowStats = computed(() =>
-  Boolean(props.windowStats && (props.windowStats.requests > 0 || props.windowStats.tokens > 0))
+  Boolean(props.windowStats && props.windowStats.requests > 0)
 )
 
 const displayedTotalCost = computed(() => {
   if (props.estimatedTotalCost == null) return null
   if (props.officialQuota) return props.officialQuota.total_usd ?? null
   return props.estimatedTotalCost
+})
+
+const estimatedTotalCostClass = computed(() => {
+  if (props.officialQuota?.historical) {
+    return 'bg-amber-50 text-amber-700 ring-1 ring-inset ring-amber-200/80 dark:bg-amber-900/30 dark:text-amber-300 dark:ring-amber-800/70'
+  }
+  return 'bg-sky-50 text-sky-700 ring-1 ring-inset ring-sky-200/80 dark:bg-sky-900/30 dark:text-sky-300 dark:ring-sky-800/70'
 })
 
 const officialDetails = computed(() => {

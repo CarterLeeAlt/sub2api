@@ -426,6 +426,123 @@ func TestOpenAICodexQuota429UnknownWindowRequiresAllWhamWindowsRecovered(t *test
 	require.False(t, svc.openAICodexQuota429Recovered(context.Background(), account, state, now), "a response header cannot clear the WHAM quota block")
 	account.Extra[codexWham7dUsedPercentKey] = 94.0
 	require.True(t, svc.openAICodexQuota429Recovered(context.Background(), account, state, now))
+
+	// 即便阈值=100且 429 仅标为 7d，只要 5h 仍处于 100% 耗尽也不得提前放行。
+	account100 := &Account{
+		Platform: PlatformOpenAI,
+		Type:     AccountTypeOAuth,
+		Extra: map[string]any{
+			codexWhamPresenceSchemaKey:  codexWhamPresenceSchemaV1,
+			codexWham5hWindowPresentKey: true,
+			codexWham7dWindowPresentKey: true,
+			codexWhamUsageUpdatedAtKey:  formatCodexWhamSnapshotGeneration(now),
+			codexWham5hUsedPercentKey:   100.0,
+			codexWham7dUsedPercentKey:   0.0,
+		},
+	}
+	setWHAMTestIdentity(account100)
+	require.False(t, svc.openAICodexQuota429Recovered(context.Background(), account100, &OpenAICodexRateLimitState{Window: "7d"}, now))
+	account100.Extra[codexWham5hUsedPercentKey] = 0.0
+	require.True(t, svc.openAICodexQuota429Recovered(context.Background(), account100, &OpenAICodexRateLimitState{Window: "7d"}, now))
+
+	// 若 5h 虽在快照中为 100% 但其 WHAM reset_at 已过，不应阻塞 7d 恢复。
+	account100.Extra[codexWham5hUsedPercentKey] = 100.0
+	account100.Extra["codex_wham_5h_reset_at"] = now.Add(-time.Minute).Format(time.RFC3339Nano)
+	require.True(t, svc.openAICodexQuota429Recovered(context.Background(), account100, &OpenAICodexRateLimitState{Window: "7d"}, now))
+}
+
+func TestResolveOpenAIQuotaResetRecoveryScopeRespectsSingleWindowReset(t *testing.T) {
+	now := time.Now().UTC()
+	expected := &Account{
+		ID:       88,
+		Platform: PlatformOpenAI,
+		Type:     AccountTypeOAuth,
+		TempUnschedulableReason: BuildDetailedAccountSchedulingThresholdReason(AccountSchedulingThresholdReasonInput{
+			Platform:         PlatformOpenAI,
+			Window:           "7d",
+			ThresholdPercent: 95,
+			UsedPercent:      97,
+			Until:            now.Add(24 * time.Hour),
+			Now:              now,
+		}),
+		Extra: map[string]any{
+			codexWham5hWindowPresentKey: true,
+			codexWham7dWindowPresentKey: true,
+			codexWham5hUsedPercentKey:   100.0,
+			codexWham7dUsedPercentKey:   97.0,
+			OpenAICodexRateLimitStateExtraKey: OpenAICodexRateLimitState{
+				Version:          openAICodexRateLimitStateVersion,
+				Source:           openAICodexQuota429Source,
+				Window:           "7d",
+				ObservedAt:       formatCodexWhamSnapshotGeneration(now),
+				ResetAt:          now.Add(24 * time.Hour).Format(time.RFC3339Nano),
+				UsedPercent:      100,
+				ThresholdPercent: 95,
+			},
+		},
+	}
+	scope5hOnly := resolveOpenAIQuotaResetRecoveryScope(expected, &OpenAIQuotaResetResult{
+		Code:         "reset",
+		WindowsReset: 1,
+		resetWindows: "5h",
+	})
+	require.False(t, scope5hOnly.ClearRateLimit, "仅清 5h 时不得解除 7d 的 429 限流")
+	require.False(t, scope5hOnly.ClearTempUnsched, "仅清 5h 时不得解除 7d 的阈值停调")
+
+	scopeBoth := resolveOpenAIQuotaResetRecoveryScope(expected, &OpenAIQuotaResetResult{
+		Code:         "reset",
+		WindowsReset: 2,
+		resetWindows: "5h,7d",
+	})
+	require.True(t, scopeBoth.ClearRateLimit)
+	require.True(t, scopeBoth.ClearTempUnsched)
+
+	// 双窗均有用量且单窗重置无法预判归属时保守不误清；state.Window="all" 遇到单清 5h 也不误清。
+	scopeAmbiguous := resolveOpenAIQuotaResetRecoveryScope(expected, &OpenAIQuotaResetResult{
+		Code:         "reset",
+		WindowsReset: 1,
+	})
+	require.False(t, scopeAmbiguous.ClearRateLimit)
+	require.False(t, scopeAmbiguous.ClearTempUnsched)
+
+	expectedAll := *expected
+	expectedAll.Extra = map[string]any{
+		codexWham5hWindowPresentKey: true,
+		codexWham7dWindowPresentKey: true,
+		OpenAICodexRateLimitStateExtraKey: OpenAICodexRateLimitState{
+			Version:          openAICodexRateLimitStateVersion,
+			Source:           openAICodexQuota429Source,
+			Window:           "all",
+			ObservedAt:       formatCodexWhamSnapshotGeneration(now),
+			ResetAt:          now.Add(24 * time.Hour).Format(time.RFC3339Nano),
+			UsedPercent:      100,
+			ThresholdPercent: 95,
+		},
+	}
+	scopeAllWith5hOnly := resolveOpenAIQuotaResetRecoveryScope(&expectedAll, &OpenAIQuotaResetResult{
+		Code:         "reset",
+		WindowsReset: 1,
+		resetWindows: "5h",
+	})
+	require.False(t, scopeAllWith5hOnly.ClearRateLimit, "state.Window=all 时单清 5h 不得解除 429")
+}
+
+func TestOpenAICanonicalQuotaWindowsDoesNotFallbackLegacyWhenWhamAbsent(t *testing.T) {
+	now := time.Now().UTC()
+	extra := map[string]any{
+		codexWhamPresenceSchemaKey:     codexWhamPresenceSchemaV1,
+		codexWham5hWindowPresentKey:    false,
+		codexWham7dWindowPresentKey:    true,
+		codexWham7dUsedPercentKey:      20.0,
+		"codex_7d_used_percent":        20.0,
+		"codex_7d_reset_at":            now.Add(48 * time.Hour).Format(time.RFC3339),
+		"codex_primary_used_percent":   99.0,
+		"codex_primary_window_minutes": 300,
+	}
+	w5, w7 := openAICanonicalQuotaWindows(extra, now)
+	require.False(t, w5.hasUsed, "WHAM 已明确无 5h 窗口时不得回退读取遗留 primary 键")
+	require.True(t, w7.hasUsed)
+	require.Equal(t, 20.0, w7.usedPercent)
 }
 
 func TestHandle429_OpenAISyncsObservedPlanType(t *testing.T) {

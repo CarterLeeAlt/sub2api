@@ -46,25 +46,35 @@ func RunOpenAIQuotaResetPostProcess(
 	result := OpenAIQuotaResetPostProcessResult{}
 	if recoverer == nil {
 		result.WarningCode = OpenAIQuotaResetWarningAccountRecoveryFailed
-		return result
-	}
-	if applied, err := recoverer.RecoverOpenAIQuotaReset(ctx, accountID, reset); err != nil || !applied {
+	} else if applied, err := recoverer.RecoverOpenAIQuotaReset(ctx, accountID, reset); err != nil || !applied {
 		slog.Warn("openai_quota_reset_account_recovery_failed", "account_id", accountID, "error_code", infraerrors.Reason(err))
 		result.WarningCode = OpenAIQuotaResetWarningAccountRecoveryFailed
-		return result
+	} else {
+		result.AccountStateRecovered = true
 	}
-	result.AccountStateRecovered = true
 
 	if quota != nil {
 		usage, usageErr := quota.QueryUsage(ctx, accountID)
+		identityDrifted := reset != nil && reset.memberIdentity != "" && usage != nil &&
+			usage.weeklyIdentity != "" && usage.weeklyIdentity != reset.memberIdentity
 		switch {
 		case usageErr != nil || usage == nil:
 			slog.Warn("openai_quota_reset_cache_refresh_failed", "account_id", accountID, "error_code", infraerrors.Reason(usageErr))
-			result.WarningCode = OpenAIQuotaResetWarningCacheRefreshFailed
+			if result.WarningCode == "" {
+				result.WarningCode = OpenAIQuotaResetWarningCacheRefreshFailed
+			}
+		case identityDrifted:
+			// 换绑发生在重置后刷新前：不把新成员的快照误当成旧成员的本次重置结果返回。
+			slog.Warn("openai_quota_reset_post_refresh_identity_changed", "account_id", accountID)
+			if result.WarningCode == "" {
+				result.WarningCode = OpenAIQuotaResetWarningAccountRecoveryFailed
+			}
 		default:
 			if err := quota.CachePostResetSnapshot(ctx, accountID, usage); err != nil {
 				slog.Warn("openai_quota_reset_cache_refresh_failed", "account_id", accountID, "error_code", infraerrors.Reason(err))
-				result.WarningCode = OpenAIQuotaResetWarningCacheRefreshFailed
+				if result.WarningCode == "" {
+					result.WarningCode = OpenAIQuotaResetWarningCacheRefreshFailed
+				}
 			} else {
 				result.Quota = usage
 				result.CacheRefreshed = true

@@ -8,11 +8,18 @@ import (
 )
 
 func (r *accountRepository) RecoverOpenAIQuotaResetIfUnchanged(ctx context.Context, expected *service.Account) (bool, error) {
+	return r.RecoverOpenAIQuotaResetScopedIfUnchanged(ctx, expected, service.OpenAIQuotaResetRecoveryScope{
+		ClearRateLimit:   true,
+		ClearTempUnsched: true,
+	})
+}
+
+func (r *accountRepository) RecoverOpenAIQuotaResetScopedIfUnchanged(ctx context.Context, expected *service.Account, scope service.OpenAIQuotaResetRecoveryScope) (bool, error) {
 	if expected == nil || expected.ID <= 0 || !expected.IsOpenAIOAuth() || expected.IsShadow() {
 		return false, nil
 	}
 	if scoped := r.accountTransactionScope(ctx); scoped != r {
-		return scoped.RecoverOpenAIQuotaResetIfUnchanged(ctx, expected)
+		return scoped.RecoverOpenAIQuotaResetScopedIfUnchanged(ctx, expected, scope)
 	}
 	identity, nulls, err := marshalOAuthCredentialIdentity(expected.Credentials)
 	if err != nil {
@@ -34,9 +41,15 @@ func (r *accountRepository) RecoverOpenAIQuotaResetIfUnchanged(ctx context.Conte
 		UPDATE accounts SET
 			status=CASE WHEN status='error' THEN 'active' ELSE status END,
 			error_message=CASE WHEN status='error' THEN '' ELSE error_message END,
-			rate_limited_at=NULL, rate_limit_reset_at=NULL, overload_until=NULL,
-			temp_unschedulable_until=NULL, temp_unschedulable_reason=NULL,
-			extra=COALESCE(extra,'{}'::jsonb) - 'model_rate_limits' - 'antigravity_quota_scopes' - $13::text,
+			rate_limited_at=CASE WHEN $16 THEN NULL ELSE rate_limited_at END,
+			rate_limit_reset_at=CASE WHEN $16 THEN NULL ELSE rate_limit_reset_at END,
+			overload_until=CASE WHEN $16 THEN NULL ELSE overload_until END,
+			temp_unschedulable_until=CASE WHEN $17 THEN NULL ELSE temp_unschedulable_until END,
+			temp_unschedulable_reason=CASE WHEN $17 THEN NULL ELSE temp_unschedulable_reason END,
+			extra=CASE WHEN $16
+				THEN COALESCE(extra,'{}'::jsonb) - 'model_rate_limits' - 'antigravity_quota_scopes' - $13::text
+				ELSE COALESCE(extra,'{}'::jsonb) - 'antigravity_quota_scopes'
+			END,
 			updated_at=NOW()
 		WHERE id=$1 AND deleted_at IS NULL AND platform='openai' AND type='oauth' AND parent_account_id IS NULL
 			AND ($3::jsonb || COALESCE(credentials,'{}'::jsonb)) @> $2::jsonb
@@ -53,7 +66,8 @@ func (r *accountRepository) RecoverOpenAIQuotaResetIfUnchanged(ctx context.Conte
 		SELECT $15,id,NULL FROM updated`, expected.ID, identity, nulls, expected.ProxyID,
 		expected.Status, expected.ErrorMessage, expected.RateLimitedAt, expected.RateLimitResetAt,
 		expected.OverloadUntil, expected.TempUnschedulableUntil, expected.TempUnschedulableReason, string(state),
-		service.OpenAICodexRateLimitStateExtraKey, service.OpenAIUpstreamHealthExtraKey, service.SchedulerOutboxEventAccountChanged)
+		service.OpenAICodexRateLimitStateExtraKey, service.OpenAIUpstreamHealthExtraKey, service.SchedulerOutboxEventAccountChanged,
+		scope.ClearRateLimit, scope.ClearTempUnsched)
 	if err != nil {
 		return false, err
 	}

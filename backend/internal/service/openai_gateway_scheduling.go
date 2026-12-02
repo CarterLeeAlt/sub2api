@@ -691,7 +691,19 @@ func resolveAccountExtraNumber(extra map[string]any, keys ...string) (float64, b
 // without this check an old used_percent would keep the account paused forever even
 // after the real window reset.
 func resolveOpenAIQuotaUtilization(extra map[string]any, window string, now time.Time) (float64, bool) {
-	usedPercent := readOpenAIQuotaUsedPercent(extra, window)
+	if present, known := codexWhamWindowPresence(extra, window); known && !present {
+		return 0, false
+	}
+	var usedPercent float64
+	if (window == "5h" || window == "7d") && codexWhamSnapshotGeneration(extra) != "" {
+		if v, ok := resolveAccountExtraNumber(extra, "codex_wham_"+window+"_used_percent"); ok {
+			usedPercent = v
+		} else {
+			usedPercent = readOpenAIQuotaUsedPercent(extra, window)
+		}
+	} else {
+		usedPercent = readOpenAIQuotaUsedPercent(extra, window)
+	}
 	if usedPercent <= 0 {
 		return 0, false
 	}
@@ -742,10 +754,22 @@ func openAIQuotaWindowReset(extra map[string]any, window string, now time.Time) 
 	return ok && !now.Before(resetAt)
 }
 
-// 绝对时间优先；相对倒计时必须锚定快照采样时间，不能随每次评分向后滑动。
+// 绝对时间优先；有权威 WHAM 快照时尊重窗口存在性并优先使用 WHAM 专写重置时刻，确保百分比与到期判断同源。
 func openAICodexWindowResetAt(extra map[string]any, window string) (time.Time, bool) {
 	if len(extra) == 0 {
 		return time.Time{}, false
+	}
+	if window == "5h" || window == "7d" {
+		if present, known := codexWhamWindowPresence(extra, window); known && !present {
+			return time.Time{}, false
+		}
+		if codexWhamSnapshotGeneration(extra) != "" {
+			if resetAtRaw, ok := extra["codex_wham_"+window+"_reset_at"]; ok {
+				if resetAt, err := parseTime(fmt.Sprint(resetAtRaw)); err == nil {
+					return resetAt, true
+				}
+			}
+		}
 	}
 	if resetAtRaw, ok := extra["codex_"+window+"_reset_at"]; ok {
 		if resetAt, err := parseTime(fmt.Sprint(resetAtRaw)); err == nil {

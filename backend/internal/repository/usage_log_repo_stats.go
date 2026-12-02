@@ -310,6 +310,11 @@ func (r *usageLogRepository) GetAccountWindowStats(ctx context.Context, accountI
 	return queryAccountWindowStats(ctx, r.sql, accountID, startTime, nil)
 }
 
+// GetAccountWindowStatsInRange 获取账号在 [startTime, endTime) 区间内的统计，供同页多窗口共享统一截断上界。
+func (r *usageLogRepository) GetAccountWindowStatsInRange(ctx context.Context, accountID int64, startTime, endTime time.Time) (*usagestats.AccountStats, error) {
+	return queryAccountWindowStats(ctx, r.sql, accountID, startTime, &endTime)
+}
+
 func queryAccountWindowStats(ctx context.Context, queryer sqlQueryer, accountID int64, startTime time.Time, endTime *time.Time) (*usagestats.AccountStats, error) {
 	query := `
 		SELECT

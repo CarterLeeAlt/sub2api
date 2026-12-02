@@ -722,6 +722,7 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 	previousProbeIdentity := upstreamBillingProbeIdentity(account)
 	previousBusinessExpiry := account.Extra[CodexImportBusinessExpiryKey]
 	previousOllamaUsageIdentity := ollamaCloudUsageIdentity(account)
+	previousOpenAIIdentity := openAIOAuthQuotaIdentityTuple(account)
 	// 安全/身份不变量(影子账号):通用更新路径被 edit/re-auth/refresh/batch 共用,
 	// 必须在此守住,否则仅在创建时的保证可被这些路径绕过。
 	if account.IsCredentialShadow() {
@@ -825,6 +826,7 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 			OllamaCloudUsageSessionExtraKey,
 			OllamaCloudUsageAutoRefreshExtraKey,
 			OllamaCloudUsageSnapshotExtraKey,
+			OpenAIIdentityBoundAtKey,
 		} {
 			if v, ok := account.Extra[key]; ok {
 				normalizedExtra[key] = v
@@ -920,6 +922,28 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 			delete(account.Extra, OllamaCloudUsageSessionExtraKey)
 			delete(account.Extra, OllamaCloudUsageAutoRefreshExtraKey)
 			delete(account.Extra, OllamaCloudUsageSnapshotExtraKey)
+		}
+	}
+	openAIIdentityChanged := previousOpenAIIdentity.isOAuth && !reflect.DeepEqual(previousOpenAIIdentity, openAIOAuthQuotaIdentityTuple(account))
+	var openAIIdentityBoundAt string
+	var previousOldThresholdReason string
+	if openAIIdentityChanged {
+		if account.Extra == nil {
+			account.Extra = make(map[string]any)
+		}
+		clearOpenAIQuotaSnapshotExtra(account.Extra)
+		if account.IsOpenAIOAuth() {
+			openAIIdentityBoundAt = time.Now().UTC().Format(time.RFC3339Nano)
+			account.Extra[OpenAIIdentityBoundAtKey] = openAIIdentityBoundAt
+		}
+		// 清除属于旧身份的运行态限流与阈值停调，防止删除结构化标记后残留无法自愈的旧 429。
+		account.RateLimitedAt = nil
+		account.RateLimitResetAt = nil
+		account.OverloadUntil = nil
+		if IsAccountSchedulingThresholdReason(account.TempUnschedulableReason) {
+			previousOldThresholdReason = account.TempUnschedulableReason
+			account.TempUnschedulableUntil = nil
+			account.TempUnschedulableReason = ""
 		}
 	}
 	// 只在指针非 nil 时更新 Concurrency（支持设置为 0）
@@ -1033,6 +1057,21 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 	if input.ProxyID != nil && !account.IsCredentialShadow() {
 		if err := s.propagateProxyToShadows(ctx, id, account.ProxyID); err != nil {
 			return nil, err
+		}
+	}
+	if previousOldThresholdReason != "" {
+		// 条件匹配换绑前的阈值停调原因再清除，防止误清换绑后新身份刚刚写入的停调。
+		if pauseRepo, ok := s.accountRepo.(AccountSchedulingThresholdPauseRepository); ok {
+			if _, err := pauseRepo.ReconcileAccountSchedulingThresholdPause(ctx, id, previousOldThresholdReason, nil, ""); err != nil {
+				slog.Warn("openai_rebind_clear_temp_unschedulable_failed", "account_id", id, "error", err)
+			}
+		} else if err := s.accountRepo.ClearTempUnschedulable(ctx, id); err != nil {
+			slog.Warn("openai_rebind_clear_temp_unschedulable_failed", "account_id", id, "error", err)
+		}
+	}
+	if openAIIdentityChanged && !account.IsCredentialShadow() {
+		if err := s.clearSparkShadowQuotaSnapshots(ctx, id, openAIIdentityBoundAt); err != nil {
+			slog.Warn("openai_clear_spark_shadow_quota_snapshots_failed", "account_id", id, "error", err)
 		}
 	}
 
@@ -1736,6 +1775,80 @@ func (s *adminServiceImpl) CreateShadow(ctx context.Context, parentID int64, opt
 // Calling this for a non-parent account is a harmless no-op.
 func (s *adminServiceImpl) propagateProxyToShadows(ctx context.Context, parentID int64, proxyID *int64) error {
 	return propagateAccountProxyToShadows(ctx, s.accountRepo, parentID, proxyID)
+}
+
+type openAIOAuthQuotaIdentity struct {
+	isOAuth   bool
+	fedRAMP   bool
+	workspace string
+	userID    string
+	email     string
+}
+
+func openAIOAuthQuotaIdentityTuple(account *Account) openAIOAuthQuotaIdentity {
+	if account == nil || !account.IsOpenAIOAuth() {
+		return openAIOAuthQuotaIdentity{}
+	}
+	return openAIOAuthQuotaIdentity{
+		isOAuth:   true,
+		fedRAMP:   account.IsChatGPTAccountFedRAMP(),
+		workspace: strings.ToLower(strings.TrimSpace(firstStringValue(account.Credentials, "chatgpt_account_id", "organization_id"))),
+		userID:    strings.ToLower(strings.TrimSpace(account.GetChatGPTUserID())),
+		email:     strings.ToLower(strings.TrimSpace(firstStringValue(account.Credentials, "email"))),
+	}
+}
+
+func clearOpenAIQuotaSnapshotExtra(extra map[string]any) {
+	if len(extra) == 0 {
+		return
+	}
+	for k := range extra {
+		if isOpenAIQuotaSnapshotExtraKey(k) {
+			delete(extra, k)
+		}
+	}
+}
+
+func (s *adminServiceImpl) clearSparkShadowQuotaSnapshots(ctx context.Context, parentID int64, boundAt string) error {
+	shadows, err := s.accountRepo.ListShadowsByParent(ctx, parentID)
+	if err != nil {
+		return fmt.Errorf("list spark shadows for quota snapshot cleanup: %w", err)
+	}
+	for _, shadow := range shadows {
+		if shadow == nil {
+			continue
+		}
+		// 使用键级 UpdateExtra 而非整行 Update，避免覆盖并发写入的新快照或无关配置字段。
+		patch := make(map[string]any)
+		for k := range shadow.Extra {
+			if isOpenAIQuotaSnapshotExtraKey(k) {
+				patch[k] = nil
+			}
+		}
+		if boundAt != "" {
+			patch[OpenAIIdentityBoundAtKey] = boundAt
+		}
+		if len(patch) == 0 {
+			continue
+		}
+		if err := s.accountRepo.UpdateExtra(ctx, shadow.ID, patch); err != nil {
+			return fmt.Errorf("clear spark shadow %d quota snapshot: %w", shadow.ID, err)
+		}
+	}
+	return nil
+}
+
+func isOpenAIQuotaSnapshotExtraKey(k string) bool {
+	return strings.HasPrefix(k, "codex_5h_") ||
+		strings.HasPrefix(k, "codex_7d_") ||
+		strings.HasPrefix(k, "codex_primary_") ||
+		strings.HasPrefix(k, "codex_secondary_") ||
+		strings.HasPrefix(k, "codex_wham_") ||
+		k == "codex_usage_updated_at" ||
+		k == openaiQuotaCreditsKey ||
+		k == openaiQuotaResetCreditsKey ||
+		k == OpenAICodexRateLimitStateExtraKey ||
+		k == OpenAIUpstreamHealthExtraKey
 }
 
 // propagateAccountProxyToShadows 把母账号的 proxy 同步到其所有 spark 影子(影子 proxy 恒继承母账号)。

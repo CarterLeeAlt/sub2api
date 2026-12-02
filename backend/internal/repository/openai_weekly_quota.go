@@ -92,8 +92,9 @@ func RecordOpenAIWeeklySeatChange(ctx context.Context, db *sql.DB, change OpenAI
 	if !periodEnd.Valid {
 		periodEnd = snapshotEnd
 	}
-	result.ActivePeriod = now.Before(change.ExpectedWeeklyEnd) && periodEnd.Valid && periodEnd.Time.Equal(change.ExpectedWeeklyEnd) &&
-		snapshotEnd.Valid && snapshotEnd.Time.Equal(change.ExpectedWeeklyEnd)
+	periodMatches := periodEnd.Valid && periodEnd.Time.Equal(change.ExpectedWeeklyEnd)
+	snapshotMatches := snapshotEnd.Valid && snapshotEnd.Time.Equal(change.ExpectedWeeklyEnd)
+	result.ActivePeriod = now.Before(change.ExpectedWeeklyEnd) && (periodMatches || snapshotMatches)
 	if !result.ActivePeriod && now.Before(change.ExpectedWeeklyEnd) {
 		return nil, fmt.Errorf("current weekly window does not match the expected end %s", change.ExpectedWeeklyEnd.Format(time.RFC3339))
 	}

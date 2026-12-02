@@ -101,6 +101,9 @@ func TestAccountRepository_UpdateOpenAICodexWhamSnapshotIfNewer_IsMonotonicAndAt
 			t.Cleanup(func() { _ = client.Close() })
 
 			mock.ExpectBegin()
+			mock.ExpectQuery(`(?s)SELECT "accounts"\."id", "accounts"\."extra" FROM "accounts".*FOR UPDATE`).
+				WithArgs(int64(17)).
+				WillReturnRows(sqlmock.NewRows([]string{"id", "extra"}).AddRow(int64(17), []byte(`{}`)))
 			mock.ExpectExec(`(?s)`+regexp.QuoteMeta("UPDATE accounts")+`.*`+regexp.QuoteMeta("CASE")+`.*`+regexp.QuoteMeta("::timestamptz <= $3::timestamptz")).
 				WithArgs(sqlmock.AnyArg(), int64(17), generation, int64(17), sqlmock.AnyArg(), sqlmock.AnyArg(), nil).
 				WillReturnResult(sqlmock.NewResult(0, tt.affected))

@@ -569,8 +569,8 @@ func TestOpenAIQuotaEstimateBoundaryOverlapSmoothlyUpdatesLargeSpan(t *testing.T
 func TestCodexWindowStatsStartResetJitterBuffer(t *testing.T) {
 	now := time.Date(2026, 11, 30, 17, 0, 0, 0, time.UTC)
 	reset := now.Add(4 * time.Hour)
-	idle := codexWindowStatsStart(&UsageProgress{Utilization: 0, ResetsAt: &reset}, 5*time.Hour, now)
+	idle := codexFiveHourStatsStart(nil, &UsageProgress{Utilization: 0, ResetsAt: &reset}, now)
 	require.Equal(t, reset.Add(-5*time.Hour), idle)
-	active := codexWindowStatsStart(&UsageProgress{Utilization: 12, ResetsAt: &reset}, 5*time.Hour, now)
+	active := codexFiveHourStatsStart(nil, &UsageProgress{Utilization: 12, ResetsAt: &reset}, now)
 	require.Equal(t, reset.Add(-5*time.Hour-OpenAIQuotaObservationResetJitter), active)
 }

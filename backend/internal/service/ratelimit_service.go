@@ -600,18 +600,18 @@ func (s *RateLimitService) openAICodexQuota429Recovered(ctx context.Context, acc
 		thresholds = s.settingService.GetAccountSchedulingThresholds(ctx)
 	}
 	recoveryThreshold := openAICodex429RecoveryThreshold(account, thresholds)
-	windows := []string{state.Window}
-	// With proactive pausing enabled, both windows must support recovery. Do
-	// not mix a WHAM generation with percentages from later response headers.
-	if state.Window == "all" || recoveryThreshold < 100 {
-		windows = []string{"5h", "7d"}
-	}
+	// 双窗均受 WHAM 权威观测约束：即便 429 仅标记了其中一个窗口（例如 7d），
+	// 若另一个现存窗口仍 >= 恢复阈值（含 100% 耗尽），也不得提前放行账号。
+	windows := []string{"5h", "7d"}
 	for _, window := range windows {
 		present, known := codexWhamWindowPresence(account.Extra, window)
 		if !known {
 			return false
 		}
 		if !present {
+			continue
+		}
+		if reset := parseSchedulingResetAt(account.Extra["codex_wham_"+window+"_reset_at"]); reset != nil && !now.Before(*reset) {
 			continue
 		}
 		usedPercent, ok := resolveAccountExtraNumber(account.Extra, "codex_wham_"+window+"_used_percent")
