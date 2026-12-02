@@ -42,31 +42,27 @@ func BuildOpenAIQuotaObservations(identity *Account, updates map[string]any) []O
 		periodCrossedQueryStart := false
 		// 先确定窗口自身边界（含同窗换档前移起点），再叠加已确认的兑换时刻与换绑时刻下界，
 		// 防止同窗对齐把下界拉回到已确认的重置或换绑时刻之前。
+		var periodStartKey, periodEndKey string
 		switch window {
 		case "7d":
-			weeklyStartStr := strings.TrimSpace(optionalExtraString(updates, OpenAIWeeklyPeriodStartKey))
-			if periodStart := parseSchedulingResetAt(weeklyStartStr); periodStart != nil {
-				weeklyEnd := parseSchedulingResetAt(updates[OpenAIWeeklyPeriodEndKey])
-				sameWindowByEnd := weeklyEnd != nil && absDuration(weeklyEnd.Sub(reading.ResetAt)) <= OpenAIQuotaObservationResetJitter
-				if periodStart.After(reading.PeriodStart) || (sameWindowByEnd && !periodStart.After(*started)) {
-					if !periodStart.After(*started) {
-						reading.PeriodStart = *periodStart
-					} else {
-						// 新周期边界落在本次查询起止之间：绝不回退到上一周期起点累计旧成本，
-						// 并禁止此跨界过渡样本作为已验证估算基线。
-						reading.PeriodStart = *started
-						periodCrossedQueryStart = true
-					}
-				}
-			}
+			periodStartKey, periodEndKey = OpenAIWeeklyPeriodStartKey, OpenAIWeeklyPeriodEndKey
 		case "5h":
-			if fiveHourStart := strings.TrimSpace(optionalExtraString(updates, OpenAIFiveHourPeriodStartKey)); fiveHourStart != "" {
-				if periodStart := parseSchedulingResetAt(fiveHourStart); periodStart != nil && periodStart.After(reading.PeriodStart) {
-					if !periodStart.After(*started) {
-						reading.PeriodStart = *periodStart
-					} else {
-						reading.PeriodStart = *started
-						periodCrossedQueryStart = true
+			periodStartKey, periodEndKey = OpenAIFiveHourPeriodStartKey, OpenAIFiveHourPeriodEndKey
+		}
+		if periodStartKey != "" {
+			if savedStartStr := strings.TrimSpace(optionalExtraString(updates, periodStartKey)); savedStartStr != "" {
+				if periodStart := parseSchedulingResetAt(savedStartStr); periodStart != nil {
+					savedEnd := parseSchedulingResetAt(updates[periodEndKey])
+					sameWindowByEnd := savedEnd != nil && absDuration(savedEnd.Sub(reading.ResetAt)) <= OpenAIQuotaObservationResetJitter
+					if periodStart.After(reading.PeriodStart) || sameWindowByEnd {
+						if !periodStart.After(*started) {
+							reading.PeriodStart = *periodStart
+						} else if periodStart.After(reading.PeriodStart) || !IsOpenAIQuotaObservationIdleSliding(reading) {
+							// 活跃窗新周期边界落在本次查询起止之间：绝不回退到上一周期起点累计旧成本，
+							// 并禁止此跨界过渡样本作为已验证估算基线（空闲滑动 0% 样本保留既有 5s 起点钳制）。
+							reading.PeriodStart = *started
+							periodCrossedQueryStart = true
+						}
 					}
 				}
 			}

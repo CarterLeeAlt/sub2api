@@ -24,6 +24,20 @@ vi.mock('vue-i18n', async () => {
   }
 })
 
+const expectedEstimatedTotalCostClasses = [
+  'rounded',
+  'bg-slate-100',
+  'px-1.5',
+  'py-0.5',
+  'text-slate-700',
+  'ring-1',
+  'ring-inset',
+  'ring-slate-200/90',
+  'dark:bg-slate-800',
+  'dark:text-slate-200',
+  'dark:ring-slate-700'
+].sort()
+
 describe('UsageProgressBar', () => {
   beforeEach(() => {
     vi.useFakeTimers()
@@ -53,8 +67,7 @@ describe('UsageProgressBar', () => {
     const estimatedCost = wrapper.get('[data-test="estimated-total-cost"]')
     expect(estimatedCost.text()).toBe('T $124.54')
     expect(estimatedCost.attributes('title')).toBe('admin.accounts.usageWindow.estimatedTotalCostTooltip')
-    expect(estimatedCost.classes()).toContain('font-medium')
-    expect(estimatedCost.classes()).toContain('bg-sky-50')
+    expect(estimatedCost.classes().sort()).toEqual(expectedEstimatedTotalCostClasses)
 
     // 统计行应位于对应进度条下方，避免把 7d 统计错看成上方 5h 窗口数据
     const children = wrapper.element.children
@@ -93,11 +106,10 @@ describe('UsageProgressBar', () => {
     expect(wrapper.find('details').exists()).toBe(false)
     expect(wrapper.find('[data-test="estimated-total-cost"]').exists()).toBe(priced)
     if (priced) {
-      expect(wrapper.get('[data-test="estimated-total-cost"]').text()).toBe('T $50.00')
-      expect(wrapper.get('[data-test="estimated-total-cost"]').attributes('title')).toBe(title)
-      expect(wrapper.get('[data-test="estimated-total-cost"]').classes()).toContain(
-        status === 'historical' ? 'bg-amber-50' : 'bg-sky-50'
-      )
+      const estimatedCost = wrapper.get('[data-test="estimated-total-cost"]')
+      expect(estimatedCost.text()).toBe('T $50.00')
+      expect(estimatedCost.attributes('title')).toBe(title)
+      expect(estimatedCost.classes().sort()).toEqual(expectedEstimatedTotalCostClasses)
     }
     wrapper.unmount()
   })

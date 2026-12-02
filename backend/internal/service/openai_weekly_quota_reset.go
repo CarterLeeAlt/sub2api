@@ -299,6 +299,62 @@ func (r *fiveHourQuotaReading) identityMismatch() bool {
 	return (r.WorkspaceMatched != nil && !*r.WorkspaceMatched) || (r.MemberMatched != nil && !*r.MemberMatched)
 }
 
+func sameConfirmedScheduleReading(
+	prevObserved, prevReset, currObserved, currReset time.Time,
+	prevReportedReset, currReportedReset, prevWindowSec, currWindowSec int,
+	prevIdentity, currIdentity string,
+	prevWorkspaceMatched, prevMemberMatched, currWorkspaceMatched, currMemberMatched *bool,
+) bool {
+	if prevReportedReset <= 0 || currReportedReset <= 0 || scheduleShifted(prevReportedReset, currReportedReset) {
+		return false
+	}
+	if prevWindowSec <= 0 || prevWindowSec != currWindowSec {
+		return false
+	}
+	if prevIdentity == "" || currIdentity != prevIdentity ||
+		!quotaIdentityConfirmed(prevWorkspaceMatched) || !quotaIdentityConfirmed(prevMemberMatched) ||
+		!quotaIdentityConfirmed(currWorkspaceMatched) || !quotaIdentityConfirmed(currMemberMatched) {
+		return false
+	}
+	// 两次采样都必须处于各自上报的有效活跃窗口 [start, reset) 内，防止过期或未开窗排期触发切期。
+	windowDur := time.Duration(prevWindowSec) * time.Second
+	prevStart := prevReset.Add(-windowDur)
+	currStart := currReset.Add(-windowDur)
+	return prevReset.After(prevObserved) && !prevStart.After(prevObserved) &&
+		currReset.After(currObserved) && !currStart.After(currObserved)
+}
+
+func shouldSelfHealStaleWindowBoundary(
+	lastObserved, prevObserved, prevReset, currObserved, currReset time.Time,
+	prevReportedReset, currReportedReset, prevWindowSec, currWindowSec int,
+	prevIdentity, currIdentity string,
+	prevWorkspaceMatched, prevMemberMatched, currWorkspaceMatched, currMemberMatched *bool,
+	saved, savedEnd *time.Time,
+	candidateStart time.Time,
+) bool {
+	if saved == nil || savedEnd == nil {
+		return false
+	}
+	// 自愈必须基于紧邻上一轮快照的有效样本，避免中间夹杂缺窗等异常轮次后绕过连续确认。
+	if lastObserved.IsZero() || !prevObserved.Equal(lastObserved) {
+		return false
+	}
+	if !sameConfirmedScheduleReading(
+		prevObserved, prevReset, currObserved, currReset,
+		prevReportedReset, currReportedReset, prevWindowSec, currWindowSec,
+		prevIdentity, currIdentity,
+		prevWorkspaceMatched, prevMemberMatched, currWorkspaceMatched, currMemberMatched,
+	) {
+		return false
+	}
+	// 两次连续采样都必须已偏离旧 period_end 超过容差，避免单次越过容差边界就误触发自愈。
+	if absDuration(prevReset.Sub(*savedEnd)) <= OpenAIQuotaObservationResetJitter ||
+		absDuration(currReset.Sub(*savedEnd)) <= OpenAIQuotaObservationResetJitter {
+		return false
+	}
+	return candidateStart.After(*saved) && !candidateStart.After(currObserved)
+}
+
 func scheduleShifted(previousReported, currentReported int) bool {
 	if currentReported <= 0 || previousReported <= 0 {
 		return false
@@ -506,14 +562,14 @@ func ApplyOpenAIWeeklyReset(old, updates map[string]any) *OpenAIWeeklyReset {
 		if previous != nil && old[codexWham7dWindowPresentKey] == true && updates[codexWham7dWindowPresentKey] == false {
 			weeklyEvent = &OpenAIWeeklyReset{Reason: "weekly_window_absent", Source: "upstream_observation", Previous: previous}
 		}
-		applyOpenAIFiveHourPeriod(old, updates, previous5h, current5h, &tracking5h, weeklyEvent, identityBoundAt)
+		applyOpenAIFiveHourPeriod(old, updates, previous5h, current5h, &tracking5h, weeklyEvent, identityBoundAt, lastObserved)
 		return weeklyEvent
 	}
 
 	event := &OpenAIWeeklyReset{Previous: previous, Current: current}
 	if current.identityMismatch() {
 		event.Reason, event.Source = "weekly_identity_mismatched", "upstream_observation"
-		applyOpenAIFiveHourPeriod(old, updates, previous5h, current5h, &tracking5h, event, identityBoundAt)
+		applyOpenAIFiveHourPeriod(old, updates, previous5h, current5h, &tracking5h, event, identityBoundAt, lastObserved)
 		return event
 	}
 	if previous != nil && current.Identity != "" && previous.Identity != "" && current.Identity != previous.Identity {
@@ -532,7 +588,7 @@ func ApplyOpenAIWeeklyReset(old, updates map[string]any) *OpenAIWeeklyReset {
 		updates[OpenAIWeeklyPeriodEndKey] = current.ResetAt.UTC().Format(time.RFC3339Nano)
 		event.Start = freshStart
 		event.Reason, event.Source = "weekly_identity_changed", "upstream_observation"
-		applyOpenAIFiveHourPeriod(old, updates, previous5h, current5h, &tracking5h, event, identityBoundAt)
+		applyOpenAIFiveHourPeriod(old, updates, previous5h, current5h, &tracking5h, event, identityBoundAt, lastObserved)
 		return event
 	}
 
@@ -563,14 +619,14 @@ func ApplyOpenAIWeeklyReset(old, updates map[string]any) *OpenAIWeeklyReset {
 		if saved == nil || previous.clampedNominalStart().After(saved.Add(time.Duration(openAIIdleWindowSlackSeconds)*time.Second)) {
 			event.Start = start
 			event.Reason, event.Source = "idle_window_reset", "upstream_weekly_schedule"
-			applyOpenAIFiveHourPeriod(old, updates, previous5h, current5h, &tracking5h, event, identityBoundAt)
+			applyOpenAIFiveHourPeriod(old, updates, previous5h, current5h, &tracking5h, event, identityBoundAt, lastObserved)
 			return event
 		}
-		applyOpenAIFiveHourPeriod(old, updates, previous5h, current5h, &tracking5h, nil, identityBoundAt)
+		applyOpenAIFiveHourPeriod(old, updates, previous5h, current5h, &tracking5h, nil, identityBoundAt, lastObserved)
 		return nil
 	}
 
-	boundary := selectWeeklyQuotaBoundary(previous, current, saved, savedPeriodEnd, identityBoundAt, &tracking, event)
+	boundary := selectWeeklyQuotaBoundary(previous, current, saved, savedPeriodEnd, identityBoundAt, lastObserved, &tracking, event)
 	tracking.LastValid = current
 	if current.effectiveTier() != "" {
 		tracking.LastTier = current
@@ -580,10 +636,10 @@ func ApplyOpenAIWeeklyReset(old, updates map[string]any) *OpenAIWeeklyReset {
 		event.Start = clampToIdentityBoundAt(event.Start, identityBoundAt, current.ObservedAt)
 		updates[OpenAIWeeklyPeriodStartKey] = event.Start.UTC().Format(time.RFC3339Nano)
 		updates[OpenAIWeeklyPeriodEndKey] = current.ResetAt.UTC().Format(time.RFC3339Nano)
-		applyOpenAIFiveHourPeriod(old, updates, previous5h, current5h, &tracking5h, event, identityBoundAt)
+		applyOpenAIFiveHourPeriod(old, updates, previous5h, current5h, &tracking5h, event, identityBoundAt, lastObserved)
 		return event
 	}
-	applyOpenAIFiveHourPeriod(old, updates, previous5h, current5h, &tracking5h, nil, identityBoundAt)
+	applyOpenAIFiveHourPeriod(old, updates, previous5h, current5h, &tracking5h, nil, identityBoundAt, lastObserved)
 	if previous == nil || current.changedSince(previous) {
 		event.Reason, event.Source = "reading_changed", "existing_boundary"
 		if saved != nil {
@@ -600,6 +656,7 @@ func applyOpenAIFiveHourPeriod(
 	tracking *fiveHourQuotaTracking,
 	weeklyEvent *OpenAIWeeklyReset,
 	identityBoundAt *time.Time,
+	lastObserved time.Time,
 ) {
 	saved := parseSchedulingResetAt(old[OpenAIFiveHourPeriodStartKey])
 	savedEnd := parseSchedulingResetAt(old[OpenAIFiveHourPeriodEndKey])
@@ -648,7 +705,7 @@ func applyOpenAIFiveHourPeriod(
 		return
 	}
 
-	start, moved := selectFiveHourQuotaBoundary(previous, current, saved, savedEnd, identityBoundAt, tracking, weeklyEvent)
+	start, moved := selectFiveHourQuotaBoundary(previous, current, saved, savedEnd, identityBoundAt, lastObserved, tracking, weeklyEvent)
 	tracking.LastValid = current
 	storeFiveHourQuotaTracking(updates, *tracking)
 	if moved {
@@ -661,6 +718,7 @@ func applyOpenAIFiveHourPeriod(
 func selectFiveHourQuotaBoundary(
 	previous, current *fiveHourQuotaReading,
 	saved, savedEnd, identityBoundAt *time.Time,
+	lastObserved time.Time,
 	tracking *fiveHourQuotaTracking,
 	weeklyEvent *OpenAIWeeklyReset,
 ) (time.Time, bool) {
@@ -739,8 +797,26 @@ func selectFiveHourQuotaBoundary(
 		return current.resetObservationAnchor(previous.ObservedAt), true
 	}
 
-	if pending := tracking.PendingSchedule; pending != nil && current.ReportedResetAt == pending.ReportedResetAt &&
-		current.WindowSeconds == pending.WindowSeconds && current.Identity == pending.Identity && rawStart.After(*saved) && !rawStart.After(current.ObservedAt) {
+	if pending := tracking.PendingSchedule; pending != nil && sameConfirmedScheduleReading(
+		pending.ObservedAt, pending.ResetAt, current.ObservedAt, current.ResetAt,
+		pending.ReportedResetAt, current.ReportedResetAt, pending.WindowSeconds, current.WindowSeconds,
+		pending.Identity, current.Identity,
+		pending.WorkspaceMatched, pending.MemberMatched, current.WorkspaceMatched, current.MemberMatched,
+	) && rawStart.After(*saved) && !rawStart.After(current.ObservedAt) {
+		tracking.PendingSchedule, tracking.PendingAfter = nil, nil
+		tracking.ResetAfter, tracking.ResetBy = nil, nil
+		return rawStart, true
+	}
+
+	// Self-heal a persisted 5h boundary whose saved period_end no longer matches
+	// two consecutive verified active readings on a stable upstream schedule.
+	if shouldSelfHealStaleWindowBoundary(
+		lastObserved, previous.ObservedAt, previous.ResetAt, current.ObservedAt, current.ResetAt,
+		previous.ReportedResetAt, current.ReportedResetAt, previous.WindowSeconds, current.WindowSeconds,
+		previous.Identity, current.Identity,
+		previous.WorkspaceMatched, previous.MemberMatched, current.WorkspaceMatched, current.MemberMatched,
+		saved, savedEnd, rawStart,
+	) {
 		tracking.PendingSchedule, tracking.PendingAfter = nil, nil
 		tracking.ResetAfter, tracking.ResetBy = nil, nil
 		return rawStart, true
@@ -795,7 +871,7 @@ func storeFiveHourQuotaTracking(updates map[string]any, tracking fiveHourQuotaTr
 	}
 }
 
-func selectWeeklyQuotaBoundary(previous, current *weeklyQuotaReading, saved, savedPeriodEnd, identityBoundAt *time.Time, tracking *weeklyQuotaTracking, event *OpenAIWeeklyReset) bool {
+func selectWeeklyQuotaBoundary(previous, current *weeklyQuotaReading, saved, savedPeriodEnd, identityBoundAt *time.Time, lastObserved time.Time, tracking *weeklyQuotaTracking, event *OpenAIWeeklyReset) bool {
 	if saved == nil {
 		event.Start, event.Reason, event.Source = clampToIdentityBoundAt(current.clampedNominalStart(), identityBoundAt, current.ObservedAt), "first_observation", "initial_schedule_estimate"
 		return true
@@ -869,10 +945,24 @@ func selectWeeklyQuotaBoundary(previous, current *weeklyQuotaReading, saved, sav
 		event.Start, event.Reason, event.Source = current.resetObservationAnchor(previous.ObservedAt), "usage_reset_observed", "first_observation_after_reset"
 		event.ObservedAfter, event.ObservedBy = &previous.ObservedAt, &current.ObservedAt
 		tracking.ResetAfter, tracking.ResetBy = event.ObservedAfter, event.ObservedBy
-	} else if pending := tracking.PendingSchedule; pending != nil && current.ReportedResetAt == pending.ReportedResetAt &&
-		current.WindowSeconds == pending.WindowSeconds && current.Identity == pending.Identity && start.After(*saved) && !start.After(current.ObservedAt) {
+	} else if pending := tracking.PendingSchedule; pending != nil && sameConfirmedScheduleReading(
+		pending.ObservedAt, pending.ResetAt, current.ObservedAt, current.ResetAt,
+		pending.ReportedResetAt, current.ReportedResetAt, pending.WindowSeconds, current.WindowSeconds,
+		pending.Identity, current.Identity,
+		pending.WorkspaceMatched, pending.MemberMatched, current.WorkspaceMatched, current.MemberMatched,
+	) && start.After(*saved) && !start.After(current.ObservedAt) {
 		event.Start, event.Reason, event.Source = start, "new_weekly_schedule_confirmed", "upstream_weekly_schedule"
 		event.ObservedAfter, event.ObservedBy = tracking.PendingAfter, &pending.ObservedAt
+	} else if shouldSelfHealStaleWindowBoundary(
+		lastObserved, previous.ObservedAt, previous.ResetAt, current.ObservedAt, current.ResetAt,
+		previous.ReportedResetAt, current.ReportedResetAt, previous.WindowSeconds, current.WindowSeconds,
+		previous.Identity, current.Identity,
+		previous.WorkspaceMatched, previous.MemberMatched, current.WorkspaceMatched, current.MemberMatched,
+		saved, savedPeriodEnd, start,
+	) {
+		// 历史遗留边界写侧自愈：当连续两次身份已核实且处于有效窗内的采样已稳定落在新周期，
+		// 而库内保存的 period_end 仍停留在旧周期时，将边界一次性对齐到当前周期起点。
+		event.Start, event.Reason, event.Source = start, "new_weekly_schedule_confirmed", "upstream_weekly_schedule"
 	} else {
 		tracking.PendingSchedule, tracking.PendingAfter = nil, nil
 		if inObservedGap && previous.ReportedResetAt > 0 {

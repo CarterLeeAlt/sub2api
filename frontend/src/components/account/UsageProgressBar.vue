@@ -60,7 +60,7 @@
         <span
           v-if="displayedTotalCost != null"
           data-test="estimated-total-cost"
-          :class="['rounded px-1.5 py-0.5 font-medium', estimatedTotalCostClass]"
+          class="rounded bg-slate-100 px-1.5 py-0.5 text-slate-700 ring-1 ring-inset ring-slate-200/90 dark:bg-slate-800 dark:text-slate-200 dark:ring-slate-700"
           :title="officialDetails || t('admin.accounts.usageWindow.estimatedTotalCostTooltip')"
         >
           {{ t('admin.accounts.usageWindow.estimatedTotalCost', { cost: displayedTotalCost.toFixed(2) }) }}
@@ -107,13 +107,6 @@ const displayedTotalCost = computed(() => {
   if (props.estimatedTotalCost == null) return null
   if (props.officialQuota) return props.officialQuota.total_usd ?? null
   return props.estimatedTotalCost
-})
-
-const estimatedTotalCostClass = computed(() => {
-  if (props.officialQuota?.historical) {
-    return 'bg-amber-50 text-amber-700 ring-1 ring-inset ring-amber-200/80 dark:bg-amber-900/30 dark:text-amber-300 dark:ring-amber-800/70'
-  }
-  return 'bg-sky-50 text-sky-700 ring-1 ring-inset ring-sky-200/80 dark:bg-sky-900/30 dark:text-sky-300 dark:ring-sky-800/70'
 })
 
 const officialDetails = computed(() => {

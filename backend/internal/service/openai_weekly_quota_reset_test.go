@@ -435,3 +435,203 @@ func TestCreditResetSingleWindowAttributionAndObservationConsistency(t *testing.
 	require.Equal(t, "7d", after2[OpenAICreditResetWindowsKey])
 	require.Equal(t, redeemedAt.Format(time.RFC3339), after2[OpenAIWeeklyPeriodStartKey])
 }
+
+func TestApplyOpenAIWeeklyReset_ActiveLegacyStalePeriodEndSelfHeals(t *testing.T) {
+	staleStart := time.Date(2026, 12, 1, 8, 29, 10, 0, time.UTC)
+	staleEnd := staleStart.Add(7 * 24 * time.Hour)
+	stale5hStart := time.Date(2026, 12, 2, 3, 29, 10, 0, time.UTC)
+	stale5hEnd := stale5hStart.Add(5 * time.Hour)
+
+	activeStart := time.Date(2026, 12, 2, 8, 58, 24, 0, time.UTC)
+	activeEnd := activeStart.Add(7 * 24 * time.Hour)
+	active5hEnd := activeStart.Add(5 * time.Hour)
+
+	build := func(at time.Time, end5h, end7d time.Time, u5h, u7d float64) map[string]any {
+		matched := true
+		u := &OpenAIQuotaUsage{
+			PlanType: "team",
+			RateLimit: &OpenAIRateLimit{
+				PrimaryWindow: &OpenAIRateLimitWindow{
+					UsedPercent:        u5h,
+					LimitWindowSeconds: 18000,
+					ResetAt:            end5h.Unix(),
+					ResetAfterSeconds:  int64(end5h.Sub(at).Seconds()),
+				},
+				SecondaryWindow: &OpenAIRateLimitWindow{
+					UsedPercent:        u7d,
+					LimitWindowSeconds: 604800,
+					ResetAt:            end7d.Unix(),
+					ResetAfterSeconds:  int64(end7d.Sub(at).Seconds()),
+				},
+			},
+			weeklyIdentity:        "acct-21",
+			workspaceMatched:      &matched,
+			memberMatched:         &matched,
+			windowsQueryStartedAt: at.Add(-time.Second),
+		}
+		return buildCodexWhamWindowExtraUpdates(u, at, false)
+	}
+
+	// 模拟升级前遗留状态：tracking.LastValid 已落在新周期，但库内 period_start/period_end 仍卡在旧周期。
+	prev := build(time.Date(2026, 12, 2, 12, 26, 56, 0, time.UTC), active5hEnd, activeEnd, 63, 10)
+	require.NotNil(t, ApplyOpenAIWeeklyReset(nil, prev))
+	prev[OpenAIWeeklyPeriodStartKey] = staleStart.Format(time.RFC3339)
+	prev[OpenAIWeeklyPeriodEndKey] = staleEnd.Format(time.RFC3339)
+	prev[OpenAIFiveHourPeriodStartKey] = stale5hStart.Format(time.RFC3339)
+	prev[OpenAIFiveHourPeriodEndKey] = stale5hEnd.Format(time.RFC3339)
+
+	// 下一轮采样存在上游 1 秒抖动，仍属同一稳定周期，应一次性将 7d 与 5h 库内边界写侧自愈对齐。
+	nextEnd5h := active5hEnd.Add(-time.Second)
+	nextEnd7d := activeEnd.Add(-time.Second)
+	curr := build(time.Date(2026, 12, 2, 12, 37, 5, 0, time.UTC), nextEnd5h, nextEnd7d, 63, 10)
+	ev := ApplyOpenAIWeeklyReset(prev, curr)
+	require.NotNil(t, ev)
+	require.Equal(t, "new_weekly_schedule_confirmed", ev.Reason)
+	require.Equal(t, nextEnd7d.Add(-7*24*time.Hour).Format(time.RFC3339Nano), curr[OpenAIWeeklyPeriodStartKey])
+	require.Equal(t, nextEnd7d.Format(time.RFC3339Nano), curr[OpenAIWeeklyPeriodEndKey])
+	require.Equal(t, nextEnd5h.Add(-5*time.Hour).Format(time.RFC3339Nano), curr[OpenAIFiveHourPeriodStartKey])
+	require.Equal(t, nextEnd5h.Format(time.RFC3339Nano), curr[OpenAIFiveHourPeriodEndKey])
+
+	// 自愈后的下一次采样若上游 reset_at 回抖 +1s，写侧、统计读侧与 5h/7d 观测账本起点均保持对齐。
+	jitterEnd5h := nextEnd5h.Add(time.Second)
+	jitterEnd7d := nextEnd7d.Add(time.Second)
+	curr2 := build(time.Date(2026, 12, 2, 12, 42, 5, 0, time.UTC), jitterEnd5h, jitterEnd7d, 63, 10)
+	ev2 := ApplyOpenAIWeeklyReset(curr, curr2)
+	require.NotNil(t, ev2)
+	require.Equal(t, "reading_changed", ev2.Reason)
+	require.Equal(t, curr[OpenAIWeeklyPeriodStartKey], curr2[OpenAIWeeklyPeriodStartKey])
+	require.Equal(t, curr[OpenAIWeeklyPeriodEndKey], curr2[OpenAIWeeklyPeriodEndKey])
+	require.Equal(t, curr[OpenAIFiveHourPeriodStartKey], curr2[OpenAIFiveHourPeriodStartKey])
+	require.Equal(t, curr[OpenAIFiveHourPeriodEndKey], curr2[OpenAIFiveHourPeriodEndKey])
+	want5hStart := nextEnd5h.Add(-5 * time.Hour)
+	want7dStart := nextEnd7d.Add(-7 * 24 * time.Hour)
+	// 5h 活跃态（Utilization > 0）读侧有意保留 5s 时钟偏差缓冲；7d 读侧与 5h/7d 账本起点则精确对齐落盘值。
+	require.True(t, want5hStart.Add(-OpenAIQuotaObservationResetJitter).Equal(codexFiveHourStatsStart(curr2, &UsageProgress{Utilization: 63, ResetsAt: &jitterEnd5h}, time.Date(2026, 12, 2, 12, 42, 5, 0, time.UTC))))
+	require.True(t, want7dStart.Equal(codexWeeklyStatsStart(curr2, &UsageProgress{Utilization: 10, ResetsAt: &jitterEnd7d}, time.Date(2026, 12, 2, 12, 42, 5, 0, time.UTC))))
+	acc := &Account{ID: 21, Platform: PlatformOpenAI, Type: AccountTypeOAuth, Credentials: map[string]any{
+		"chatgpt_account_id": "ws-21", "chatgpt_user_id": "user-21",
+	}}
+	obs := BuildOpenAIQuotaObservations(acc, curr2)
+	require.Len(t, obs, 2)
+	for _, o := range obs {
+		switch o.Window {
+		case "5h":
+			require.True(t, o.PeriodStart.Equal(want5hStart), "5h 账本起点在 +1s 回抖时应保持与落盘/统计起点一致")
+		case "7d":
+			require.True(t, o.PeriodStart.Equal(want7dStart), "7d 账本起点在 +1s 回抖时应保持与落盘/统计起点一致")
+		}
+	}
+
+	// 若当前周期内已有手动提前的起点（saved > nominalStart），即使 period_end 异常漂移也不得把起点往回拉。
+	manualStart := activeStart.Add(2 * time.Hour)
+	curr[OpenAIWeeklyPeriodStartKey] = manualStart.Format(time.RFC3339)
+	curr[OpenAIWeeklyPeriodEndKey] = staleEnd.Format(time.RFC3339)
+	curr3 := build(time.Date(2026, 12, 2, 12, 47, 5, 0, time.UTC), nextEnd5h, nextEnd7d, 64, 11)
+	ev3 := ApplyOpenAIWeeklyReset(curr, curr3)
+	require.NotNil(t, ev3)
+	require.Equal(t, "reading_changed", ev3.Reason)
+	require.Equal(t, manualStart.Format(time.RFC3339), curr3[OpenAIWeeklyPeriodStartKey])
+
+	// 成员身份未核实（memberMatched == nil）或已过期排期（ResetAt <= ObservedAt）均不得触发写侧自愈。
+	buildUnverified := func(at, end5h, end7d time.Time) map[string]any {
+		matched := true
+		u := &OpenAIQuotaUsage{
+			PlanType: "team",
+			RateLimit: &OpenAIRateLimit{
+				PrimaryWindow:   &OpenAIRateLimitWindow{UsedPercent: 63, LimitWindowSeconds: 18000, ResetAt: end5h.Unix()},
+				SecondaryWindow: &OpenAIRateLimitWindow{UsedPercent: 10, LimitWindowSeconds: 604800, ResetAt: end7d.Unix()},
+			},
+			weeklyIdentity:        "acct-21",
+			workspaceMatched:      &matched,
+			memberMatched:         nil,
+			windowsQueryStartedAt: at.Add(-time.Second),
+		}
+		return buildCodexWhamWindowExtraUpdates(u, at, false)
+	}
+	unverPrev := buildUnverified(time.Date(2026, 12, 2, 12, 26, 56, 0, time.UTC), active5hEnd, activeEnd)
+	require.NotNil(t, ApplyOpenAIWeeklyReset(nil, unverPrev))
+	unverPrev[OpenAIWeeklyPeriodStartKey] = staleStart.Format(time.RFC3339)
+	unverPrev[OpenAIWeeklyPeriodEndKey] = staleEnd.Format(time.RFC3339)
+	unverCurr := buildUnverified(time.Date(2026, 12, 2, 12, 37, 5, 0, time.UTC), nextEnd5h, nextEnd7d)
+	evUnver := ApplyOpenAIWeeklyReset(unverPrev, unverCurr)
+	require.NotNil(t, evUnver)
+	require.Equal(t, "reading_changed", evUnver.Reason)
+	require.Equal(t, staleStart.Format(time.RFC3339), unverCurr[OpenAIWeeklyPeriodStartKey])
+
+	expiredAt := activeEnd.Add(time.Minute)
+	expPrev := build(expiredAt, active5hEnd, activeEnd, 63, 10)
+	require.NotNil(t, ApplyOpenAIWeeklyReset(nil, expPrev))
+	expPrev[OpenAIWeeklyPeriodStartKey] = staleStart.Format(time.RFC3339)
+	expPrev[OpenAIWeeklyPeriodEndKey] = staleEnd.Format(time.RFC3339)
+	expCurr := build(expiredAt.Add(time.Minute), active5hEnd, activeEnd, 63, 10)
+	require.Nil(t, ApplyOpenAIWeeklyReset(expPrev, expCurr))
+	require.Equal(t, staleStart.Format(time.RFC3339), expCurr[OpenAIWeeklyPeriodStartKey])
+
+	// PendingSchedule 在第二轮存在 1 秒上游抖动时仍可正常完成二次确认；若第二轮缺少绝对排期则不得确认。
+	basePoll := build(time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC), active5hEnd, activeEnd, 20, 10)
+	require.NotNil(t, ApplyOpenAIWeeklyReset(nil, basePoll))
+	shiftedEnd7d := time.Date(2026, 12, 2, 10, 30, 0, 0, time.UTC).Add(7 * 24 * time.Hour)
+	pendingPoll := build(time.Date(2026, 12, 2, 11, 0, 0, 0, time.UTC), active5hEnd, shiftedEnd7d, 25, 15)
+	evPending := ApplyOpenAIWeeklyReset(basePoll, pendingPoll)
+	require.NotNil(t, evPending)
+	require.Equal(t, "reading_changed", evPending.Reason)
+	relativeOnlyPoll := build(time.Date(2026, 12, 2, 11, 3, 0, 0, time.UTC), active5hEnd, shiftedEnd7d, 26, 15)
+	relativeOnlyPoll["codex_wham_7d_reported_reset_at"] = 0
+	evRelOnly := ApplyOpenAIWeeklyReset(pendingPoll, relativeOnlyPoll)
+	require.NotNil(t, evRelOnly)
+	require.Equal(t, "reading_changed", evRelOnly.Reason)
+	require.Equal(t, basePoll[OpenAIWeeklyPeriodStartKey], relativeOnlyPoll[OpenAIWeeklyPeriodStartKey])
+	confirmPoll := build(time.Date(2026, 12, 2, 11, 5, 0, 0, time.UTC), active5hEnd, shiftedEnd7d.Add(-time.Second), 30, 16)
+	evConfirm := ApplyOpenAIWeeklyReset(pendingPoll, confirmPoll)
+	require.NotNil(t, evConfirm)
+	require.Equal(t, "new_weekly_schedule_confirmed", evConfirm.Reason)
+	require.Equal(t, shiftedEnd7d.Add(-time.Second).Add(-7*24*time.Hour).Format(time.RFC3339Nano), confirmPoll[OpenAIWeeklyPeriodStartKey])
+
+	// 前一次仍在旧 period_end 容差内（+5s）、仅本次跨出容差（+6s）时，不得由单次越界直接自愈。
+	borderBase := build(time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC), active5hEnd, activeEnd, 20, 10)
+	require.NotNil(t, ApplyOpenAIWeeklyReset(nil, borderBase))
+	borderPrev := build(time.Date(2026, 12, 2, 12, 5, 0, 0, time.UTC), active5hEnd, activeEnd.Add(OpenAIQuotaObservationResetJitter), 21, 10)
+	_ = ApplyOpenAIWeeklyReset(borderBase, borderPrev)
+	borderCurr := build(time.Date(2026, 12, 2, 12, 10, 0, 0, time.UTC), active5hEnd, activeEnd.Add(OpenAIQuotaObservationResetJitter+time.Second), 22, 10)
+	evBorder := ApplyOpenAIWeeklyReset(borderPrev, borderCurr)
+	require.NotNil(t, evBorder)
+	require.Equal(t, "reading_changed", evBorder.Reason)
+	require.Equal(t, borderBase[OpenAIWeeklyPeriodStartKey], borderCurr[OpenAIWeeklyPeriodStartKey])
+
+	// 待确认序列中间插入缺窗（weekly_window_absent）时，恢复首轮不得借缺窗前 LastValid 绕过连续两轮确认。
+	absentMid := buildCodexWhamWindowExtraUpdates(&OpenAIQuotaUsage{}, time.Date(2026, 12, 2, 11, 2, 0, 0, time.UTC), false)
+	evAbsent := ApplyOpenAIWeeklyReset(pendingPoll, absentMid)
+	require.NotNil(t, evAbsent)
+	require.Equal(t, "weekly_window_absent", evAbsent.Reason)
+	recoveredFirst := build(time.Date(2026, 12, 2, 11, 5, 0, 0, time.UTC), active5hEnd, shiftedEnd7d.Add(-time.Second), 30, 16)
+	evRecFirst := ApplyOpenAIWeeklyReset(absentMid, recoveredFirst)
+	require.NotNil(t, evRecFirst)
+	require.Equal(t, "reading_changed", evRecFirst.Reason)
+	require.Equal(t, basePoll[OpenAIWeeklyPeriodStartKey], recoveredFirst[OpenAIWeeklyPeriodStartKey])
+	recoveredSecond := build(time.Date(2026, 12, 2, 11, 10, 0, 0, time.UTC), active5hEnd, shiftedEnd7d.Add(-time.Second), 31, 17)
+	evRecSecond := ApplyOpenAIWeeklyReset(recoveredFirst, recoveredSecond)
+	require.NotNil(t, evRecSecond)
+	require.Equal(t, "new_weekly_schedule_confirmed", evRecSecond.Reason)
+	require.Equal(t, shiftedEnd7d.Add(-time.Second).Add(-7*24*time.Hour).Format(time.RFC3339Nano), recoveredSecond[OpenAIWeeklyPeriodStartKey])
+
+	// 活跃窗自愈当轮的边界若落在 query_started 与 query_ended 之间，观测账本不得将其标为 Verified=true。
+	crossStart := time.Date(2026, 12, 2, 12, 50, 0, 0, time.UTC)
+	crossEnd5h := crossStart.Add(5 * time.Hour)
+	crossEnd7d := crossStart.Add(7 * 24 * time.Hour)
+	crossPrev := build(crossStart.Add(-750*time.Millisecond), crossEnd5h.Add(-time.Second), crossEnd7d.Add(-time.Second), 20, 10)
+	require.NotNil(t, ApplyOpenAIWeeklyReset(nil, crossPrev))
+	crossPrev[OpenAIWeeklyPeriodStartKey] = staleStart.Format(time.RFC3339)
+	crossPrev[OpenAIWeeklyPeriodEndKey] = staleEnd.Format(time.RFC3339)
+	crossPrev[OpenAIFiveHourPeriodStartKey] = stale5hStart.Format(time.RFC3339)
+	crossPrev[OpenAIFiveHourPeriodEndKey] = stale5hEnd.Format(time.RFC3339)
+	crossCurr := build(crossStart.Add(500*time.Millisecond), crossEnd5h, crossEnd7d, 22, 11)
+	crossCurr["codex_wham_query_started_at"] = crossStart.Add(-500 * time.Millisecond).Format(time.RFC3339Nano)
+	evCross := ApplyOpenAIWeeklyReset(crossPrev, crossCurr)
+	require.NotNil(t, evCross)
+	require.Equal(t, "new_weekly_schedule_confirmed", evCross.Reason)
+	crossObs := BuildOpenAIQuotaObservations(acc, crossCurr)
+	require.Len(t, crossObs, 2)
+	for _, o := range crossObs {
+		require.False(t, o.Verified, "活跃窗 %s 跨界自愈样本不得标为 Verified=true", o.Window)
+	}
+}
