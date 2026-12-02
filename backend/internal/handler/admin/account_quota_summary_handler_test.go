@@ -130,9 +130,9 @@ func TestAccountHandler_GetQuotaSummary_AdminAndRedaction(t *testing.T) {
 		},
 		Extra: map[string]any{
 			"codex_5h_used_percent":  28.5,
-			"codex_5h_reset_at":      "2026-12-01T20:00:00Z",
+			"codex_5h_reset_at":      time.Now().UTC().Add(2 * time.Hour).Format(time.RFC3339),
 			"codex_7d_used_percent":  12.0,
-			"codex_usage_updated_at": "2026-12-01T18:00:00Z",
+			"codex_usage_updated_at": time.Now().UTC().Format(time.RFC3339),
 		},
 	}
 	acc2 := service.Account{
@@ -260,7 +260,7 @@ func TestAccountHandler_GetQuotaSummary_LiveCNProviders(t *testing.T) {
 				Success:   true,
 				FetchedAt: 1796140800,
 				Tiers: []service.CNQuotaTier{
-					{Window: "5h", UsedPercent: 60.0, ResetAt: "2026-12-01T21:00:00Z"},
+					{Window: "5h", UsedPercent: 60.0, ResetAt: time.Now().UTC().Add(3 * time.Hour).Format(time.RFC3339)},
 				},
 			},
 		}},
