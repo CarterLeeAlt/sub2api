@@ -199,7 +199,7 @@ func TestResponsesImageWSDeliveryHTTPBridge(t *testing.T) {
 			c, _ := gin.CreateTestContext(httptest.NewRecorder())
 			c.Request = httptest.NewRequest(http.MethodGet, "/v1/responses", nil)
 			writes := 0
-			result, _ := svc.proxyOpenAIWSHTTPBridgeTurn(context.Background(), c, account, "test-token", []byte(`{"type":"response.create","model":"gpt-5.4","input":"draw"}`), 0, "gpt-5.4", "gpt-image-2", "1K", "", "", 1, func([]byte) error {
+			result, _ := svc.proxyOpenAIWSHTTPBridgeTurn(context.Background(), c, account, "test-token", []byte(`{"type":"response.create","model":"gpt-5.4","input":"draw"}`), 0, "gpt-5.4", "gpt-image-2", "1K", "", "", 1, nil, func([]byte) error {
 				writes++
 				if writes == tc.failAt {
 					return tc.writeErr

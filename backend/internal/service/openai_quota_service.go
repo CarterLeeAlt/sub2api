@@ -405,6 +405,7 @@ func cloneOpenAIRateLimitResetCreditDetails(src *openAIRateLimitResetCreditDetai
 		return nil
 	}
 	cp := *src
+	cp.manualCredits = nil // The display cache must not supply targets for redemption.
 	if src.AvailableCount != nil {
 		v := *src.AvailableCount
 		cp.AvailableCount = &v
@@ -1158,6 +1159,10 @@ func (s *OpenAIQuotaService) queryResetCreditDetails(ctx context.Context, client
 		slog.Warn("openai_quota_reset_credit_details_auth_failed", "account_id", accountID, "error", headerErr)
 		return nil, headerErr
 	}
+	return s.readResetCreditDetails(ctx, client, quotaHeaders, accountID, identity)
+}
+
+func (s *OpenAIQuotaService) readResetCreditDetails(ctx context.Context, client *req.Client, quotaHeaders map[string]string, accountID int64, identity *Account) (*openAIRateLimitResetCreditDetails, error) {
 	resp, err := s.getQuotaResponse(ctx, client, quotaHeaders, chatGPTRateLimitCreditsURL, identity, "reset_credits")
 	if err != nil {
 		return nil, err
@@ -1184,7 +1189,7 @@ func (s *OpenAIQuotaService) queryResetCreditDetails(ctx context.Context, client
 	return &details, nil
 }
 
-func (s *OpenAIQuotaService) resetCredit(ctx context.Context, accountID int64, redeemRequestID, expectedIdentity string, expectedMemberIdentity ...string) (*OpenAIQuotaResetResult, error) {
+func (s *OpenAIQuotaService) resetCredit(ctx context.Context, accountID int64, redeemRequestID string, selection openAIManualResetSelection) (*OpenAIQuotaResetResult, error) {
 	ctx = WithScopedAdminAccountOperation(ctx, "openai.quota.reset")
 	if err := scopedAccountIDAccess(ctx, s.accountRepo, accountID, "openai.quota.reset", false); err != nil {
 		return nil, err
@@ -1214,14 +1219,14 @@ func (s *OpenAIQuotaService) resetCredit(ctx context.Context, accountID int64, r
 	if err != nil {
 		return nil, err
 	}
-	if expectedIdentity != "" && openAIResetIdentity(fedRAMP, chatGPTAccountID) != expectedIdentity {
+	if selection.accountIdentity != "" && openAIResetIdentity(fedRAMP, chatGPTAccountID) != selection.accountIdentity {
 		return nil, infraerrors.Conflict("OPENAI_CREDENTIALS_CHANGED", "Account identity changed during reset")
 	}
 	identity, err := captureOpenAIQuotaIdentity(ctx, s.accountRepo, accountID, accessToken, chatGPTAccountID, proxyURL, fedRAMP)
 	if err != nil {
 		return nil, err
 	}
-	if len(expectedMemberIdentity) > 0 && expectedMemberIdentity[0] != "" && weeklyQuotaIdentity(identity, chatGPTAccountID) != expectedMemberIdentity[0] {
+	if selection.memberIdentity != "" && weeklyQuotaIdentity(identity, chatGPTAccountID) != selection.memberIdentity {
 		return nil, infraerrors.Conflict("OPENAI_CREDENTIALS_CHANGED", "Account member identity changed during reset")
 	}
 
@@ -1230,9 +1235,33 @@ func (s *OpenAIQuotaService) resetCredit(ctx context.Context, accountID int64, r
 		return nil, infraerrors.Newf(http.StatusBadGateway, "OPENAI_QUOTA_CLIENT_ERROR", "failed to build upstream client: %v", err)
 	}
 
+	if selection.persist != nil {
+		lookupCtx, cancelLookup := context.WithTimeout(ctx, openaiQuotaUpstreamTimeout)
+		headers, _, headerErr := s.buildCodexQuotaIdentityHeaders(lookupCtx, identity, accessToken, chatGPTAccountID, fedRAMP)
+		if headerErr != nil {
+			cancelLookup()
+			return nil, infraerrors.Newf(http.StatusBadGateway, "OPENAI_QUOTA_AUTH_FAILED", "failed to build upstream authentication: %v", headerErr)
+		}
+		details, detailsErr := s.readResetCreditDetails(lookupCtx, client, headers, accountID, identity)
+		cancelLookup()
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if detailsErr == nil {
+			selection.creditID = earliestOpenAIResetCreditID(details)
+		}
+		if err := selection.persist(selection.creditID); err != nil {
+			return nil, err
+		}
+	}
+	consumeBody := map[string]string{"redeem_request_id": redeemRequestID}
+	if selection.creditID != "" {
+		consumeBody["credit_id"] = selection.creditID
+	}
+
 	callCtx, cancel := context.WithTimeout(ctx, openaiQuotaUpstreamTimeout)
 	defer cancel()
-	agentIdentity := s.isAgentIdentityAccount(ctx, accountID)
+	agentIdentity := identity.IsOpenAIAgentIdentity()
 
 	var payload OpenAIQuotaResetResult
 	for recovered := false; ; {
@@ -1244,7 +1273,7 @@ func (s *OpenAIQuotaService) resetCredit(ctx context.Context, accountID int64, r
 		resp, err := client.R().
 			SetContext(callCtx).
 			SetHeaders(headers).
-			SetBody(map[string]string{"redeem_request_id": redeemRequestID}).
+			SetBody(consumeBody).
 			Post(chatGPTRateLimitResetURL)
 		if err != nil {
 			return nil, infraerrors.Newf(http.StatusBadGateway, "OPENAI_QUOTA_RESET_REQUEST_FAILED", "upstream request failed: %v", err)
@@ -1258,6 +1287,9 @@ func (s *OpenAIQuotaService) resetCredit(ctx context.Context, accountID int64, r
 				identity, err = captureOpenAIQuotaIdentity(ctx, s.accountRepo, accountID, accessToken, chatGPTAccountID, proxyURL, fedRAMP)
 				if err != nil {
 					return nil, err
+				}
+				if selection.memberIdentity != "" && weeklyQuotaIdentity(identity, chatGPTAccountID) != selection.memberIdentity {
+					return nil, infraerrors.Conflict("OPENAI_CREDENTIALS_CHANGED", "Account member identity changed during reset")
 				}
 				continue
 			}
@@ -1419,23 +1451,6 @@ func (s *OpenAIQuotaService) recoverAgentIdentityTask(ctx context.Context, accou
 		return nil
 	}
 	return ensureAgentIdentityTaskForAccount(ctx, s.accountRepo, s.agentIdentityWS, &s.agentIdentityTaskMu, account, expectedTaskID)
-}
-
-func (s *OpenAIQuotaService) isAgentIdentityAccount(ctx context.Context, accountID int64) bool {
-	if s == nil || s.accountRepo == nil {
-		return false
-	}
-	account, err := s.accountRepo.GetByID(ctx, accountID)
-	if err != nil || account == nil {
-		return false
-	}
-	if account.IsShadow() {
-		account, err = resolveCredentialAccount(ctx, s.accountRepo, account)
-		if err != nil || account == nil {
-			return false
-		}
-	}
-	return account.IsOpenAIAgentIdentity()
 }
 
 func (s *OpenAIQuotaService) buildCodexQuotaHeaders(ctx context.Context, accountID int64, accessToken, chatGPTAccountID string, fedRAMP bool) (map[string]string, string, error) {

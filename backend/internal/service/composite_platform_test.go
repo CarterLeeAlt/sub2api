@@ -212,6 +212,10 @@ func TestDetectModelPlatform(t *testing.T) {
 		{name: "jev requires explicit ownership", model: "jev-latest", ok: false},
 		{name: "typesafe prefix requires explicit ownership", model: "typesafe/jev-latest", ok: false},
 		{name: "abab unrelated namespace", model: "abab-other", ok: false},
+		{name: "kimi k31 requires explicit ownership", model: "k3.1-pro", ok: false},
+		{name: "kimi k31 qualified model requires explicit ownership", model: "kimi-code/K3.1-PRO-HIGHSPEED", ok: false},
+		{name: "unknown k31 alias", model: "k3.1", ok: false},
+		{name: "unknown k31 suffix", model: "k3.1-pro-preview", ok: false},
 		{name: "unknown k3 alias", model: "k3-preview", ok: false},
 		{name: "unknown", model: "llama-4-maverick", ok: false},
 	}

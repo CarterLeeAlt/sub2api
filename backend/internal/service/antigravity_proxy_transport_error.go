@@ -43,7 +43,7 @@ func (s *AntigravityGatewayService) handleUpstreamTransportError(ctx context.Con
 		return err
 	}
 
-	if classifyUpstreamTransportError(err).Persistent {
+	if classifyUpstreamTransportError(err) != upstreamTransportTransient {
 		tempUnscheduleAccountForTransportError(ctx, s.accountRepo, account, safeErr)
 	}
 

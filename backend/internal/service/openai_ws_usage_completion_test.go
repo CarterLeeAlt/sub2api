@@ -28,7 +28,7 @@ func TestWSHTTPBridgeUsageCompletionBeforeDownstream(t *testing.T) {
 				account := &Account{ID: 5883, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Concurrency: 1}
 				body := []byte(`{"type":"response.create","model":"gpt-5.5","stream":true,"input":"hi"}`)
 				var writeStarted time.Time
-				result, _ := svc.proxyOpenAIWSHTTPBridgeTurn(context.Background(), c, account, "test-token", body, len(body), "gpt-5.5", "", "", "", "", 2, func([]byte) error {
+				result, _ := svc.proxyOpenAIWSHTTPBridgeTurn(context.Background(), c, account, "test-token", body, len(body), "gpt-5.5", "", "", "", "", 2, nil, func([]byte) error {
 					if writeStarted.IsZero() {
 						writeStarted = time.Now()
 					}
@@ -155,7 +155,7 @@ func TestWSHTTPBridgeUsageCompletionKeepsBufferedReceiveTime(t *testing.T) {
 	c.Request = httptest.NewRequest(http.MethodGet, "/v1/responses", nil)
 	body := []byte(`{"type":"response.create","model":"gpt-5.5","stream":true,"input":"hi"}`)
 	var firstWrite time.Time
-	result, err := svc.proxyOpenAIWSHTTPBridgeTurn(context.Background(), c, &Account{ID: 5884, Platform: PlatformOpenAI, Type: AccountTypeAPIKey}, "test-token", body, len(body), "gpt-5.5", "", "", "", "", 2, func([]byte) error {
+	result, err := svc.proxyOpenAIWSHTTPBridgeTurn(context.Background(), c, &Account{ID: 5884, Platform: PlatformOpenAI, Type: AccountTypeAPIKey}, "test-token", body, len(body), "gpt-5.5", "", "", "", "", 2, nil, func([]byte) error {
 		if firstWrite.IsZero() {
 			firstWrite = time.Now()
 		}

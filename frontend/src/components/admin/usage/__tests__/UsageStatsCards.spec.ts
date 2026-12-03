@@ -72,7 +72,8 @@ describe('UsageStatsCards', () => {
   })
 
   it('keeps the cache tooltip out of the layout while it is hidden', () => {
-    mount(UsageStatsCards, {
+    const wrapper = mount(UsageStatsCards, {
+      attachTo: document.body,
       props: {
         stats,
       },
@@ -86,5 +87,7 @@ describe('UsageStatsCards', () => {
     const tooltip = document.querySelector('[role="tooltip"]') as HTMLElement
     expect(tooltip).not.toBeNull()
     expect(tooltip.style.display).toBe('none')
+    expect(tooltip.parentElement).toBe(document.body)
+    expect(wrapper.element.contains(tooltip)).toBe(false)
   })
 })

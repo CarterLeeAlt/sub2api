@@ -181,6 +181,9 @@ func (h *OpenAIGatewayHandler) Embeddings(c *gin.Context) {
 			return
 		}
 		account := selection.Account
+		if rejectSelectedAccountIfModerated(c, account.ID, selectionReleaseFunc(selection), h.openAISecurityAuditError) {
+			return
+		}
 		// codex_cli_only 门禁：embeddings 消耗 OAuth 账号额度，与 /v1/responses 转发门
 		// 同源；终止本次调度，不换号。
 		if h.gatewayService.EnforceCodexClientRestriction(c.Request.Context(), c, account, body) {

@@ -305,7 +305,7 @@ func TestOpenAIQuotaResetSuccessEmitsOKHealthObservation(t *testing.T) {
 	}))
 	defer server.Close()
 	svc := NewOpenAIQuotaService(repo, nil, NewOpenAITokenProvider(repo, cache, nil), newQuotaRedirectingFactory(server), nil)
-	res, err := svc.resetCredit(context.Background(), a.ID, "op-key-1", "")
+	res, err := svc.resetCredit(context.Background(), a.ID, "op-key-1", openAIManualResetSelection{})
 	require.NoError(t, err)
 	require.Equal(t, "nothing_to_reset", res.Code)
 	require.NotEmpty(t, repo.observations)

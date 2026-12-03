@@ -1642,9 +1642,22 @@ func sanitizeOpenAIClientVisibleErrorPayload(payload []byte) ([]byte, bool) {
 	if eventType != "error" && eventType != "response.failed" {
 		return payload, false
 	}
+	return sanitizeOpenAIErrorMessagePaths(payload, "message", "error.message", "response.error.message")
+}
+
+// sanitizeOpenAIClientVisibleResponsePayload 在非流式响应对象写出给下游客户端前，
+// 对其 error.message 做身份打码（如 WS 上游转非流式 HTTP 时取出的 response 对象）。
+func sanitizeOpenAIClientVisibleResponsePayload(payload []byte) ([]byte, bool) {
+	if len(payload) == 0 || !gjson.ValidBytes(payload) {
+		return payload, false
+	}
+	return sanitizeOpenAIErrorMessagePaths(payload, "error.message")
+}
+
+func sanitizeOpenAIErrorMessagePaths(payload []byte, paths ...string) ([]byte, bool) {
 	updated := payload
 	changed := false
-	for _, path := range []string{"message", "error.message", "response.error.message"} {
+	for _, path := range paths {
 		field := gjson.GetBytes(updated, path)
 		if !field.Exists() || field.Type != gjson.String || strings.TrimSpace(field.String()) == "" {
 			continue
@@ -2070,6 +2083,23 @@ func (s *OpenAIGatewayService) recordOpenAIStreamUpstreamError(
 		appendOpsUpstreamError(c, event)
 	}
 	return message
+}
+
+// newOpenAIStreamDisconnectFailoverError 构造首输出前流读取中断或无终态 EOF 的
+// 故障转移错误。该路径已收到上游响应头，POST 可能已在上游执行，因此统一记录
+// ConnectionResetBeforeOutput 并关闭同账号重试（含池模式 502），仅保留换号语义。
+func (s *OpenAIGatewayService) newOpenAIStreamDisconnectFailoverError(
+	c *gin.Context,
+	account *Account,
+	passthrough bool,
+	upstreamRequestID string,
+	cause error,
+	message string,
+) *UpstreamFailoverError {
+	failoverErr := s.newOpenAIStreamFailoverError(c, account, passthrough, upstreamRequestID, nil, message)
+	failoverErr.ConnectionResetBeforeOutput = isOpenAIUpstreamConnectionResetError(cause)
+	failoverErr.RetryableOnSameAccount = false
+	return failoverErr
 }
 
 func (s *OpenAIGatewayService) newOpenAIStreamFailoverError(
@@ -2663,7 +2693,7 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 				msg += ": " + errText
 			}
 			return resultWithUsage(),
-				s.newOpenAIStreamFailoverError(c, account, true, upstreamRequestID, nil, msg)
+				s.newOpenAIStreamDisconnectFailoverError(c, account, true, upstreamRequestID, err, msg)
 		}
 		if clientDisconnected {
 			return resultWithUsage(), fmt.Errorf("stream usage incomplete after disconnect: %w", err)
@@ -2689,7 +2719,7 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 		).Info("OpenAI passthrough upstream stream ended without [DONE] and may have been interrupted")
 		if !openAIStreamClientOutputStarted(c, clientOutputStarted) {
 			return resultWithUsage(),
-				s.newOpenAIStreamFailoverError(c, account, true, upstreamRequestID, nil, "OpenAI stream ended before a terminal event")
+				s.newOpenAIStreamDisconnectFailoverError(c, account, true, upstreamRequestID, io.ErrUnexpectedEOF, "OpenAI stream ended before a terminal event")
 		}
 		s.recordOpenAIProxyStreamDisconnect(account, errors.New("stream ended before terminal event"), upstreamRequestID)
 		writeInterrupted()

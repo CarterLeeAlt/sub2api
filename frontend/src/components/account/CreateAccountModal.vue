@@ -450,6 +450,53 @@
         </div>
       </div>
 
+      <!-- 账号级自动停调阈值覆盖 -->
+      <div
+        v-if="supportsCreateSchedulingThresholdOverride"
+        class="border-t border-gray-200 pt-4 dark:border-dark-600"
+        data-testid="create-account-scheduling-threshold"
+      >
+        <div class="account-setting-row mb-2">
+          <div>
+            <label class="input-label mb-0">{{ t('admin.accounts.accountSchedulingThresholdOverride') }}</label>
+            <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+              {{ t('admin.accounts.cnProviders.schedulingThresholdCreateHint') }}
+            </p>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            :aria-label="t('admin.accounts.accountSchedulingThresholdOverride')"
+            :aria-checked="createSchedulingThresholdOverrideEnabled"
+            data-testid="create-account-scheduling-threshold-enabled"
+            :class="[
+              'relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors',
+              createSchedulingThresholdOverrideEnabled ? 'bg-primary-600' : 'bg-gray-200 dark:bg-dark-600'
+            ]"
+            @click="createSchedulingThresholdOverrideEnabled = !createSchedulingThresholdOverrideEnabled"
+          >
+            <span
+              :class="[
+                'pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow transition',
+                createSchedulingThresholdOverrideEnabled ? 'translate-x-5' : 'translate-x-0'
+              ]"
+            />
+          </button>
+        </div>
+        <div v-if="createSchedulingThresholdOverrideEnabled">
+          <label class="input-label">{{ t('admin.accounts.accountSchedulingThresholdOverrideValue') }}</label>
+          <input
+            v-model.number="createSchedulingThresholdOverrideValue"
+            data-testid="create-account-scheduling-threshold-value"
+            type="number"
+            min="1"
+            max="100"
+            class="input"
+          />
+          <p class="input-hint">{{ t('admin.accounts.accountSchedulingThresholdOverrideDisabledHint') }}</p>
+        </div>
+      </div>
+
       <!-- Account Mode Selection (providers using the generic form) -->
       <div v-if="isGenericMultiProtocolPlatform && genericAccountModes.length > 1" data-testid="generic-account-mode">
         <label class="input-label">{{ t('admin.accounts.cnProviders.accountMode.title') }}</label>
@@ -3129,16 +3176,18 @@
               {{ t('admin.accounts.mixedScheduling') }}
             </span>
           </label>
-          <div class="group relative">
-            <span
-              class="inline-flex h-4 w-4 cursor-help items-center justify-center rounded-full bg-gray-200 text-xs text-gray-500 hover:bg-gray-300 dark:bg-dark-600 dark:text-gray-400 dark:hover:bg-dark-500"
-            >
-              ?
-            </span>
-            <FloatingTooltip placement="bottom" arrow class="w-72 rounded bg-gray-900 px-3 py-2 text-xs text-white dark:bg-gray-700">
-              {{ t('admin.accounts.mixedSchedulingTooltip') }}
-            </FloatingTooltip>
-          </div>
+          <HelpTooltip :content="t('admin.accounts.mixedSchedulingTooltip')" width-class="w-72">
+            <template #trigger="{ triggerAttrs }">
+              <button
+                v-bind="triggerAttrs"
+                type="button"
+                :aria-label="t('admin.accounts.mixedScheduling')"
+                class="inline-flex h-4 w-4 cursor-help items-center justify-center rounded-full bg-gray-200 text-xs text-gray-500 hover:bg-gray-300 dark:bg-dark-600 dark:text-gray-400 dark:hover:bg-dark-500"
+              >
+                ?
+              </button>
+            </template>
+          </HelpTooltip>
         </div>
         <div v-if="form.platform === 'antigravity'" class="mt-3 flex items-center gap-2">
           <label class="flex cursor-pointer items-center gap-2">
@@ -3151,16 +3200,18 @@
               {{ t('admin.accounts.allowOverages') }}
             </span>
           </label>
-          <div class="group relative">
-            <span
-              class="inline-flex h-4 w-4 cursor-help items-center justify-center rounded-full bg-gray-200 text-xs text-gray-500 hover:bg-gray-300 dark:bg-dark-600 dark:text-gray-400 dark:hover:bg-dark-500"
-            >
-              ?
-            </span>
-            <FloatingTooltip placement="bottom" arrow class="w-72 rounded bg-gray-900 px-3 py-2 text-xs text-white dark:bg-gray-700">
-              {{ t('admin.accounts.allowOveragesTooltip') }}
-            </FloatingTooltip>
-          </div>
+          <HelpTooltip :content="t('admin.accounts.allowOveragesTooltip')" width-class="w-72">
+            <template #trigger="{ triggerAttrs }">
+              <button
+                v-bind="triggerAttrs"
+                type="button"
+                :aria-label="t('admin.accounts.allowOverages')"
+                class="inline-flex h-4 w-4 cursor-help items-center justify-center rounded-full bg-gray-200 text-xs text-gray-500 hover:bg-gray-300 dark:bg-dark-600 dark:text-gray-400 dark:hover:bg-dark-500"
+              >
+                ?
+              </button>
+            </template>
+          </HelpTooltip>
         </div>
 
         <!-- Group Selection - 仅标准模式显示 -->
@@ -3325,6 +3376,11 @@ import {
   isValidWildcardPattern
 } from '@/composables/useModelWhitelist'
 import { adminAPI } from '@/api/admin'
+import {
+  ACCOUNT_SCHEDULING_THRESHOLD_CREDENTIAL_KEY,
+  SCHEDULING_THRESHOLD_PLATFORMS,
+  clampAccountSchedulingThresholdOverride
+} from '@/api/admin/settings'
 import { useQuotaNotifyState } from '@/composables/useQuotaNotifyState'
 import {
   useAccountOAuth,
@@ -3351,7 +3407,6 @@ import BaseDialog from '@/components/common/BaseDialog.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import Select from '@/components/common/Select.vue'
 import HelpTooltip from '@/components/common/HelpTooltip.vue'
-import FloatingTooltip from '@/components/common/FloatingTooltip.vue'
 import UpstreamRequestIdHeaderField from '@/components/account/UpstreamRequestIdHeaderField.vue'
 import UpstreamGroupSyncButton from '@/components/account/UpstreamGroupSyncButton.vue'
 import OpenAIImageSizeTiersField from '@/components/account/OpenAIImageSizeTiersField.vue'
@@ -3605,6 +3660,24 @@ const isGenericMultiProtocolPlatform = computed(
 )
 const extraMultiProtocolPlatforms = computed(() =>
   listPlatforms().filter(spec => !!spec.multi_protocol && !isCNProviderPlatform(spec.id))
+)
+// 账号级自动停调阈值覆盖（创建时可选）：写入 credentials.account_scheduling_threshold。
+// 仅对后端白名单平台显示；关闭覆盖时跟随系统平台阈值。
+const createSchedulingThresholdOverrideEnabled = ref(false)
+const createSchedulingThresholdOverrideValue = ref(100)
+// handleSubmit 中走到通用 apikey 创建分支的条件：其余分支（OAuth 流程、Bedrock、
+// Antigravity upstream、service_account）都会先行返回，不会写入阈值。
+const submitsViaGenericApiKeyPath = computed(
+  () =>
+    !isOAuthFlow.value &&
+    !(form.platform === 'anthropic' && accountCategory.value === 'bedrock') &&
+    !(form.platform === 'antigravity' && antigravityAccountType.value === 'upstream') &&
+    !(form.platform === 'anthropic' && accountCategory.value === 'service_account')
+)
+const supportsCreateSchedulingThresholdOverride = computed(
+  () =>
+    (SCHEDULING_THRESHOLD_PLATFORMS as readonly string[]).includes(form.platform) &&
+    submitsViaGenericApiKeyPath.value
 )
 const genericAccountModes = computed(() => providerAccountModes(form.platform))
 // 按模型分流的供应商：adaptive 账号携带 protocol_rules。
@@ -4750,6 +4823,8 @@ const resetForm = () => {
   upstreamRequestIdHeader.value = ''
   upstreamBillingAutoProbeEnabled.value = true
   upstreamGroupSyncEnabled.value = false
+  createSchedulingThresholdOverrideEnabled.value = false
+  createSchedulingThresholdOverrideValue.value = 100
   editQuotaLimit.value = null
   editQuotaDailyLimit.value = null
   editQuotaWeeklyLimit.value = null
@@ -5253,6 +5328,16 @@ const handleSubmit = async () => {
     if (providerRoutesByModel(form.platform)) {
       applyProtocolRules(credentials, protocolRules.value, 'create')
     }
+  }
+
+  // 仅在启用覆盖时写入 1–100；100 表示禁用当前账号的自动停调。
+  if (
+    supportsCreateSchedulingThresholdOverride.value &&
+    createSchedulingThresholdOverrideEnabled.value
+  ) {
+    credentials[ACCOUNT_SCHEDULING_THRESHOLD_CREDENTIAL_KEY] = clampAccountSchedulingThresholdOverride(
+      createSchedulingThresholdOverrideValue.value
+    )
   }
 
   // Add model mapping if configured（OpenAI 开启自动透传时不应用）
@@ -6145,14 +6230,13 @@ const handleAntigravityValidateRT = async (refreshTokenInput: string) => {
         // Generate account name with index for batch
         const accountName = refreshTokens.length > 1 ? `${form.name} #${i + 1}` : form.name
 
-        // Note: Antigravity doesn't have buildExtraInfo, so we pass empty extra or rely on credentials
         const createPayload = withAntigravityConfirmFlag({
           name: accountName,
           notes: form.notes,
           platform: 'antigravity',
           type: 'oauth',
           credentials,
-          extra: withUpstreamRequestIdHeader({}),
+          extra: withUpstreamRequestIdHeader(buildAntigravityExtra()),
           proxy_id: form.proxy_id,
           concurrency: form.concurrency,
           load_factor: form.load_factor ?? undefined,

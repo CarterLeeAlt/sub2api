@@ -78,12 +78,18 @@ func grokFreeQuotaRefreshFinished(cache *sync.Map) bool {
 	return !pending
 }
 
+func clearGrokFreeQuotaTestCache(t *testing.T, cache *sync.Map) {
+	t.Helper()
+	require.Eventually(t, func() bool { return grokFreeQuotaRefreshFinished(cache) }, 2*time.Second, time.Millisecond)
+	cache.Clear()
+	freeQuotaRefreshInFlight.Delete(cache)
+}
+
 func trackGrokFreeQuotaRefresh(t *testing.T, cache *sync.Map) {
 	t.Helper()
 	t.Cleanup(func() {
 		// Markers are removed by the worker's final defer, after publication and sweep.
-		require.Eventually(t, func() bool { return grokFreeQuotaRefreshFinished(cache) }, 2*time.Second, time.Millisecond)
-		freeQuotaRefreshInFlight.Delete(cache)
+		clearGrokFreeQuotaTestCache(t, cache)
 	})
 }
 

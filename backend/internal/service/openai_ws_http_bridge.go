@@ -269,9 +269,21 @@ type openAIWSToolCallReplayCollector struct {
 	seen      map[string]struct{}
 	allItems  []json.RawMessage
 	allSeen   map[string]struct{}
+	reserve   func(int) bool
+	disabled  bool
+	overflow  bool
 }
 
 func (c *openAIWSToolCallReplayCollector) AddEvent(eventType string, message []byte) {
+	if c.disabled || c.overflow {
+		return
+	}
+	// Retaining deltas in the output slots also consumes history memory.
+	// Account for their backing bytes before decoding or retaining the event.
+	if c.reserve != nil && !c.reserve(len(message)+responsesWSBridgeHistoryItemOverhead) {
+		*c = openAIWSToolCallReplayCollector{overflow: true}
+		return
+	}
 	slot := c.slots.Observe(message)
 	switch strings.TrimSpace(eventType) {
 	case "response.output_item.done":
@@ -322,8 +334,7 @@ func (c *openAIWSToolCallReplayCollector) AddEvent(eventType string, message []b
 	}
 }
 
-// Items/AllItems 返回浅拷贝头数组；正文由 collector 独立分配且此后不可变，
-// 调用方按 replay 所有权不变式共享持有。
+// Items and AllItems return independent slice headers with immutable item bytes.
 func (c *openAIWSToolCallReplayCollector) Items() []json.RawMessage {
 	return slices.Clone(c.items)
 }
@@ -347,13 +358,14 @@ func (c *openAIWSToolCallReplayCollector) addAllItem(item gjson.Result) {
 	if key == "" {
 		key = raw
 	}
-	if c.allSeen == nil {
-		c.allSeen = make(map[string]struct{})
-	}
 	if _, ok := c.allSeen[key]; ok {
 		return
 	}
-	c.allSeen[key] = struct{}{}
+	if c.allSeen == nil {
+		c.allSeen = make(map[string]struct{})
+	}
+	// Event buffers can be reused by streaming writers. Own the item and key.
+	c.allSeen[strings.Clone(key)] = struct{}{}
 	c.allItems = append(c.allItems, json.RawMessage(raw))
 }
 
@@ -375,13 +387,13 @@ func (c *openAIWSToolCallReplayCollector) addItem(item gjson.Result) {
 	if key == "" {
 		key = raw
 	}
-	if c.seen == nil {
-		c.seen = make(map[string]struct{})
-	}
 	if _, ok := c.seen[key]; ok {
 		return
 	}
-	c.seen[key] = struct{}{}
+	if c.seen == nil {
+		c.seen = make(map[string]struct{})
+	}
+	c.seen[strings.Clone(key)] = struct{}{}
 	c.items = append(c.items, json.RawMessage(raw))
 }
 
@@ -468,6 +480,7 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 	imageInputSize string,
 	grokCacheIdentity string,
 	turn int,
+	replayCollector *openAIWSToolCallReplayCollector,
 	writeClientMessage func([]byte) error,
 ) (turnResult *OpenAIForwardResult, turnErr error) {
 	if s == nil {
@@ -719,7 +732,9 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 	eventCount := 0
 	tokenEventCount := 0
 	terminalEventCount := 0
-	replayCollector := &openAIWSToolCallReplayCollector{}
+	if replayCollector == nil {
+		replayCollector = &openAIWSToolCallReplayCollector{}
+	}
 	firstEventType := ""
 	lastEventType := ""
 	upstreamTerminalEvent := ""
@@ -994,6 +1009,9 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 			}
 			if rewritten, changed := sanitizeOpenAIClientVisibleErrorPayload(clientMessage); changed {
 				clientMessage = rewritten
+			}
+			if stripped, ok := stripOpenAISafetyReviewDetailsForClient(clientMessage); ok {
+				clientMessage = stripped
 			}
 		}
 		if !clientDisconnected && !suppressClientMessage {

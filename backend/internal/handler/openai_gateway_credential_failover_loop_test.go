@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -58,6 +59,18 @@ func (r *grokCredentialHandlerRepo) ListSchedulableByGroupIDAndPlatform(ctx cont
 
 func (r *grokCredentialHandlerRepo) ListSchedulableUngroupedByPlatform(ctx context.Context, platform string) ([]service.Account, error) {
 	return r.ListSchedulableByPlatform(ctx, platform)
+}
+
+func (r *grokCredentialHandlerRepo) ListModelAvailabilityCandidates(_ context.Context, _ *int64, platforms []string, _ bool) ([]service.Account, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var accounts []service.Account
+	for _, account := range r.accounts {
+		if account.Status == service.StatusActive && account.Schedulable && slices.Contains(platforms, account.Platform) {
+			accounts = append(accounts, account)
+		}
+	}
+	return accounts, nil
 }
 
 func (r *grokCredentialHandlerRepo) GetByID(_ context.Context, id int64) (*service.Account, error) {

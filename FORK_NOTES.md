@@ -11,8 +11,8 @@
 | 维护分支 | `main` |
 | GitHub Fork 创建时间 | 2026-08-09 17:14:19 UTC（北京时间 2026-08-10 01:14:19） |
 | Fork 创建时的上游节点 | [`48eb3766`](https://github.com/Wei-Shaw/sub2api/commit/48eb3766d2da817b171b45bb3036d42575e42b8f)（`v0.1.173`） |
-| 当前已同步上游节点 | [`348997267`](https://github.com/Wei-Shaw/sub2api/commit/348997267d756eab5729bb6b78a275a15d18796a)（稳定标签 `v0.2.25`） |
-| 前一次稳定版同步合并 | [`68086bfdd`](https://github.com/CarterLeeAlt/sub2api/commit/68086bfdd)（`v0.2.21`） |
+| 当前已同步上游节点 | [`4f41f253f`](https://github.com/Wei-Shaw/sub2api/commit/4f41f253f4422753ce7ba16f7ad7ab5d0bdf05e5)（稳定标签 `v0.2.27`） |
+| 前一次稳定版同步合并 | [`63bd08981`](https://github.com/CarterLeeAlt/sub2api/commit/63bd089815a493d04f86182b48fd6bdd56e178c6)（`v0.2.25`） |
 
 上游更新使用普通 merge 合入 `main`，保留 merge commit，不采用 squash 或 rebase。这样可以明确区分上游历史与 fork 自有提交，也便于在下一次同步时定位共同祖先。自 2026-10-03 起按项目指令（`AGENTS.md` 分支策略）不再创建 `backup/*` 备份分支，回滚点以合并前提交哈希记录。
 
@@ -279,7 +279,8 @@ Grok 429 测试按请求执行前后的时间窗口验证 `Retry-After`，并显
 - global WHAM 窗口写入主账号，`codex_bengalfox` 窗口写入关联 Spark 影子账号；重置卡只读快照分发到父子行并与额度快照使用同一观测时间，影子账号仍禁止消费；
 - `extra.codex_reset_credit_snapshot` 增加可选 RFC3339Nano `fetched_at`，仓储使用独立的严格更新代际 CAS，拒绝相同或更旧响应覆盖；旧快照无该字段时继续兼容并在下次成功刷新时升级；
 - 上游只返回重置卡数量时照常缓存数量和采集时间，不伪造到期时间；前端从 `extra` 水合，同账号快照变化也重新水合。只有 30 分钟内的新鲜快照或成功实时查询明确返回 `available_count` 时才显示次数（包括具有业务含义的 `0`）；字段缺失、陈旧、查询失败或回读失败时隐藏旧次数和到期明细，并明确显示最近检查时间与过期状态；
-- 不新增外部端点，不暴露自动用卡设置。只有人工确认的 `POST .../reset-quota` 可以调用 `ResetCredit`；周期服务、调度、429 和用量回写路径均无消费能力。
+- 不新增外部端点，不暴露自动用卡设置。只有人工确认的 `POST .../reset-quota` 可以调用 `ResetCredit`；人工兑换在同凭据可用卡明细完整且每张卡 ID 与到期时间有效时优先指定最早到期的重置卡，明细不足时回退由上游选择，并持久化首次选择供未确认重试复用；周期服务、调度、429 和用量回写路径均无消费能力。
+- OpenAI POST 转发在首输出前遇到连接重置/EOF 时仅保留连接重置分类与既有换号诊断，不自动在同一账号上重放可能已被上游执行的请求（规避重复计费）。OpenAI Chat Completions 出站管线不启用仅针对 Google AI Studio 主机的 `thought_signature` 特判。
 
 主要文件：
 

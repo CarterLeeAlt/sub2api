@@ -20,12 +20,25 @@ func TestOpenAIResetRetryAndReplayConsumeOnce(t *testing.T) {
 	repo := &stubQuotaAccountRepo{accounts: map[int64]*Account{100: a, 101: {ID: 101, Platform: PlatformOpenAI, Type: AccountTypeOAuth, Credentials: a.Credentials}}}
 	cache := &stubQuotaTokenCache{tokens: map[string]string{OpenAITokenCacheKey(a): "fake-token"}}
 	ids := []string{}
+	creditIDs := []string{}
+	lookups := 0
 	consumed := map[string]bool{}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			lookups++
+			w.Header().Set("Content-Type", "application/json")
+			if lookups == 1 {
+				_, _ = w.Write([]byte(`{"credits":[{"creditId":"first-credit","expiresAt":"2026-12-10T00:00:00Z"}]}`))
+			} else {
+				_, _ = w.Write([]byte(`{"credits":[{"creditId":"different-credit","expiresAt":"2026-12-01T00:00:00Z"}]}`))
+			}
+			return
+		}
 		var body map[string]string
 		require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
 		id := body["redeem_request_id"]
 		ids = append(ids, id)
+		creditIDs = append(creditIDs, body["credit_id"])
 		consumed[id] = true
 		if len(ids) == 1 {
 			hijacker, ok := w.(http.Hijacker)
@@ -58,6 +71,8 @@ func TestOpenAIResetRetryAndReplayConsumeOnce(t *testing.T) {
 	require.True(t, replay.Replayed)
 	require.Len(t, ids, 2)
 	require.Equal(t, ids[0], ids[1])
+	require.Equal(t, []string{"first-credit", "first-credit"}, creditIDs)
+	require.Equal(t, 1, lookups, "an unconfirmed consume and its durable replay must not reselect a credit")
 	require.Len(t, consumed, 1)
 	// 同成员副本（101）共享成员级回执；同工作区其他成员（102）隔离且不会覆盖 100 的回执。
 	memberA := weeklyQuotaIdentity(a, "upstream-account")
@@ -83,10 +98,57 @@ func TestOpenAIResetRetryAndReplayConsumeOnce(t *testing.T) {
 	cache.tokens[OpenAITokenCacheKey(otherMemberAcc)] = "fake-token"
 	_, err = svc.ResetCredit(context.Background(), 102, "member-b-confirmation")
 	require.NoError(t, err)
+	require.Equal(t, 2, lookups)
+	require.Equal(t, "different-credit", creditIDs[2])
 	gotA, winA, _, err := svc.latestQuotaRedemption(t.Context(), 100, openAIResetIdentity(false, "upstream-account"), memberA)
 	require.NoError(t, err)
 	require.Equal(t, "2026-11-28T01:00:00Z", gotA)
 	require.Equal(t, 2, winA)
+}
+
+func TestOpenAIResetKeepsUntargetedSelectionOnRetry(t *testing.T) {
+	account := &Account{ID: 100, Platform: PlatformOpenAI, Type: AccountTypeOAuth, Credentials: map[string]any{"access_token": "token", "chatgpt_account_id": "upstream"}}
+	accounts := &stubQuotaAccountRepo{accounts: map[int64]*Account{account.ID: account}}
+	lookups := 0
+	var consumes []map[string]string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodGet {
+			lookups++
+			if lookups == 1 {
+				_, _ = w.Write([]byte(`{"available_count":1}`))
+			} else {
+				_, _ = w.Write([]byte(`{"credits":[{"id":"later-discovered-credit","expires_at":"2026-12-10T00:00:00Z"}]}`))
+			}
+			return
+		}
+		var body map[string]string
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		consumes = append(consumes, body)
+		if len(consumes) == 1 {
+			_, _ = w.Write([]byte(`{"code":"reset"}`)) // The consume result cannot be confirmed.
+			return
+		}
+		_, _ = w.Write([]byte(`{"code":"reset","windows_reset":1}`))
+	}))
+	defer server.Close()
+	svc := NewOpenAIQuotaService(accounts, nil, NewOpenAITokenProvider(accounts, nil, nil), newQuotaRedirectingFactory(server), nil)
+	cfg := DefaultIdempotencyConfig()
+	cfg.FailedRetryBackoff = 0
+	svc.ConfigureRedemption(NewIdempotencyCoordinator(newInMemoryIdempotencyRepo(), cfg), &redeemLeaseStub{})
+	_, err := svc.ResetCredit(t.Context(), account.ID, "confirmation")
+	require.Equal(t, "OPENAI_RESET_UNCONFIRMED", infraerrors.Reason(err))
+	_, err = svc.ResetCredit(t.Context(), account.ID, "confirmation")
+	require.NoError(t, err)
+	require.Equal(t, 1, lookups)
+	require.Len(t, consumes, 2)
+	require.NotContains(t, consumes[0], "credit_id")
+	require.NotEmpty(t, consumes[0]["redeem_request_id"])
+	require.Equal(t, consumes[0], consumes[1])
 }
 
 func TestOpenAIResetRejectsUnconfirmedSuccessResponse(t *testing.T) {
@@ -96,6 +158,10 @@ func TestOpenAIResetRejectsUnconfirmedSuccessResponse(t *testing.T) {
 			accounts := &stubQuotaAccountRepo{accounts: map[int64]*Account{100: a}}
 			var posts atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodGet {
+					http.NotFound(w, r)
+					return
+				}
 				posts.Add(1)
 				w.Header().Set("Content-Type", "application/json")
 				_, _ = w.Write([]byte(body))
@@ -189,6 +255,10 @@ func TestOpenAIResetRecoversLostOperationCompletion(t *testing.T) {
 	accounts := &stubQuotaAccountRepo{accounts: map[int64]*Account{100: a}}
 	posts := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			http.NotFound(w, r)
+			return
+		}
 		posts++
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"code":"reset","windows_reset":2}`))

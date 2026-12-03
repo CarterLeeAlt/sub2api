@@ -1111,6 +1111,8 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		// 同一次转发中的紧凑响应重试也有独立的上游完成边界。
 		c.Set(openAIUsageCompletedAtKey, time.Time{})
 		upstreamStart := time.Now()
+		// Keepalive comments do not count as client output for transport diagnostics.
+		attemptOutputSizeBefore := OpenAICompactKeepaliveAdjustedWrittenSize(c)
 		resp, err := s.doOpenAIUpstream(upstreamReq, proxyURL, account)
 		SetOpsLatencyMs(c, OpsUpstreamLatencyMsKey, time.Since(upstreamStart).Milliseconds())
 		if headerGuard != nil && headerGuard.stopHeaderWait() {
@@ -1134,7 +1136,16 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			// Transport-level failure (proxy/DNS/TCP/TLS — no HTTP response). Convert to
 			// a failover so the handler switches to a healthy account, and temporarily
 			// unschedule the account on durable faults (e.g. rejected proxy credentials).
-			return nil, s.handleOpenAIUpstreamTransportError(ctx, c, account, err, false)
+			transportErr := s.handleOpenAIUpstreamTransportError(ctx, c, account, err, false)
+			var failoverErr *UpstreamFailoverError
+			if errors.As(transportErr, &failoverErr) && ctx.Err() == nil && !IsResponseCommitted(c) &&
+				OpenAICompactKeepaliveAdjustedWrittenSize(c) == attemptOutputSizeBefore {
+				failoverErr.ConnectionResetBeforeOutput = isOpenAIUpstreamConnectionResetError(err)
+				if failoverErr.ConnectionResetBeforeOutput {
+					failoverErr.RetryableOnSameAccount = false
+				}
+			}
+			return nil, transportErr
 		}
 		if headerGuard != nil {
 			resp.Body = &openAIRequestContextReadCloser{ReadCloser: resp.Body, cleanup: headerGuard.close}

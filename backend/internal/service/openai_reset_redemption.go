@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -20,6 +21,7 @@ type openAIResetFence struct {
 	AccountID      int64                   `json:"account_id,omitempty"`
 	MemberIdentity string                  `json:"member_identity,omitempty"`
 	Operation      string                  `json:"operation"`
+	CreditID       string                  `json:"credit_id,omitempty"`
 	ResetWindows   string                  `json:"reset_windows,omitempty"`
 	ReceiptPending bool                    `json:"receipt_pending,omitempty"`
 	Result         *OpenAIQuotaResetResult `json:"result,omitempty"`
@@ -352,16 +354,30 @@ func (s *OpenAIQuotaService) redeemResetOnce(ctx context.Context, id int64, oper
 		}
 	}
 	marker := openAIResetFence{AccountID: id, MemberIdentity: memberIdentity, Operation: operation}
-	body, err := json.Marshal(marker)
-	if err != nil {
-		return nil, err
-	}
-	if err = repo.MarkSucceeded(ctx, fence.ID, http.StatusOK, string(body), time.Now().Add(openAIResetRetention)); err != nil {
-		return nil, ErrIdempotencyStoreUnavail
+	selection := openAIManualResetSelection{accountIdentity: identity, memberIdentity: memberIdentity}
+	if previous.Operation == operation {
+		// Confirmations started without a credit ID keep their untargeted POST.
+		marker = previous
+		selection.creditID = previous.CreditID
+	} else {
+		selection.persist = func(creditID string) error {
+			marker.CreditID = creditID
+			body, marshalErr := json.Marshal(marker)
+			if marshalErr != nil {
+				return marshalErr
+			}
+			if err := repo.MarkSucceeded(ctx, fence.ID, http.StatusOK, string(body), time.Now().Add(openAIResetRetention)); err != nil {
+				return ErrIdempotencyStoreUnavail
+			}
+			return nil
+		}
 	}
 	redeemID := uuid.NewSHA1(uuid.NameSpaceOID, []byte(operation)).String()
-	out, err := s.resetCredit(ctx, id, redeemID, identity, memberIdentity)
+	out, err := s.resetCredit(ctx, id, redeemID, selection)
 	if err != nil {
+		if errors.Is(err, ErrIdempotencyStoreUnavail) {
+			return nil, err
+		}
 		return nil, infraerrors.New(http.StatusBadGateway, "OPENAI_RESET_UNCONFIRMED", "Reset outcome is unconfirmed; retry the same confirmation: "+err.Error())
 	}
 	marker.Result = out
@@ -371,7 +387,7 @@ func (s *OpenAIQuotaService) redeemResetOnce(ctx context.Context, id int64, oper
 	defer cancel()
 	receiptErr := s.persistMemberQuotaRedemptionReceipt(cleanup, id, out.memberIdentity, out)
 	marker.ReceiptPending = receiptErr != nil
-	body, err = json.Marshal(marker)
+	body, err := json.Marshal(marker)
 	if err != nil {
 		return nil, err
 	}

@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -61,8 +62,16 @@ func TestOpenAIQuotaResetLateResultPreservesNewIdentity(t *testing.T) {
 			repo := &quotaResetIdentityRepo{whamIdentityQueryRepo: whamIdentityQueryRepo{account: original}}
 			tokens := &stubQuotaTokenCache{tokens: map[string]string{OpenAITokenCacheKey(original): "token-a"}}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				require.Equal(t, "Bearer token-a", r.Header.Get("Authorization"))
-				require.Equal(t, "/backend-api/wham/rate-limit-reset-credits/consume", r.URL.Path)
+				assert.Equal(t, "Bearer token-a", r.Header.Get("Authorization"))
+				if r.Method == http.MethodGet && r.URL.Path == manualResetCreditsPath {
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte(`{"credits":[{"id":"identity-credit","expires_at":"2026-12-10T00:00:00Z"}]}`))
+					return
+				}
+				if !assert.Equal(t, http.MethodPost, r.Method) || !assert.Equal(t, manualResetConsumePath, r.URL.Path) {
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
 				repo.mu.Lock()
 				next := snapshotOAuthRefreshAccount(original)
 				switch change {

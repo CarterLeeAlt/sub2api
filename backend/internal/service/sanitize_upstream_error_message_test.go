@@ -51,3 +51,21 @@ func TestSanitizeUpstreamErrorMessage(t *testing.T) {
 		require.Equal(t, "", SanitizeUpstreamErrorMessage(""))
 	})
 }
+
+func TestSanitizeUpstreamErrorBodyForClient_TopLevelDetailAndMessage(t *testing.T) {
+	t.Run("顶层 detail 脱敏", func(t *testing.T) {
+		raw := []byte(`{"detail":"workspace org_9xK2mNpQ8rSt for owner@example.com cannot access endpoint"}`)
+		got := string(sanitizeUpstreamErrorBodyForClient(raw, ""))
+		require.Contains(t, got, `"detail":"workspace *** for *** cannot access endpoint"`)
+		require.NotContains(t, got, "org_9xK2mNpQ8rSt")
+		require.NotContains(t, got, "owner@example.com")
+	})
+
+	t.Run("顶层 message 脱敏", func(t *testing.T) {
+		raw := []byte(`{"message":"key sk-proj-AbCdEf1234567890GhIjKl denied for acct_7Yh3Jk9LmN2p"}`)
+		got := string(sanitizeUpstreamErrorBodyForClient(raw, ""))
+		require.Contains(t, got, `"message":"key sk-*** denied for ***"`)
+		require.NotContains(t, got, "sk-proj-AbCdEf1234567890GhIjKl")
+		require.NotContains(t, got, "acct_7Yh3Jk9LmN2p")
+	})
+}

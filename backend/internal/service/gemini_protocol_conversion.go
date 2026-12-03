@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"sort"
 	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/gemini"
@@ -391,6 +392,22 @@ func cleanToolSchema(schema any) any {
 	return cleanToolSchemaNode(schema, true)
 }
 
+// Vertex AI v1 的 Schema 字段与各类型支持的 format 值。
+// https://docs.cloud.google.com/vertex-ai/docs/reference/rest/v1/Schema
+var vertexSchemaFields = map[string]bool{
+	"type": true, "format": true, "title": true, "description": true, "nullable": true, "default": true,
+	"items": true, "minItems": true, "maxItems": true, "enum": true, "properties": true, "propertyOrdering": true,
+	"required": true, "minProperties": true, "maxProperties": true, "minimum": true, "maximum": true,
+	"minLength": true, "maxLength": true, "pattern": true, "example": true, "anyOf": true,
+	"additionalProperties": true, "ref": true, "defs": true,
+}
+
+var vertexSchemaFormats = map[string]map[string]bool{
+	"STRING":  {"email": true, "byte": true, "date": true, "date-time": true, "password": true, "enum": true},
+	"NUMBER":  {"float": true, "double": true},
+	"INTEGER": {"int32": true, "int64": true},
+}
+
 func cleanToolSchemaNode(schema any, schemaNode bool) any {
 	if schema == nil {
 		return nil
@@ -405,16 +422,24 @@ func cleanToolSchemaNode(schema any, schemaNode bool) any {
 			return cleaned
 		}
 		cleaned := make(map[string]any)
+		dropped := make(map[string]any)
 		for key, value := range v {
-			if key == "$schema" || key == "$id" || key == "$ref" ||
-				key == "$defs" || key == "definitions" ||
-				key == "additionalProperties" || key == "patternProperties" || key == "minLength" ||
-				key == "maxLength" || key == "minItems" || key == "maxItems" || key == "exclusiveMinimum" ||
-				key == "deprecated" || key == "examples" {
+			switch key {
+			case "$schema", "$id", "$ref", "$defs", "definitions", "additionalProperties", "patternProperties",
+				"minLength", "maxLength", "minItems", "maxItems", "exclusiveMinimum", "deprecated", "examples", "const":
+				// 保留工具参数的兼容约束。const 和整数 exclusiveMinimum 在下方转换。
+				continue
+			case "oneOf":
+				if _, hasAnyOf := v["anyOf"]; !hasAnyOf {
+					key = "anyOf"
+				}
+			}
+			if !vertexSchemaFields[key] {
+				dropped[key] = value
 				continue
 			}
 			switch key {
-			case "properties", "dependentSchemas":
+			case "properties", "defs":
 				if propertySchemas, ok := value.(map[string]any); ok {
 					cleanedProperties := make(map[string]any, len(propertySchemas))
 					for propertyName, propertySchema := range propertySchemas {
@@ -424,24 +449,9 @@ func cleanToolSchemaNode(schema any, schemaNode bool) any {
 				} else {
 					cleaned[key] = cleanToolSchemaNode(value, false)
 				}
-			case "items", "contains", "propertyNames", "if", "then", "else", "not", "contentSchema",
-				"additionalItems", "unevaluatedItems", "unevaluatedProperties":
+			case "items":
 				cleaned[key] = cleanToolSchemaNode(value, true)
-			case "dependencies":
-				if dependencies, ok := value.(map[string]any); ok {
-					cleanedDependencies := make(map[string]any, len(dependencies))
-					for propertyName, dependency := range dependencies {
-						if dependencySchema, ok := dependency.(map[string]any); ok {
-							cleanedDependencies[propertyName] = cleanToolSchemaNode(dependencySchema, true)
-						} else {
-							cleanedDependencies[propertyName] = cleanToolSchemaNode(dependency, false)
-						}
-					}
-					cleaned[key] = cleanedDependencies
-				} else {
-					cleaned[key] = cleanToolSchemaNode(value, false)
-				}
-			case "anyOf", "allOf", "oneOf", "prefixItems":
+			case "anyOf":
 				if schemas, ok := value.([]any); ok {
 					cleanedSchemas := make([]any, len(schemas))
 					for i, childSchema := range schemas {
@@ -473,7 +483,6 @@ func cleanToolSchemaNode(schema any, schemaNode bool) any {
 					cleaned["type"] = "STRING"
 				}
 			}
-			delete(cleaned, "const")
 		}
 		if enum, ok := cleaned["enum"].([]any); ok {
 			if normalized, ok := normalizeGeminiEnum(enum); ok {
@@ -503,6 +512,15 @@ func cleanToolSchemaNode(schema any, schemaNode bool) any {
 				}
 			}
 		}
+		if format, exists := cleaned["format"]; exists {
+			typeName, _ := cleaned["type"].(string)
+			name, ok := format.(string)
+			if !ok || !vertexSchemaFormats[typeName][name] {
+				dropped["format"] = format
+				delete(cleaned, "format")
+			}
+		}
+		appendDroppedSchemaConstraints(cleaned, dropped)
 		return cleaned
 	case []any:
 		cleaned := make([]any, len(v))
@@ -513,6 +531,37 @@ func cleanToolSchemaNode(schema any, schemaNode bool) any {
 	default:
 		return v
 	}
+}
+
+// 将不支持的约束按关键字排序后附到描述中，保留模型可读的提示和稳定的请求体。
+func appendDroppedSchemaConstraints(schema map[string]any, dropped map[string]any) {
+	keys := make([]string, 0, len(dropped))
+	for key := range dropped {
+		if !strings.HasPrefix(key, "$") {
+			keys = append(keys, key)
+		}
+	}
+	sort.Strings(keys)
+	hints := make([]string, 0, len(keys))
+	for _, key := range keys {
+		value, isString := dropped[key].(string)
+		if !isString {
+			encoded, err := json.Marshal(dropped[key])
+			if err != nil {
+				continue
+			}
+			value = string(encoded)
+		}
+		hints = append(hints, key+": "+value)
+	}
+	if len(hints) == 0 {
+		return
+	}
+	hint := "[Constraint: " + strings.Join(hints, ", ") + "]"
+	if description, _ := schema["description"].(string); strings.TrimSpace(description) != "" {
+		hint = description + " " + hint
+	}
+	schema["description"] = hint
 }
 
 func normalizeGeminiEnum(values []any) ([]any, bool) {

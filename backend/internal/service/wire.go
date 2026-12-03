@@ -313,6 +313,7 @@ func ProvideAccountUsageService(
 	tempUnschedCache TempUnschedCache,
 	rateLimitService *RateLimitService,
 	settingService *SettingService,
+	opsService *OpsService,
 ) *AccountUsageService {
 	service := NewAccountUsageService(
 		accountRepo,
@@ -335,6 +336,9 @@ func ProvideAccountUsageService(
 	if rateLimitService != nil {
 		service.SetAccountSchedulingThresholdPolicyReconciler(rateLimitService)
 		rateLimitService.StartAccountSchedulingThresholdReconciliation()
+	}
+	if opsService != nil {
+		service.opsMonitoring = opsService
 	}
 	return service
 }

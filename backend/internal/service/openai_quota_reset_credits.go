@@ -32,6 +32,12 @@ type openAIRateLimitResetCreditDetails struct {
 	AvailableCreditCount int
 	CreditListPresent    bool
 	Credits              []OpenAIRateLimitResetCreditDetail
+	manualCredits        []openAIManualResetCredit
+}
+
+type openAIManualResetCredit struct {
+	id        string
+	expiresAt string
 }
 
 func parseOpenAIRateLimitResetCreditDetails(body []byte) (openAIRateLimitResetCreditDetails, error) {
@@ -43,6 +49,7 @@ func parseOpenAIRateLimitResetCreditDetails(body []byte) (openAIRateLimitResetCr
 	var rawCredits []*openAIRateLimitResetCreditDetailPayload
 	var availableCount *int
 	var creditListPresent bool
+	manualDetailsComplete := true
 	if trimmed[0] == '[' {
 		if err := json.Unmarshal(trimmed, &rawCredits); err != nil {
 			return openAIRateLimitResetCreditDetails{}, err
@@ -54,6 +61,8 @@ func parseOpenAIRateLimitResetCreditDetails(body []byte) (openAIRateLimitResetCr
 			return openAIRateLimitResetCreditDetails{}, err
 		}
 		availableCount = parseOpenAIResetCreditAvailableCount(payload.AvailableCount, payload.AvailableCountCamel)
+		manualDetailsComplete = availableCount != nil ||
+			(resetCreditCountAbsent(payload.AvailableCount) && resetCreditCountAbsent(payload.AvailableCountCamel))
 		var err error
 		rawCredits, creditListPresent, err = firstPresentResetCreditPayload(
 			payload.Credits,
@@ -67,9 +76,11 @@ func parseOpenAIRateLimitResetCreditDetails(body []byte) (openAIRateLimitResetCr
 	}
 
 	credits := make([]OpenAIRateLimitResetCreditDetail, 0, len(rawCredits))
+	manualCredits := make([]openAIManualResetCredit, 0, len(rawCredits))
 	availableCreditCount := 0
 	for _, raw := range rawCredits {
 		if raw == nil {
+			manualDetailsComplete = false
 			continue
 		}
 		resetType := strings.TrimSpace(raw.ResetType)
@@ -87,17 +98,30 @@ func parseOpenAIRateLimitResetCreditDetails(body []byte) (openAIRateLimitResetCr
 		if expiresAt == "" {
 			expiresAt = strings.TrimSpace(raw.ExpiresAtCamel)
 		}
+		manualCredits = append(manualCredits, openAIManualResetCredit{
+			id:        firstNonEmpty(strings.TrimSpace(raw.ID), strings.TrimSpace(raw.CreditID), strings.TrimSpace(raw.CreditIDCamel)),
+			expiresAt: expiresAt,
+		})
 		if expiresAt == "" {
 			continue
 		}
 		credits = append(credits, OpenAIRateLimitResetCreditDetail{ExpiresAt: expiresAt})
+	}
+	if !manualDetailsComplete {
+		manualCredits = nil
 	}
 	return openAIRateLimitResetCreditDetails{
 		AvailableCount:       availableCount,
 		AvailableCreditCount: availableCreditCount,
 		CreditListPresent:    creditListPresent,
 		Credits:              credits,
+		manualCredits:        manualCredits,
 	}, nil
+}
+
+func resetCreditCountAbsent(value json.RawMessage) bool {
+	trimmed := bytes.TrimSpace(value)
+	return len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null"))
 }
 
 func parseOpenAIResetCreditAvailableCount(values ...json.RawMessage) *int {

@@ -701,7 +701,7 @@ func TestCodexConformance_QuotaResetGenerationBlocksStaleInFlightWriteback(t *te
 	<-preResetStarted
 
 	// 2. Perform reset while pre-reset query is still in flight.
-	res, err := svc.resetCredit(ctx, 310, "redeem-1", "")
+	res, err := svc.resetCredit(ctx, 310, "redeem-1", openAIManualResetSelection{})
 	require.NoError(t, err)
 	require.Equal(t, "reset", res.Code)
 
@@ -1356,7 +1356,7 @@ func TestCodexConformance_ResetGenerationGuardWorksWithoutChatGPTUserID(t *testi
 	}()
 	<-preStarted
 
-	res, err := svc.resetCredit(ctx, 317, "redeem-no-user-id", "")
+	res, err := svc.resetCredit(ctx, 317, "redeem-no-user-id", openAIManualResetSelection{})
 	require.NoError(t, err)
 	require.Equal(t, "reset", res.Code)
 

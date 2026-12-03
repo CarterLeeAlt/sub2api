@@ -52,6 +52,12 @@ export const SCHEDULING_THRESHOLD_PLATFORMS: SchedulingThresholdPlatformType[] =
   "zhipu",
 ]
 
+export const ACCOUNT_SCHEDULING_THRESHOLD_CREDENTIAL_KEY = "account_scheduling_threshold"
+
+export function clampAccountSchedulingThresholdOverride(value: unknown): number {
+  return Math.min(100, Math.max(1, Math.trunc(Number(value) || 100)))
+}
+
 export function normalizeAccountSchedulingThresholdsMap(
   input?: Partial<Record<SchedulingThresholdPlatformType, number>> | null,
 ): AccountSchedulingThresholdsMap {

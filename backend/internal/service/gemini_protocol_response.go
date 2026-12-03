@@ -51,25 +51,33 @@ func pickGeminiCollectResult(last, lastWithParts map[string]any) map[string]any 
 
 func extractGeminiUsage(data []byte) *ClaudeUsage {
 	usage := gjson.GetBytes(data, "usageMetadata")
-	if !usage.Exists() {
+	if !usage.IsObject() {
 		return nil
 	}
-	prompt := int(usage.Get("promptTokenCount").Int())
-	cand := int(usage.Get("candidatesTokenCount").Int())
-	cached := int(usage.Get("cachedContentTokenCount").Int())
-	thoughts := int(usage.Get("thoughtsTokenCount").Int())
-	imageTokens := 0
+	prompt := usage.Get("promptTokenCount")
+	candidates := usage.Get("candidatesTokenCount")
+	cached := usage.Get("cachedContentTokenCount")
+	thoughts := usage.Get("thoughtsTokenCount")
+	var imageTokens gjson.Result
 	usage.Get("candidatesTokensDetails").ForEach(func(_, detail gjson.Result) bool {
 		if detail.Get("modality").String() == "IMAGE" {
-			imageTokens = int(detail.Get("tokenCount").Int())
+			imageTokens = detail.Get("tokenCount")
 			return false
 		}
 		return true
 	})
+	// 没有计数的帧不覆盖流中已采集的用量；显式零值仍然有效。
+	if prompt.Type == gjson.Null && candidates.Type == gjson.Null && cached.Type == gjson.Null &&
+		thoughts.Type == gjson.Null && imageTokens.Type == gjson.Null {
+		return nil
+	}
 	// Gemini promptTokenCount 包含缓存命中；Claude input_tokens 不含缓存。
+	cacheReadTokens := int(cached.Int())
 	return &ClaudeUsage{
-		InputTokens: max(prompt-cached, 0), OutputTokens: cand + thoughts,
-		CacheReadInputTokens: cached, ImageOutputTokens: imageTokens,
+		InputTokens:          max(int(prompt.Int())-cacheReadTokens, 0),
+		OutputTokens:         int(candidates.Int() + thoughts.Int()),
+		CacheReadInputTokens: cacheReadTokens,
+		ImageOutputTokens:    int(imageTokens.Int()),
 	}
 }
 

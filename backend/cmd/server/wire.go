@@ -142,6 +142,7 @@ func provideCleanup(
 	promptAudit *securityaudit.PromptService,
 	pluginManager *service.PluginManager,
 	imageSettlement *service.ImageTaskSettlementService,
+	contentModeration *service.ContentModerationService,
 ) func() {
 	return func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -155,6 +156,12 @@ func provideCleanup(
 		// Producers may stop concurrently; billing, cache and log consumers drain
 		// in dependency order before infrastructure closes.
 		parallelSteps := []cleanupStep{
+			{"ContentModerationService", func() error {
+				if contentModeration != nil {
+					contentModeration.Stop()
+				}
+				return nil
+			}},
 			{"OpenAIModelCatalogRefreshService", func() error {
 				if openAIModelCatalogRefresh != nil {
 					openAIModelCatalogRefresh.Stop()
