@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math/rand/v2"
@@ -25,7 +26,20 @@ const (
 	openAIQuotaSnapshotRefreshInitialMax     = 2 * time.Minute
 	openAIQuotaSnapshotRefreshLeaderLockKey  = "openai:quota:snapshot:refresh:leader"
 	openAIQuotaSnapshotRefreshLeaderLockTTL  = 30 * time.Minute
+	quotaSnapshotProbeInterval               = 2 * time.Minute
 )
+
+var errQuotaEgressDeferred = errors.New("quota query deferred by egress probe tracker")
+var errQuotaEgressRecovered = errors.New("quota egress probe recovered; full refresh is due")
+
+type quotaSnapshotEgressKey struct{}
+
+func quotaSnapshotCycleKey(account *Account) string {
+	if member := OpenAIConsumptionIdentity(account); member != "" {
+		return accountEgressKey(account) + "|" + member
+	}
+	return ""
+}
 
 // OpenAIQuotaSnapshotRefreshRepository is intentionally narrower than
 // AccountRepository so the periodic scanner can be tested without the rest of
@@ -104,6 +118,7 @@ type OpenAIQuotaSnapshotRefreshService struct {
 	failures       map[int64]int
 	cycleUsage     map[string]*OpenAIQuotaUsage
 	cycleErrors    map[string]error
+	egress         *egressProbeTracker
 }
 
 func NewOpenAIQuotaSnapshotRefreshService(
@@ -111,7 +126,7 @@ func NewOpenAIQuotaSnapshotRefreshService(
 	quotaService openAIQuotaUsageReader,
 ) *OpenAIQuotaSnapshotRefreshService {
 	ctx, cancel := context.WithCancel(context.Background())
-	return &OpenAIQuotaSnapshotRefreshService{
+	s := &OpenAIQuotaSnapshotRefreshService{
 		repo:           repo,
 		quotaService:   quotaService,
 		instanceID:     uuid.NewString(),
@@ -125,6 +140,8 @@ func NewOpenAIQuotaSnapshotRefreshService(
 		nextRefresh:    make(map[int64]time.Time),
 		failures:       make(map[int64]int),
 	}
+	s.egress = newEgressProbeTracker("openai_quota_snapshot", quotaSnapshotProbeInterval, func() time.Time { return s.now() })
+	return s
 }
 
 func (s *OpenAIQuotaSnapshotRefreshService) SetLeaderLock(lockCache LeaderLockCache, db *sql.DB) {
@@ -199,7 +216,7 @@ func (s *OpenAIQuotaSnapshotRefreshService) runLoop() {
 		case <-timer.C:
 		}
 
-		if err := s.RunOnce(s.parentCtx); err != nil {
+		if err := s.RunOnce(s.parentCtx); err != nil && s.parentCtx.Err() == nil {
 			slog.Warn("openai_quota_snapshot_refresh_cycle_failed", "error", err)
 		}
 		// Due times belong to individual accounts, not to the end of a sweep.
@@ -278,6 +295,7 @@ func (s *OpenAIQuotaSnapshotRefreshService) RunOnce(ctx context.Context) error {
 				continue
 			}
 			seen[account.ID] = true
+			faulted := s.egress.isFaulted(accountEgressKey(&account))
 			active := false
 			if activity, ok := s.repo.(interface {
 				HasRecentOpenAIConsumption(context.Context, string, time.Time) (bool, error)
@@ -289,7 +307,8 @@ func (s *OpenAIQuotaSnapshotRefreshService) RunOnce(ctx context.Context) error {
 				}
 			}
 			// Newly active members do not wait for an already scheduled idle sweep.
-			if s.now().Before(s.nextRefresh[account.ID]) && (!active || s.failures[account.ID] > 0 || s.nextRefresh[account.ID].Sub(s.now()) <= time.Minute) {
+			nextRefresh, scheduled := s.nextRefresh[account.ID]
+			if !faulted && s.now().Before(nextRefresh) && (!active || s.failures[account.ID] > 0 || nextRefresh.Sub(s.now()) <= time.Minute) {
 				continue
 			}
 			// Persisted success also bounds request frequency after restarts or
@@ -298,21 +317,30 @@ func (s *OpenAIQuotaSnapshotRefreshService) RunOnce(ctx context.Context) error {
 			if active {
 				minimum = time.Minute
 			}
-			if fetched, err := time.Parse(time.RFC3339Nano, codexWhamSnapshotGeneration(account.Extra)); err == nil && s.now().Sub(fetched) < minimum && s.failures[account.ID] == 0 {
+			// A zero due time marks a successful probe awaiting a full refresh.
+			probeFollowupDue := scheduled && nextRefresh.IsZero()
+			checkFreshness := !faulted && !probeFollowupDue && s.failures[account.ID] == 0
+			if fetched, err := time.Parse(time.RFC3339Nano, codexWhamSnapshotGeneration(account.Extra)); checkFreshness && err == nil && s.now().Sub(fetched) < minimum {
 				continue
 			}
-			if !active {
+			if checkFreshness && !active {
 				if snapshot, ok := account.Extra[openaiQuotaResetCreditsKey].(map[string]any); ok {
-					if fetched, err := time.Parse(time.RFC3339Nano, fmt.Sprint(snapshot["fetched_at"])); err == nil && s.now().Sub(fetched) < minimum && s.failures[account.ID] == 0 {
+					if fetched, err := time.Parse(time.RFC3339Nano, fmt.Sprint(snapshot["fetched_at"])); err == nil && s.now().Sub(fetched) < minimum {
 						continue
 					}
 				}
 			}
 			// Serial on purpose: one upstream query at a time keeps the request
 			// footprint minimal and avoids concurrent-quota-check failures.
-			if err := s.refreshAccountWithRetry(ctx, &account); err != nil {
-				if member := OpenAIConsumptionIdentity(&account); member != "" {
-					s.cycleErrors[member] = err
+			err := s.refreshAccountWithRetry(ctx, &account)
+			switch {
+			case errors.Is(err, errQuotaEgressRecovered):
+				s.nextRefresh[account.ID] = time.Time{}
+			case errors.Is(err, errQuotaEgressDeferred):
+				// Egress failures and skips do not change an account's due time or backoff.
+			case err != nil:
+				if key := quotaSnapshotCycleKey(&account); key != "" {
+					s.cycleErrors[key] = err
 				}
 				slog.Warn("openai_quota_snapshot_refresh_account_failed", "account_id", account.ID, "error", err)
 				s.failures[account.ID] = min(s.failures[account.ID]+1, 4)
@@ -322,7 +350,7 @@ func (s *OpenAIQuotaSnapshotRefreshService) RunOnce(ctx context.Context) error {
 					delay = s.nextDelay()
 				}
 				s.nextRefresh[account.ID] = s.now().Add(delay)
-			} else {
+			default:
 				delete(s.failures, account.ID)
 				delay := s.nextDelay()
 				if active {
@@ -392,17 +420,18 @@ func waitOutOpenAIQuotaSnapshotRetryDelay(ctx context.Context, delay time.Durati
 // timeout. The wait intentionally sits outside the timeout budget: the timeout
 // only bounds an upstream query, not the cooldown.
 func (s *OpenAIQuotaSnapshotRefreshService) refreshAccountWithRetry(ctx context.Context, account *Account) error {
-	if member := OpenAIConsumptionIdentity(account); member != "" && s.cycleErrors[member] != nil && s.cycleUsage[member] == nil {
-		return s.cycleErrors[member]
+	faulted := s.egress.isFaulted(accountEgressKey(account))
+	if key := quotaSnapshotCycleKey(account); !faulted && key != "" && s.cycleErrors[key] != nil && s.cycleUsage[key] == nil {
+		return s.cycleErrors[key]
 	}
 	firstCtx, cancelFirst := context.WithTimeout(ctx, s.accountTimeout)
 	firstErr := s.refreshAccount(firstCtx, account)
 	cancelFirst()
-	if firstErr == nil {
-		return nil
+	if firstErr == nil || faulted || errors.Is(firstErr, errQuotaEgressRecovered) {
+		return firstErr
 	}
 	// Upstream read failures have already exhausted their bounded retries.
-	if strings.HasPrefix(infraerrors.Reason(firstErr), "OPENAI_UPSTREAM_") || ctx.Err() != nil {
+	if errors.Is(firstErr, errQuotaEgressDeferred) || errors.Is(firstErr, context.Canceled) || strings.HasPrefix(infraerrors.Reason(firstErr), "OPENAI_UPSTREAM_") || ctx.Err() != nil {
 		return firstErr
 	}
 	slog.Warn("openai_quota_snapshot_refresh_account_retry_scheduled",
@@ -422,8 +451,10 @@ func (s *OpenAIQuotaSnapshotRefreshService) refreshAccountWithRetry(ctx context.
 
 func (s *OpenAIQuotaSnapshotRefreshService) refreshAccount(ctx context.Context, account *Account) error {
 	member := OpenAIConsumptionIdentity(account)
-	usage := s.cycleUsage[member]
-	if member == "" {
+	cycleKey := quotaSnapshotCycleKey(account)
+	egressKey := accountEgressKey(account)
+	usage := s.cycleUsage[cycleKey]
+	if s.egress.isFaulted(egressKey) {
 		usage = nil
 	}
 	if usage != nil {
@@ -431,30 +462,44 @@ func (s *OpenAIQuotaSnapshotRefreshService) refreshAccount(ctx context.Context, 
 		if err != nil {
 			return err
 		}
-		if current == nil || OpenAIConsumptionIdentity(current) != member {
+		if current == nil || quotaSnapshotCycleKey(current) != cycleKey {
 			return fmt.Errorf("OpenAI member changed during grouped quota refresh")
 		}
 		copy := *usage
 		copy.queryIdentity = current
 		usage = &copy
 	} else {
+		attempt, allowed := s.egress.begin(egressKey)
+		if !allowed {
+			return errQuotaEgressDeferred
+		}
+		requestCtx := attempt.requestContext(ctx)
 		var err error
 		if bg, ok := s.quotaService.(interface {
 			QueryUsageBackground(context.Context, int64) (*OpenAIQuotaUsage, error)
 		}); ok {
-			usage, err = bg.QueryUsageBackground(ctx, account.ID)
+			usage, err = bg.QueryUsageBackground(context.WithValue(requestCtx, quotaSnapshotEgressKey{}, attempt), account.ID)
 		} else {
-			usage, err = s.quotaService.QueryUsage(ctx, account.ID)
+			usage, err = s.quotaService.QueryUsage(requestCtx, account.ID)
 		}
-		if err != nil {
-			return err
+		probeErr := err
+		if err == nil && usage == nil {
+			probeErr = errors.New("upstream returned an empty quota snapshot")
 		}
-		if usage != nil && member != "" && s.cycleUsage != nil && OpenAIConsumptionIdentity(usage.queryIdentity) == member {
-			s.cycleUsage[member] = usage
+		// The probe checks WHAM. Reset credit warnings are handled per account.
+		networkFailure := attempt.finish(probeErr)
+		if probeErr != nil {
+			if networkFailure {
+				return errQuotaEgressDeferred
+			}
+			return probeErr
 		}
-	}
-	if usage == nil {
-		return fmt.Errorf("upstream returned an empty quota snapshot")
+		if attempt.probe {
+			return errQuotaEgressRecovered
+		}
+		if member != "" && s.cycleUsage != nil && OpenAIConsumptionIdentity(usage.queryIdentity) == member {
+			s.cycleUsage[cycleKey] = usage
+		}
 	}
 	if usage.windowsObservedAt.IsZero() {
 		return fmt.Errorf("quota snapshot omitted its window observation time")

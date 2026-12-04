@@ -68,7 +68,7 @@ func (c *pricingRemoteClient) FetchPricingJSON(ctx context.Context, url string) 
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
+		return nil, &httpclient.HTTPStatusError{StatusCode: resp.StatusCode}
 	}
 
 	return io.ReadAll(resp.Body)
@@ -87,7 +87,7 @@ func (c *pricingRemoteClient) FetchHashText(ctx context.Context, url string) (st
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("HTTP %d", resp.StatusCode)
+		return "", &httpclient.HTTPStatusError{StatusCode: resp.StatusCode}
 	}
 
 	body, err := io.ReadAll(resp.Body)

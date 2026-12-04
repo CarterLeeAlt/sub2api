@@ -4,8 +4,13 @@ import (
 	"testing"
 	"time"
 
+	"entgo.io/ent/dialect"
+	entsql "entgo.io/ent/dialect/sql"
+	"github.com/DATA-DOG/go-sqlmock"
+	"github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/handler"
+	"github.com/Wei-Shaw/sub2api/internal/repository"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/stretchr/testify/require"
 )
@@ -20,8 +25,24 @@ func TestProvideServiceBuildInfo(t *testing.T) {
 	require.Equal(t, in.BuildType, out.BuildType)
 }
 
-func TestProvideCleanup_WithMinimalDependencies_NoPanic(t *testing.T) {
+func TestProvideCleanup_FlushesLastUsedBeforeClosingEnt(t *testing.T) {
 	cfg := &config.Config{}
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	client := ent.NewClient(ent.Driver(entsql.OpenDB(dialect.Postgres, db)))
+	t.Cleanup(func() { _ = client.Close() })
+	timingWheel, err := service.NewTimingWheelService()
+	require.NoError(t, err)
+	t.Cleanup(timingWheel.Stop)
+	deferred := service.NewDeferredService(repository.NewAccountRepository(client, db, nil), timingWheel, time.Hour)
+	deferred.Start()
+	deferred.ScheduleLastUsedUpdate(42)
+	mock.ExpectBegin()
+	mock.ExpectQuery("SELECT id FROM accounts").WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(42))
+	mock.ExpectExec("UPDATE accounts SET last_used_at").WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectCommit()
+	mock.ExpectExec("INSERT INTO scheduler_outbox").WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectClose()
 
 	oauthSvc := service.NewOAuthService(nil, nil)
 	openAIOAuthSvc := service.NewOpenAIOAuthService(nil, nil)
@@ -50,7 +71,7 @@ func TestProvideCleanup_WithMinimalDependencies_NoPanic(t *testing.T) {
 	opsSystemLogSinkSvc := service.NewOpsSystemLogSink(nil)
 
 	cleanup := provideCleanup(
-		nil, // entClient
+		client,
 		nil, // redis
 		&service.OpsMetricsCollector{},
 		&service.OpsAggregationService{},
@@ -100,9 +121,13 @@ func TestProvideCleanup_WithMinimalDependencies_NoPanic(t *testing.T) {
 		nil, // pluginManager
 		nil, // imageSettlement
 		service.NewContentModerationService(nil, nil, nil, nil, nil, nil, nil, nil),
+		deferred,
+		nil, // dashboardAggregationService
+		timingWheel,
 	)
 
 	require.NotPanics(t, func() {
 		cleanup()
 	})
+	require.NoError(t, mock.ExpectationsWereMet())
 }

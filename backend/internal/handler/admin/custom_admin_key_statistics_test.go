@@ -5,14 +5,19 @@ package admin
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	testassert "github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/usagestats"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/xai"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
@@ -237,4 +242,69 @@ func TestScopedAdminBatchAuthorizationPrecedesETag(t *testing.T) {
 	require.Equal(t, 404, w.Code, w.Body.String())
 	require.Empty(t, w.Header().Get("ETag"))
 	require.NotContains(t, w.Body.String(), "CACHE_SECRET")
+}
+
+type scopedTodayStatsAccountRepo struct {
+	service.AccountRepository
+	account *service.Account
+}
+
+func (r scopedTodayStatsAccountRepo) GetByID(context.Context, int64) (*service.Account, error) {
+	return r.account, nil
+}
+
+type scopedTodayStatsUsageRepo struct {
+	service.UsageLogRepository
+	query func() (*usagestats.AccountStats, error)
+}
+
+func (r scopedTodayStatsUsageRepo) GetAccountTodayStats(context.Context, int64) (*usagestats.AccountStats, error) {
+	return r.query()
+}
+
+func (r scopedTodayStatsUsageRepo) GetAccountWindowStats(context.Context, int64, time.Time) (*usagestats.AccountStats, error) {
+	return r.query()
+}
+
+func TestScopedAdminTodayStatsCancellationAnd502(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, route := range []struct{ name, method, path, body string }{
+		{"single", http.MethodGet, "/1/today-stats", ""},
+		{"batch", http.MethodPost, "/today-stats/batch", `{"account_ids":[1]}`},
+	} {
+		t.Run(route.name, func(t *testing.T) {
+			for _, canceled := range []bool{true, false} {
+				ctx, cancel := context.WithCancel(t.Context())
+				account := &service.Account{ID: 1, Platform: "openai", Type: "oauth", GroupIDs: []int64{1}}
+				auth := &scopedStatisticsAccounts{accounts: map[int64]*service.Account{1: account}}
+				repo := scopedTodayStatsAccountRepo{account: account}
+				if !canceled && route.name == "batch" {
+					repo.account = nil // Service-level authorization fails before querying usage.
+				}
+				usage := scopedTodayStatsUsageRepo{query: func() (*usagestats.AccountStats, error) {
+					if canceled {
+						cancel()
+						return nil, ctx.Err()
+					}
+					return nil, errors.New("usage query failed")
+				}}
+				h := &AccountHandler{adminService: auth, accountUsageService: service.NewAccountUsageService(repo, usage, nil, nil, nil, nil, nil, nil, nil, nil)}
+				r := gin.New()
+				r.Use(func(c *gin.Context) { statisticsContext(c, "accounts.stats.read") })
+				r.Use(h.ScopedAdminKeyAccounts)
+				const prefix = "/api/v1/admin/accounts"
+				r.GET(prefix+"/:id/today-stats", h.GetTodayStats)
+				r.POST(prefix+"/today-stats/batch", h.GetBatchTodayStats)
+				recorder := httptest.NewRecorder()
+				r.ServeHTTP(recorder, httptest.NewRequestWithContext(ctx, route.method, prefix+route.path, strings.NewReader(route.body)))
+				cancel()
+				if canceled {
+					require.Equal(t, httputil.StatusClientClosedRequest, recorder.Code, recorder.Body.String())
+				} else {
+					require.Equal(t, http.StatusBadGateway, recorder.Code, recorder.Body.String())
+					require.Contains(t, recorder.Body.String(), "账户统计查询失败")
+				}
+			}
+		})
+	}
 }

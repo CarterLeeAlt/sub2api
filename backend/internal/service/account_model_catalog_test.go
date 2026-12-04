@@ -151,13 +151,14 @@ func TestModelCatalogRefreshResultsAndManualScheduling(t *testing.T) {
 				got := store.saved[0]
 				require.False(t, got.Schedulable)
 				require.False(t, got.IsSchedulable())
-				require.False(t, store.nextSync.Before(before.Add(30*time.Minute)))
-				require.True(t, store.nextSync.Before(time.Now().Add(45*time.Minute+time.Second)))
 				if outcome == "success" {
+					require.False(t, store.nextSync.Before(before.Add(30*time.Minute)))
+					require.True(t, store.nextSync.Before(time.Now().Add(45*time.Minute+time.Second)))
 					require.Equal(t, map[string]string{"new": "new", "alias": "manual"}, got.GetModelMapping())
 					require.True(t, got.ModelCatalog().Ready)
 					require.NotEmpty(t, got.ModelCatalog().SyncedAt)
 				} else {
+					require.True(t, store.nextSync.IsZero(), "no successful observations need a round write")
 					require.Equal(t, original, got.GetModelMapping())
 					require.Equal(t, ready, got.ModelCatalog().Ready)
 					require.NotEmpty(t, got.ModelCatalog().Error)
@@ -168,6 +169,93 @@ func TestModelCatalogRefreshResultsAndManualScheduling(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestModelCatalogRefreshProbesByEgress(t *testing.T) {
+	now := time.Now().UTC()
+	accounts := make([]Account, 4)
+	proxyID := int64(50)
+	for i := range accounts {
+		account := catalogTestAccount()
+		account.ID = int64(i + 1)
+		if i < 3 {
+			account.ProxyID = &proxyID
+		}
+		SetAccountModelCatalog(account, AccountModelCatalog{Source: "upstream", Revision: "r"})
+		accounts[i] = *account
+	}
+	store := &catalogRefreshTestStore{accounts: accounts}
+	var calls []int64
+	proxyErr := context.DeadlineExceeded
+	worker := NewOpenAIModelCatalogRefreshService(store, catalogRefreshTestReader(func(_ context.Context, account *Account) ([]string, error) {
+		calls = append(calls, account.ID)
+		if account.ProxyID != nil && proxyErr != nil {
+			return nil, proxyErr
+		}
+		return []string{"model"}, nil
+	}), &fakeLeaderLockCache{})
+	defer worker.Stop()
+	worker.egress.now = func() time.Time { return now }
+
+	require.NoError(t, worker.RunOnce(context.Background()))
+	require.Equal(t, []int64{1, 4}, calls)
+	require.Len(t, store.saved, 2)
+	require.Equal(t, now.Add(10*time.Minute).Format(time.RFC3339Nano), store.saved[0].ModelCatalog().NextSyncAt)
+	store.accounts = accounts[1:3] // The skipped accounts are still due in the repository.
+	now = now.Add(9 * time.Minute)
+	require.NoError(t, worker.RunOnce(context.Background()))
+	require.Equal(t, []int64{1, 4}, calls)
+	require.Len(t, store.saved, 2)
+	now = now.Add(time.Minute)
+	require.NoError(t, worker.RunOnce(context.Background()))
+	require.Equal(t, []int64{1, 4, 2}, calls)
+	require.Len(t, store.saved, 3)
+	now = now.Add(10 * time.Minute)
+	proxyErr = &UpstreamModelSyncError{Kind: UpstreamModelSyncErrorUpstream, StatusCode: 429}
+	store.accounts = accounts[:3]
+	require.NoError(t, worker.RunOnce(context.Background()))
+	require.Equal(t, []int64{1, 4, 2, 1, 2, 3}, calls, "429 on a probe must leave other accounts eligible")
+	require.Empty(t, worker.egress.exits, "an upstream 429 recovers the exit during this sweep")
+	require.Len(t, store.saved, 6)
+	for _, saved := range store.saved[3:] {
+		require.Equal(t, now.Add(2*time.Minute).Format(time.RFC3339Nano), saved.ModelCatalog().NextSyncAt)
+	}
+	proxyErr = nil
+	now = now.Add(2 * time.Minute)
+	require.NoError(t, worker.RunOnce(context.Background()))
+	require.Equal(t, []int64{1, 4, 2, 1, 2, 3, 1, 2, 3}, calls)
+	require.Empty(t, worker.egress.exits)
+}
+
+type catalogAccountReloadTimeout struct{ AccountRepository }
+
+func (catalogAccountReloadTimeout) GetByID(context.Context, int64) (*Account, error) {
+	return nil, context.DeadlineExceeded
+}
+
+func TestModelCatalogRefreshAccountReloadTimeoutDoesNotFaultEgress(t *testing.T) {
+	account := catalogTestAccount()
+	require.NoError(t, InitializeAccountModelCatalog(account))
+	store := &catalogRefreshTestStore{accounts: []Account{*account}}
+	repo := catalogAccountReloadTimeout{}
+	tokens := &stubQuotaTokenCache{tokens: map[string]string{OpenAITokenCacheKey(account): "fresh-token"}}
+	transport := &httpUpstreamRecorder{}
+	reader := &AccountTestService{
+		accountRepo: repo, httpUpstream: transport,
+		openaiGatewayService: &OpenAIGatewayService{openAITokenProvider: NewOpenAITokenProvider(repo, tokens, nil)},
+	}
+	worker := NewOpenAIModelCatalogRefreshService(store, reader, &fakeLeaderLockCache{})
+	t.Cleanup(worker.Stop)
+	now := time.Now()
+	worker.egress.now = func() time.Time { return now }
+
+	require.NoError(t, worker.RunOnce(t.Context()))
+	require.Empty(t, transport.requests)
+	require.False(t, worker.egress.isFaulted("direct"))
+	require.Len(t, store.saved, 1)
+	observation := store.saved[0].ModelCatalog()
+	require.Contains(t, observation.Error, "reload OpenAI account after token resolution")
+	require.Equal(t, now.Add(2*time.Minute).UTC().Format(time.RFC3339Nano), observation.NextSyncAt)
 }
 
 func TestModelCatalogRefreshSerialAcrossInstances(t *testing.T) {

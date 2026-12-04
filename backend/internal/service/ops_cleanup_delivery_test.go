@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/migrations"
 	_ "github.com/lib/pq"
 	"github.com/stretchr/testify/require"
@@ -41,13 +42,127 @@ func newOpsCleanupTestDB(t *testing.T) *sql.DB {
 		require.NoError(t, err)
 		require.NoError(t, base.Close())
 	})
-	for _, name := range []string{"257_ops_delivery.sql", "259_ops_delivery_body_batches.sql", "260_ops_delivery_timing.sql"} {
+	for _, name := range []string{"054_ops_system_logs.sql", "257_ops_delivery.sql", "259_ops_delivery_body_batches.sql", "260_ops_delivery_timing.sql", "267_ops_delivery_active_requests_notx.sql"} {
 		ddl, err := migrations.FS.ReadFile(name)
 		require.NoError(t, err)
 		_, err = db.Exec(string(ddl))
 		require.NoError(t, err)
 	}
 	return db
+}
+
+func TestFinishOrphanedDeliveryRowsPostgres(t *testing.T) {
+	db := newOpsCleanupTestDB(t)
+	now := time.Date(2026, 11, 29, 0, 0, 0, 0, time.UTC)
+	seedOpsCleanupRows(t, db, 9, now)
+	_, err := db.Exec(`UPDATE ops_delivery_requests SET
+		outcome = 'active', ended_at = NULL, started_at = CASE request_id
+			WHEN '4' THEN $1::timestamptz - interval '29 minutes'
+			WHEN '5' THEN $1::timestamptz - interval '30 minutes'
+			ELSE $1::timestamptz - interval '31 minutes' END,
+		timing = CASE request_id WHEN '6' THEN NULL ELSE '{"first_content_ms": 100}'::jsonb END
+		WHERE request_id <> '8'`, now)
+	require.NoError(t, err)
+	_, err = db.Exec(`DELETE FROM ops_delivery_buckets b USING ops_delivery_requests r
+		WHERE b.id = r.id AND r.request_id = '6'`)
+	require.NoError(t, err)
+	_, err = db.Exec(`INSERT INTO ops_delivery_buckets
+		SELECT id, $1::timestamptz - age, 100, 20, 0
+		FROM ops_delivery_requests r JOIN (VALUES ('1', interval '12 minutes'), ('1', interval '6 minutes'),
+			('2', interval '4 minutes'), ('3', interval '5 minutes')) AS buckets(request_id, age) USING (request_id)`, now)
+	require.NoError(t, err)
+	blocker, err := db.BeginTx(t.Context(), nil)
+	require.NoError(t, err)
+	defer func() { _ = blocker.Rollback() }()
+	_, err = blocker.Exec(`SELECT id FROM ops_delivery_requests WHERE request_id = '9' FOR UPDATE`)
+	require.NoError(t, err)
+
+	check := func(id, outcome string, incomplete bool, endedAt time.Time) {
+		t.Helper()
+		var gotOutcome string
+		var gotIncomplete bool
+		var gotEnd sql.NullTime
+		require.NoError(t, db.QueryRow(`SELECT outcome, incomplete_measurement, ended_at
+			FROM ops_delivery_requests WHERE request_id=$1`, id).Scan(&gotOutcome, &gotIncomplete, &gotEnd))
+		require.Equal(t, outcome, gotOutcome, id)
+		require.Equal(t, incomplete, gotIncomplete, id)
+		require.Equal(t, !endedAt.IsZero(), gotEnd.Valid, id)
+		if gotEnd.Valid {
+			require.True(t, endedAt.Equal(gotEnd.Time), "%s: got %v, want %v", id, gotEnd.Time, endedAt)
+		}
+	}
+	require.NoError(t, finishOrphanedDeliveryRows(t.Context(), db, now))
+	check("1", "failed", true, now.Add(-6*time.Minute))  // Latest old bucket.
+	check("2", "active", false, time.Time{})             // Recent traffic.
+	check("3", "active", false, time.Time{})             // Bucket exactly at the cutoff.
+	check("4", "active", false, time.Time{})             // Younger than 30 minutes.
+	check("5", "active", false, time.Time{})             // Exactly 30 minutes old.
+	check("6", "failed", true, now.Add(-31*time.Minute)) // No buckets.
+	check("7", "failed", true, now.Add(-31*time.Minute)) // Only a bucket before started_at.
+	check("8", "completed", false, now.Add(-4*24*time.Hour+16*time.Second))
+	check("9", "active", false, time.Time{}) // Locked by another transaction.
+	require.NoError(t, blocker.Rollback())
+	require.NoError(t, finishOrphanedDeliveryRows(t.Context(), db, now))
+	check("9", "failed", true, now.Add(-31*time.Minute))
+	check("1", "failed", true, now.Add(-6*time.Minute))
+}
+
+type opsCleanupHeartbeatProbe struct {
+	OpsRepository
+	heartbeat *OpsUpsertJobHeartbeatInput
+}
+
+func (p *opsCleanupHeartbeatProbe) UpsertJobHeartbeat(_ context.Context, in *OpsUpsertJobHeartbeatInput) error {
+	p.heartbeat = in
+	return nil
+}
+
+func TestOpsCleanupServiceRepairsDeliveryOnStartupAndScheduledRun(t *testing.T) {
+	db := newOpsCleanupTestDB(t)
+	now := time.Now().UTC()
+	seedOpsCleanupRows(t, db, 2, now)
+	_, err := db.Exec(`UPDATE ops_delivery_requests SET outcome = 'active', ended_at = NULL WHERE request_id = '1'`)
+	require.NoError(t, err)
+	probe := &opsCleanupHeartbeatProbe{}
+	cfg := &config.Config{RunMode: config.RunModeSimple}
+	cfg.Ops.Enabled = true
+	cfg.Ops.Cleanup.ErrorLogRetentionDays = -1
+	cfg.Ops.Cleanup.MinuteMetricsRetentionDays = -1
+	cfg.Ops.Cleanup.HourlyMetricsRetentionDays = -1
+	svc := NewOpsCleanupService(probe, db, nil, cfg, nil, nil)
+	t.Cleanup(svc.Stop)
+	svc.Start()
+	select {
+	case <-svc.startupDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("startup repair did not finish")
+	}
+	var outcome string
+	require.NoError(t, db.QueryRow(`SELECT outcome FROM ops_delivery_requests WHERE request_id = '1'`).Scan(&outcome))
+	require.Equal(t, "failed", outcome)
+	require.Nil(t, probe.heartbeat, "startup repair does not report a retention run")
+
+	_, err = db.Exec(`UPDATE ops_delivery_requests SET outcome = 'active', ended_at = NULL WHERE request_id = '2'`)
+	require.NoError(t, err)
+	_, err = db.Exec(`INSERT INTO ops_system_logs (created_at, level, message)
+		VALUES (NOW() - interval '120 days', 'info', 'expired'), (NOW(), 'info', 'retained');
+		INSERT INTO ops_system_log_cleanup_audits (created_at, operator_id)
+		VALUES (NOW() - interval '120 days', 1), (NOW(), 2);`)
+	require.NoError(t, err)
+	svc.runScheduled()
+	require.NoError(t, db.QueryRow(`SELECT outcome FROM ops_delivery_requests WHERE request_id = '2'`).Scan(&outcome))
+	require.Equal(t, "failed", outcome)
+	require.NotNil(t, probe.heartbeat)
+	require.NotNil(t, probe.heartbeat.LastSuccessAt)
+	var count int
+	var message string
+	require.NoError(t, db.QueryRow(`SELECT COUNT(*), MAX(message) FROM ops_system_logs`).Scan(&count, &message))
+	require.Equal(t, 1, count)
+	require.Equal(t, "retained", message)
+	var operatorID int64
+	require.NoError(t, db.QueryRow(`SELECT COUNT(*), MAX(operator_id) FROM ops_system_log_cleanup_audits`).Scan(&count, &operatorID))
+	require.Equal(t, 1, count)
+	require.EqualValues(t, 2, operatorID)
 }
 
 func seedOpsCleanupRows(t *testing.T, db *sql.DB, count int, cutoff time.Time) {

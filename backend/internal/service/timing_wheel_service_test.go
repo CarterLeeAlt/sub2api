@@ -4,8 +4,10 @@ import (
 	"errors"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/stretchr/testify/require"
 	"github.com/zeromicro/go-zero/core/collection"
 )
 
@@ -152,6 +154,41 @@ func TestTimingWheelService_Stop_Idempotent(t *testing.T) {
 	}
 	svc.Stop()
 	svc.Stop() // 第二次调用不应 panic
+}
+
+func TestTimingWheelService_StopDrainsCallbacks(t *testing.T) {
+	for _, recurring := range []bool{false, true} {
+		synctest.Test(t, func(t *testing.T) {
+			original := newTimingWheel
+			defer func() { newTimingWheel = original }()
+			var dispatch collection.Execute
+			newTimingWheel = func(interval time.Duration, slots int, execute collection.Execute) (*collection.TimingWheel, error) {
+				dispatch = execute
+				return original(interval, slots, execute)
+			}
+			svc, err := NewTimingWheelService()
+			require.NoError(t, err)
+			entered, release := make(chan struct{}), make(chan struct{})
+			callback := func() { close(entered); <-release }
+			if recurring {
+				svc.ScheduleRecurring("blocked", time.Second, callback)
+			} else {
+				svc.Schedule("blocked", time.Second, callback)
+			}
+			<-entered
+			stopped := make(chan struct{})
+			go func() { svc.Stop(); close(stopped) }()
+			synctest.Wait()
+			defer func() {
+				close(release)
+				<-stopped
+			}()
+			require.Empty(t, stopped, "Stop must wait for the callback to exit")
+			called := false
+			dispatch("already dispatched", func() { called = true })
+			require.False(t, called, "an already-dispatched callback must not enter after Stop starts")
+		})
+	}
 }
 
 func TestTimingWheelService_ScheduleRecurring_ExecutesMultipleTimes(t *testing.T) {

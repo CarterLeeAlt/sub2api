@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/httpclient"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
@@ -42,7 +43,7 @@ func (c *pricingRemoteClient) FetchOfficialPricing(ctx context.Context, etag str
 		return service.OfficialPricingDocument{NotModified: true, ETag: resp.Header.Get("ETag")}, nil
 	}
 	if resp.StatusCode != http.StatusOK {
-		return service.OfficialPricingDocument{}, fmt.Errorf("OpenAI official pricing: HTTP %d", resp.StatusCode)
+		return service.OfficialPricingDocument{}, fmt.Errorf("OpenAI official pricing: %w", &httpclient.HTTPStatusError{StatusCode: resp.StatusCode})
 	}
 	const maxDocumentBytes = 2 << 20
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxDocumentBytes+1))

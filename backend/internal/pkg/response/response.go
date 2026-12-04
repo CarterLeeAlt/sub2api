@@ -2,14 +2,18 @@
 package response
 
 import (
+	"context"
+	"errors"
 	"math"
 	"net/http"
 	"strconv"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/util/logredact"
 	"github.com/gin-gonic/gin"
+	"github.com/lib/pq"
 	"go.uber.org/zap"
 )
 
@@ -84,6 +88,13 @@ func ErrorWithDetails(c *gin.Context, statusCode int, message, reason string, me
 func ErrorFrom(c *gin.Context, err error) bool {
 	if err == nil {
 		return false
+	}
+	if c.Request != nil && errors.Is(c.Request.Context().Err(), context.Canceled) {
+		var queryErr *pq.Error
+		if errors.Is(err, context.Canceled) || (errors.As(err, &queryErr) && queryErr.Code == "57014") {
+			c.AbortWithStatus(httputil.StatusClientClosedRequest)
+			return true
+		}
 	}
 
 	statusCode, status := infraerrors.ToHTTP(err)

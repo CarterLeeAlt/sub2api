@@ -45,6 +45,26 @@ func TestDoReadRecoversBodyFailureAndReplaysReadOnlyPost(t *testing.T) {
 	require.Equal(t, 1, closed)
 }
 
+func TestDoReadSingleProbePreservesHTTPStatusOnBodyFailure(t *testing.T) {
+	for _, status := range []int{http.StatusOK, http.StatusUnauthorized, http.StatusServiceUnavailable} {
+		req, err := http.NewRequestWithContext(WithSingleReadAttempt(t.Context()), http.MethodGet, "https://example.test/query", nil)
+		require.NoError(t, err)
+		closed, calls := 0, 0
+		_, err = DoRead(req, time.Second, 1024, func(*http.Request) (*http.Response, error) {
+			calls++
+			return &http.Response{StatusCode: status, Body: brokenReadBody{&closed}}, nil
+		})
+		require.ErrorIs(t, err, io.ErrUnexpectedEOF)
+		require.Equal(t, 1, closed)
+		require.Equal(t, 1, calls)
+		if status >= http.StatusBadRequest {
+			var readErr *HTTPReadError
+			require.ErrorAs(t, err, &readErr)
+			require.Equal(t, status, readErr.StatusCode)
+		}
+	}
+}
+
 func TestReadRetryStatusAndLimits(t *testing.T) {
 	for _, tc := range []struct {
 		name    string

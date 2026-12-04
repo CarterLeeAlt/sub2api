@@ -649,7 +649,7 @@ func (h *OpsHandler) ListRequestDetails(c *gin.Context) {
 			response.BadRequest(c, err.Error())
 			return
 		}
-		response.Error(c, http.StatusInternalServerError, "Failed to list request details")
+		response.ErrorFrom(c, err)
 		return
 	}
 

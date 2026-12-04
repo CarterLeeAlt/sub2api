@@ -34,14 +34,32 @@ func (s *OpenAIGatewayService) openAIConsumptionContext(ctx context.Context, acc
 		return nil, nil, err
 	}
 	fence, closeFence := context.WithCancel(owner.Context)
+	var stopParentFence func() bool
+	if parentFence := httputil.UpstreamExecutionContext(ctx); parentFence != nil {
+		// Preserve the server shutdown fence alongside ownership cancellation.
+		stopParentFence = context.AfterFunc(parentFence, closeFence)
+		if parentFence.Err() != nil {
+			closeFence()
+		}
+	}
 	execution, cancel := context.WithCancel(ctx)
 	stop := context.AfterFunc(fence, cancel)
-	if owner.Context.Err() != nil {
+	if fence.Err() != nil {
 		cancel()
 	}
 	execution = httputil.WithUpstreamExecutionContext(context.WithValue(execution, openAIConsumptionOwnerKey{}, owner), fence)
 	var once sync.Once
-	return execution, func() { once.Do(func() { cancel(); stop(); closeFence(); owner.Release() }) }, nil
+	return execution, func() {
+		once.Do(func() {
+			cancel()
+			stop()
+			if stopParentFence != nil {
+				stopParentFence()
+			}
+			closeFence()
+			owner.Release()
+		})
+	}, nil
 }
 
 type openAIConsumptionLifecycleRepository interface {

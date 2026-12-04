@@ -3,8 +3,10 @@
 package response
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -13,9 +15,51 @@ import (
 	"testing"
 
 	errors2 "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/gin-gonic/gin"
+	"github.com/lib/pq"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 )
+
+func TestErrorFrom_ClientCancellation(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	queryCanceled := fmt.Errorf("query dashboard: %w", &pq.Error{Code: "57014"})
+	for _, tc := range []struct {
+		name     string
+		canceled bool
+		err      error
+		status   int
+	}{
+		{"client closed during Go operation", true, fmt.Errorf("load dashboard: %w", context.Canceled), httputil.StatusClientClosedRequest},
+		{"client closed during PostgreSQL query", true, queryCanceled, httputil.StatusClientClosedRequest},
+		{"server canceled PostgreSQL query", false, queryCanceled, http.StatusInternalServerError},
+		{"server canceled Go operation", false, context.Canceled, http.StatusInternalServerError},
+		{"server timeout", false, context.DeadlineExceeded, http.StatusInternalServerError},
+		{"unrelated error after disconnect", true, &pq.Error{Code: "08006"}, http.StatusInternalServerError},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			core, logs := observer.New(zap.ErrorLevel)
+			ctx, cancel := context.WithCancel(logger.IntoContext(t.Context(), zap.New(core)))
+			defer cancel()
+			if tc.canceled {
+				cancel()
+			}
+			w, c := newContextWithQuery("")
+			c.Request = c.Request.WithContext(ctx)
+			require.True(t, ErrorFrom(c, tc.err))
+			c.Writer.WriteHeaderNow()
+			require.Equal(t, tc.status, w.Code)
+			if tc.status == httputil.StatusClientClosedRequest {
+				require.Empty(t, logs.All())
+				return
+			}
+			require.Len(t, logs.FilterMessage("http request failed").All(), 1)
+		})
+	}
+}
 
 // ---------- 辅助函数 ----------
 

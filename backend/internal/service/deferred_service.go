@@ -14,6 +14,8 @@ type DeferredService struct {
 	interval    time.Duration
 
 	lastUsedUpdates sync.Map
+	flushMu         sync.Mutex
+	stopped         bool
 }
 
 // NewDeferredService creates a new DeferredService instance
@@ -27,13 +29,26 @@ func NewDeferredService(accountRepo AccountRepository, timingWheel *TimingWheelS
 
 // Start starts the deferred service
 func (s *DeferredService) Start() {
-	s.timingWheel.ScheduleRecurring("deferred:last_used", s.interval, s.flushLastUsed)
+	s.timingWheel.ScheduleRecurring("deferred:last_used", s.interval, func() {
+		s.flushMu.Lock()
+		defer s.flushMu.Unlock()
+		if !s.stopped {
+			s.flushLastUsed()
+		}
+	})
 	log.Printf("[DeferredService] Started (interval: %v)", s.interval)
 }
 
 // Stop stops the deferred service
 func (s *DeferredService) Stop() {
 	s.timingWheel.Cancel("deferred:last_used")
+	// Cancel removes the timer, but a dispatched callback may still be running.
+	s.flushMu.Lock()
+	defer s.flushMu.Unlock()
+	if s.stopped {
+		return
+	}
+	s.stopped = true
 	s.flushLastUsed()
 	log.Printf("[DeferredService] Service stopped")
 }
@@ -53,8 +68,9 @@ func (s *DeferredService) flushLastUsed() {
 		if !ok {
 			return true
 		}
-		updates[id] = ts
-		s.lastUsedUpdates.Delete(key)
+		if s.lastUsedUpdates.CompareAndDelete(key, ts) {
+			updates[id] = ts
+		}
 		return true
 	})
 
@@ -68,7 +84,7 @@ func (s *DeferredService) flushLastUsed() {
 	if err := s.accountRepo.BatchUpdateLastUsed(ctx, updates); err != nil {
 		log.Printf("[DeferredService] BatchUpdateLastUsed failed (%d accounts): %v", len(updates), err)
 		for id, ts := range updates {
-			s.lastUsedUpdates.Store(id, ts)
+			s.lastUsedUpdates.LoadOrStore(id, ts)
 		}
 	} else {
 		log.Printf("[DeferredService] BatchUpdateLastUsed flushed %d accounts", len(updates))

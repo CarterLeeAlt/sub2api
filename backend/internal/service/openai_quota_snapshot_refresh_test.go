@@ -4,12 +4,19 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/httpclient"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
+	"github.com/imroc/req/v3"
 	"github.com/stretchr/testify/require"
 )
 
@@ -372,6 +379,204 @@ func TestOpenAIQuotaSnapshotFailureGetsIndependentShortRetry(t *testing.T) {
 	require.NoError(t, svc.RunOnce(context.Background()))
 	require.Equal(t, []int64{1, 2, 1}, quota.calls, "healthy accounts must not be retried with failed accounts")
 	require.Zero(t, svc.failures[1])
+}
+
+func TestOpenAIQuotaSnapshotProbesByEgress(t *testing.T) {
+	now := time.Now()
+	proxyID := int64(50)
+	accounts := []Account{quotaSnapshotParent(1, StatusActive, true), quotaSnapshotParent(2, StatusActive, true), quotaSnapshotParent(3, StatusActive, true)}
+	accounts[0].ProxyID, accounts[1].ProxyID = &proxyID, &proxyID
+	dns := &net.DNSError{Err: "no such host", Name: "proxy.test"}
+	repo := &quotaSnapshotRefreshRepoStub{accounts: accounts}
+	quota := &quotaSnapshotUsageReaderStub{usage: quotaSnapshotTestUsage(), errors: map[int64]error{1: dns}}
+	svc := NewOpenAIQuotaSnapshotRefreshService(repo, quota)
+	svc.now = func() time.Time { return now }
+	svc.retryWait = func(context.Context, time.Duration) error {
+		t.Fatal("network failures must not schedule a second account query")
+		return nil
+	}
+	logs, restore := captureStructuredLog(t)
+	defer restore()
+
+	require.NoError(t, svc.RunOnce(context.Background()))
+	require.Equal(t, []int64{1, 3}, quota.calls)
+	require.NotContains(t, svc.nextRefresh, int64(2))
+	require.NotContains(t, repo.wham, int64(2))
+	now = now.Add(time.Minute)
+	require.NoError(t, svc.RunOnce(context.Background()))
+	require.Equal(t, []int64{1, 3}, quota.calls)
+	now = now.Add(time.Minute)
+	require.NoError(t, svc.RunOnce(context.Background()))
+	require.Equal(t, []int64{1, 3, 1}, quota.calls)
+	require.False(t, logs.ContainsMessage("egress_probe_still_failing"))
+	require.False(t, logs.ContainsMessage("openai_quota_snapshot_refresh_account_failed"))
+	now = now.Add(2 * time.Minute)
+	quota.errors[1] = &httpclient.HTTPStatusError{StatusCode: http.StatusTooManyRequests, Err: infraerrors.New(502, "OPENAI_UPSTREAM_RATE_LIMITED", "HTTP 429")}
+	svc.nextDelay = func() time.Duration { return 12 * time.Minute }
+	require.NoError(t, svc.RunOnce(context.Background()))
+	require.Equal(t, []int64{1, 3, 1, 1, 2}, quota.calls)
+	require.Equal(t, now.Add(12*time.Minute), svc.nextRefresh[1])
+	require.Contains(t, repo.wham, int64(2))
+	require.Empty(t, svc.egress.exits)
+	require.True(t, logs.ContainsMessageAtLevel("openai_quota_snapshot_refresh_account_failed", "warn"))
+	require.True(t, logs.ContainsMessageAtLevel("egress_probe_recovered", "info"))
+}
+
+func TestOpenAIQuotaSnapshotNonNetworkErrorsKeepOtherAccountsEligible(t *testing.T) {
+	for _, reason := range []string{"AUTH_INVALID", "PERMISSION_DENIED", "QUOTA_EXHAUSTED", "RATE_LIMITED"} {
+		t.Run(reason, func(t *testing.T) {
+			repo := &quotaSnapshotRefreshRepoStub{accounts: []Account{quotaSnapshotParent(1, StatusActive, true), quotaSnapshotParent(2, StatusActive, true)}}
+			reader := &quotaSnapshotUsageReaderStub{usage: quotaSnapshotTestUsage(), errors: map[int64]error{1: infraerrors.New(502, "OPENAI_UPSTREAM_"+reason, "upstream response")}}
+			svc := NewOpenAIQuotaSnapshotRefreshService(repo, reader)
+			require.NoError(t, svc.RunOnce(context.Background()))
+			require.Equal(t, []int64{1, 2}, reader.calls)
+			require.Empty(t, svc.egress.exits)
+			require.Equal(t, 1, svc.failures[1])
+		})
+	}
+}
+
+func TestOpenAIQuotaSnapshotTracksRealReadTransportFailures(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		first, second := quotaSnapshotParent(1, StatusActive, true), quotaSnapshotParent(2, StatusActive, true)
+		first.Credentials["chatgpt_account_id"] = "first"
+		second.Credentials["chatgpt_account_id"] = "second"
+		accountRepo := &stubQuotaAccountRepo{accounts: map[int64]*Account{1: &first, 2: &second}}
+		tokens := &stubQuotaTokenCache{tokens: map[string]string{OpenAITokenCacheKey(&first): "test", OpenAITokenCacheKey(&second): "test"}}
+		var requests []string
+		client := req.C().WrapRoundTripFunc(func(req.RoundTripper) req.RoundTripFunc {
+			return func(r *req.Request) (*req.Response, error) {
+				requests = append(requests, r.Headers.Get("ChatGPT-Account-Id"))
+				return nil, &net.DNSError{Err: "no such host", Name: "egress.test"}
+			}
+		})
+		reader := NewOpenAIQuotaService(accountRepo, nil, NewOpenAITokenProvider(accountRepo, tokens, nil), func(string) (*req.Client, error) {
+			return client, nil
+		}, nil)
+		worker := NewOpenAIQuotaSnapshotRefreshService(&quotaSnapshotRefreshRepoStub{accounts: []Account{first, second}}, reader)
+		require.NoError(t, worker.RunOnce(t.Context()))
+		require.Equal(t, []string{"first", "first"}, requests, "normal reads retain their first retry")
+		require.Equal(t, "dns_error", worker.egress.exits["direct"].kind)
+		time.Sleep(2 * time.Minute)
+		require.NoError(t, worker.RunOnce(t.Context()))
+		require.Equal(t, []string{"first", "first", "first"}, requests, "the probe sends only one read")
+	})
+}
+
+func TestOpenAIQuotaSnapshotResetCreditsFailureDoesNotFaultEgress(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		account := quotaSnapshotParent(1, StatusActive, true)
+		account.Credentials["chatgpt_account_id"] = "workspace"
+		accounts := &stubQuotaAccountRepo{accounts: map[int64]*Account{1: &account}}
+		var whamCalls, resetCalls int
+		client := req.C().WrapRoundTripFunc(func(req.RoundTripper) req.RoundTripFunc {
+			return func(r *req.Request) (*req.Response, error) {
+				if r.URL.Path == "/backend-api/wham/rate-limit-reset-credits" {
+					resetCalls++
+					return nil, &net.DNSError{Err: "no such host", Name: "credits.test"}
+				}
+				whamCalls++
+				response := &req.Response{Response: &http.Response{StatusCode: http.StatusOK}, Request: r}
+				response.SetBody([]byte(`{"rate_limit":{"allowed":true},"rate_limit_reset_credits":{"available_count":1}}`))
+				return response, nil
+			}
+		})
+		reader := NewOpenAIQuotaService(accounts, nil, NewOpenAITokenProvider(accounts, nil, nil), func(string) (*req.Client, error) { return client, nil }, nil)
+		repo := &quotaSnapshotRefreshRepoStub{accounts: []Account{account}}
+		worker := NewOpenAIQuotaSnapshotRefreshService(repo, reader)
+		logs, restore := captureStructuredLog(t)
+		defer restore()
+
+		for range 3 {
+			require.NoError(t, worker.RunOnce(t.Context()))
+			require.False(t, worker.egress.isFaulted("direct"))
+			time.Sleep(5 * time.Minute)
+		}
+		require.Equal(t, 3, whamCalls)
+		require.Equal(t, 6, resetCalls)
+		require.Contains(t, repo.wham, account.ID)
+		require.Equal(t, 3, worker.failures[account.ID])
+		require.False(t, logs.ContainsMessage("egress_probe_failed"))
+		require.False(t, logs.ContainsMessage("egress_probe_recovered"))
+	})
+}
+
+func TestOpenAIQuotaSnapshotProbesFreshIdleAccountAndThenFetchesResetCredits(t *testing.T) {
+	account := quotaSnapshotParent(1, StatusActive, true)
+	account.Credentials["chatgpt_account_id"] = "workspace"
+	var whamCalls, resetCalls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/backend-api/wham/usage":
+			whamCalls.Add(1)
+			_, _ = w.Write([]byte(`{"rate_limit":{"allowed":true},"rate_limit_reset_credits":{"available_count":1}}`))
+		case "/backend-api/wham/rate-limit-reset-credits":
+			resetCalls.Add(1)
+			_, _ = w.Write([]byte(`{"available_count":1,"credits":[]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	accounts := &stubQuotaAccountRepo{accounts: map[int64]*Account{1: &account}}
+	reader := NewOpenAIQuotaService(accounts, nil, NewOpenAITokenProvider(accounts, nil, nil), newQuotaRedirectingFactory(server), nil)
+	repo := &quotaSnapshotRefreshRepoStub{accounts: []Account{account}}
+	worker := NewOpenAIQuotaSnapshotRefreshService(repo, reader)
+	now := time.Now()
+	worker.now = func() time.Time { return now }
+	first, allowed := worker.egress.begin("direct")
+	require.True(t, allowed)
+	require.True(t, first.finish(&net.DNSError{Err: "no such host"}))
+	repo.accounts[0].Extra = map[string]any{codexWhamUsageUpdatedAtKey: formatCodexWhamSnapshotGeneration(now)}
+	worker.nextRefresh[1] = now.Add(10 * time.Minute)
+
+	now = now.Add(2*time.Minute - time.Nanosecond)
+	require.NoError(t, worker.RunOnce(t.Context()))
+	require.Zero(t, whamCalls.Load())
+	now = now.Add(time.Nanosecond)
+	require.NoError(t, worker.RunOnce(t.Context()))
+	require.EqualValues(t, 1, whamCalls.Load())
+	require.Zero(t, resetCalls.Load())
+	require.Empty(t, worker.egress.exits)
+	require.Empty(t, repo.reset)
+
+	now = now.Add(time.Minute)
+	require.NoError(t, worker.RunOnce(t.Context()))
+	require.EqualValues(t, 1, resetCalls.Load())
+	require.NotNil(t, repo.reset[1])
+	require.Contains(t, repo.wham, int64(1))
+}
+
+type quotaRedemptionTimeoutRepo struct{ IdempotencyRepository }
+
+func (quotaRedemptionTimeoutRepo) GetByScopeAndKeyHash(context.Context, string, string) (*IdempotencyRecord, error) {
+	return nil, context.DeadlineExceeded
+}
+
+func TestOpenAIQuotaSnapshotRedemptionDBTimeoutDoesNotDegradeEgress(t *testing.T) {
+	account := quotaSnapshotParent(1, StatusActive, true)
+	account.Credentials["chatgpt_account_id"] = "workspace"
+	account.Credentials["chatgpt_user_id"] = "member"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"rate_limit":{"allowed":true}}`))
+	}))
+	defer server.Close()
+	accounts := &stubQuotaAccountRepo{accounts: map[int64]*Account{1: &account}}
+	reader := NewOpenAIQuotaService(accounts, nil, NewOpenAITokenProvider(accounts, nil, nil), newQuotaRedirectingFactory(server), nil)
+	reader.ConfigureRedemption(NewIdempotencyCoordinator(quotaRedemptionTimeoutRepo{}, DefaultIdempotencyConfig()), nil)
+	_, err := reader.QueryUsageBackground(t.Context(), 1)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.ErrorContains(t, err, "read confirmed quota redemption")
+	_, network := classifyEgressNetworkError(err)
+	require.False(t, network)
+
+	worker := NewOpenAIQuotaSnapshotRefreshService(&quotaSnapshotRefreshRepoStub{accounts: []Account{account}}, reader)
+	worker.retryWait = func(context.Context, time.Duration) error { return nil }
+	require.NoError(t, worker.RunOnce(t.Context()))
+	require.Empty(t, worker.egress.exits)
+	require.Equal(t, 1, worker.failures[account.ID])
 }
 
 func TestOpenAIQuotaSnapshotRefreshLeaderLockSkipsBusyAndErrors(t *testing.T) {

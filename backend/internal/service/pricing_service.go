@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -333,19 +334,32 @@ type PricingService struct {
 	// 需要从本地目录缓存重建叠加层。
 	customFilesHash string
 	openAIPrices    *platformPriceCatalog
+	egress          *egressProbeTracker
+	remoteWake      chan struct{}
 
 	// 停止信号
-	stopCh chan struct{}
-	wg     sync.WaitGroup
+	stopCtx    context.Context
+	stopCancel context.CancelFunc
+	wg         sync.WaitGroup
 }
+
+const (
+	pricingProbeInterval     = 10 * time.Minute
+	pricingRemoteCatalogKey  = "pricing:remote_catalog"
+	pricingOpenAIOfficialKey = "pricing:openai_official"
+)
 
 // NewPricingService 创建价格服务
 func NewPricingService(cfg *config.Config, remoteClient PricingRemoteClient) *PricingService {
+	stopCtx, stopCancel := context.WithCancel(context.Background())
 	s := &PricingService{
 		cfg:          cfg,
 		remoteClient: remoteClient,
 		pricingData:  make(map[string]*LiteLLMModelPricing),
-		stopCh:       make(chan struct{}),
+		stopCtx:      stopCtx,
+		stopCancel:   stopCancel,
+		egress:       newEgressProbeTracker("pricing", pricingProbeInterval, time.Now),
+		remoteWake:   make(chan struct{}, 1),
 	}
 	dataDir := ""
 	if cfg != nil {
@@ -381,10 +395,7 @@ func (s *PricingService) Initialize() error {
 
 // Stop 停止价格服务
 func (s *PricingService) Stop() {
-	close(s.stopCh)
-	if s.openAIPrices != nil && s.openAIPrices.cancel != nil {
-		s.openAIPrices.cancel()
-	}
+	s.stopCancel()
 	s.wg.Wait()
 	logger.LegacyPrintf("service.pricing", "%s", "[Pricing] Service stopped")
 }
@@ -406,27 +417,42 @@ func (s *PricingService) startUpdateScheduler() {
 
 	hashInterval := time.Duration(s.cfg.Pricing.HashCheckIntervalMinutes) * time.Minute
 	if hashInterval < time.Minute {
-		hashInterval = 10 * time.Minute
+		hashInterval = pricingProbeInterval
 	}
 
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
-		ticker := time.NewTicker(hashInterval)
-		defer ticker.Stop()
+		nextRemoteDelay := func() time.Duration {
+			return s.egress.nextProbeDelay(pricingRemoteCatalogKey, hashInterval)
+		}
+		var remoteTick, customTick <-chan time.Time
+		var remoteTimer *time.Timer
+		if remoteEnabled {
+			remoteTimer = time.NewTimer(hashInterval)
+			defer remoteTimer.Stop()
+			remoteTick = remoteTimer.C
+		}
+		if watchCustom {
+			ticker := time.NewTicker(hashInterval)
+			defer ticker.Stop()
+			customTick = ticker.C
+		}
 
 		for {
 			select {
-			case <-ticker.C:
-				if remoteEnabled {
-					if err := s.syncWithRemote(); err != nil {
-						logger.LegacyPrintf("service.pricing", "[Pricing] Sync failed: %v", err)
-					}
+			case <-remoteTick:
+				if err := s.syncWithRemote(); err != nil {
+					logger.LegacyPrintf("service.pricing", "[Pricing] Sync failed: %v", err)
 				}
-				if watchCustom {
-					s.reloadIfCustomFilesChanged()
+				remoteTimer.Reset(nextRemoteDelay())
+			case <-s.remoteWake:
+				if delay := nextRemoteDelay(); remoteTimer != nil && delay < hashInterval {
+					remoteTimer.Reset(delay)
 				}
-			case <-s.stopCh:
+			case <-customTick:
+				s.reloadIfCustomFilesChanged()
+			case <-s.stopCtx.Done():
 				return
 			}
 		}
@@ -450,15 +476,13 @@ func (s *PricingService) checkAndUpdatePricing() error {
 		s.wg.Add(1)
 		go func() {
 			defer s.wg.Done()
-			if s.cfg.Pricing.HashURL != "" {
-				s.checkRemoteHashOnStartup()
-				return
-			}
-			syncCatalog := s.syncWithRemote
-			if cacheErr != nil {
-				syncCatalog = s.downloadPricingData
-			}
-			if err := syncCatalog(); err != nil {
+			defer func() {
+				select {
+				case s.remoteWake <- struct{}{}:
+				default:
+				}
+			}()
+			if err := s.syncRemoteCatalog(true, cacheErr != nil); err != nil {
 				logger.LegacyPrintf("service.pricing", "[Pricing] Startup sync failed: %v", err)
 			}
 		}()
@@ -467,66 +491,70 @@ func (s *PricingService) checkAndUpdatePricing() error {
 	return nil
 }
 
-// checkRemoteHashOnStartup 启动后在后台比对远程哈希，不同则下载；失败只记日志，沿用已加载的本地文件。
-func (s *PricingService) checkRemoteHashOnStartup() {
-	remoteHash, err := s.fetchRemoteHash()
-	if err != nil {
-		logger.LegacyPrintf("service.pricing", "[Pricing] Failed to fetch remote hash on startup: %v", err)
-		return
-	}
-
-	s.mu.RLock()
-	localHash := s.localHash
-	s.mu.RUnlock()
-
-	if localHash == "" || remoteHash != localHash {
-		logger.LegacyPrintf("service.pricing", "[Pricing] Remote hash differs on startup (local=%s remote=%s), downloading...",
-			localHash[:min(8, len(localHash))], remoteHash[:min(8, len(remoteHash))])
-		if err := s.downloadPricingData(); err != nil {
-			logger.LegacyPrintf("service.pricing", "[Pricing] Download failed, using existing file: %v", err)
-		}
-	}
-}
-
 // syncWithRemote 与远程同步（基于哈希校验）
 func (s *PricingService) syncWithRemote() error {
-	// 如果配置了哈希URL，从远程获取哈希进行比对
-	if s.cfg.Pricing.HashURL != "" {
-		remoteHash, err := s.fetchRemoteHash()
+	return s.syncRemoteCatalog(false, false)
+}
+
+func (s *PricingService) syncRemoteCatalog(startup, missingLocalCatalog bool) error {
+	hasHash := s.cfg.Pricing.HashURL != ""
+	if !hasHash && !missingLocalCatalog {
+		info, err := os.Stat(s.getPricingFilePath())
+		maxAge := time.Duration(s.cfg.Pricing.UpdateIntervalHours) * time.Hour
+		if err == nil && time.Since(info.ModTime()) <= maxAge {
+			return nil
+		}
+	}
+
+	attempt, allowed := s.egress.begin(pricingRemoteCatalogKey)
+	if !allowed {
+		return nil
+	}
+	ctx := attempt.requestContext(s.stopCtx)
+	var remoteHash string
+	if hasHash {
+		var err error
+		remoteHash, err = s.fetchRemoteHash(ctx)
 		if err != nil {
-			logger.LegacyPrintf("service.pricing", "[Pricing] Failed to fetch remote hash: %v", err)
-			return nil // 哈希获取失败不影响正常使用
+			if !attempt.finish(err) && !errors.Is(err, context.Canceled) {
+				message := "[Pricing] Failed to fetch remote hash: %v"
+				if startup {
+					message = "[Pricing] Failed to fetch remote hash on startup: %v"
+				}
+				logger.LegacyPrintf("service.pricing", message, err)
+			}
+			return nil
 		}
 
 		s.mu.RLock()
 		localHash := s.localHash
 		s.mu.RUnlock()
 
-		if localHash == "" || remoteHash != localHash {
+		if localHash != "" && remoteHash == localHash {
+			attempt.finish(nil)
+			logger.LegacyPrintf("service.pricing", "%s", "[Pricing] Hash check passed, no update needed")
+			return nil
+		}
+		if !attempt.probe {
 			logger.LegacyPrintf("service.pricing", "[Pricing] Remote hash differs (local=%s remote=%s), downloading new version...",
 				localHash[:min(8, len(localHash))], remoteHash[:min(8, len(remoteHash))])
-			return s.downloadPricingData()
 		}
-		logger.LegacyPrintf("service.pricing", "%s", "[Pricing] Hash check passed, no update needed")
+	}
+
+	// A successful hash read cannot end the probe while the catalog is still needed.
+	remoteURL, err := s.validatePricingURL(s.cfg.Pricing.RemoteURL)
+	if err != nil {
+		attempt.finish(err)
+		return err
+	}
+	body, err := s.fetchPricingCatalog(ctx, remoteURL)
+	if attempt.finish(err) {
 		return nil
 	}
-
-	// 没有哈希URL时，基于时间检查
-	pricingFile := s.getPricingFilePath()
-	info, err := os.Stat(pricingFile)
 	if err != nil {
-		return s.downloadPricingData()
+		return err
 	}
-
-	fileAge := time.Since(info.ModTime())
-	maxAge := time.Duration(s.cfg.Pricing.UpdateIntervalHours) * time.Hour
-
-	if fileAge > maxAge {
-		logger.LegacyPrintf("service.pricing", "[Pricing] File is %v old, downloading...", fileAge.Round(time.Hour))
-		return s.downloadPricingData()
-	}
-
-	return nil
+	return s.applyDownloadedPricingCatalog(body, remoteHash)
 }
 
 // hasCustomPricingFiles 报告是否配置了 fallback/override 任一文件路径（不要求文件存在）。
@@ -641,23 +669,34 @@ func (s *PricingService) downloadPricingData() error {
 	if err != nil {
 		return err
 	}
-	logger.LegacyPrintf("service.pricing", "[Pricing] Downloading from %s", remoteURL)
-
-	// 获取远程哈希（用于同步锚点，不作为完整性校验）
 	var remoteHash string
 	if strings.TrimSpace(s.cfg.Pricing.HashURL) != "" {
-		remoteHash, err = s.fetchRemoteHash()
+		remoteHash, err = s.fetchRemoteHash(s.stopCtx)
 		if err != nil {
 			logger.LegacyPrintf("service.pricing", "[Pricing] Failed to fetch remote hash (continuing): %v", err)
 		}
 	}
+	body, err := s.fetchPricingCatalog(s.stopCtx, remoteURL)
+	if err != nil {
+		return err
+	}
+	return s.applyDownloadedPricingCatalog(body, remoteHash)
+}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 65*time.Second)
+func (s *PricingService) fetchPricingCatalog(ctx context.Context, remoteURL string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, 65*time.Second)
 	defer cancel()
 	body, err := s.remoteClient.FetchPricingJSON(ctx, remoteURL)
 	if err != nil {
-		return fmt.Errorf("download failed: %w", err)
+		return nil, fmt.Errorf("download failed: %w", err)
 	}
+	if source, err := url.Parse(remoteURL); err == nil {
+		logger.LegacyPrintf("service.pricing", "[Pricing] Downloaded from %s://%s", source.Scheme, source.Host)
+	}
+	return body, nil
+}
+
+func (s *PricingService) applyDownloadedPricingCatalog(body []byte, remoteHash string) error {
 	if len(body) == 0 {
 		return errors.New("empty remote pricing catalog")
 	}
@@ -1223,13 +1262,13 @@ func warnDroppedLongContextLadders(old, next map[string]*LiteLLMModelPricing) {
 }
 
 // fetchRemoteHash 从远程获取哈希值
-func (s *PricingService) fetchRemoteHash() (string, error) {
+func (s *PricingService) fetchRemoteHash(ctx context.Context) (string, error) {
 	hashURL, err := s.validatePricingURL(s.cfg.Pricing.HashURL)
 	if err != nil {
 		return "", err
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 65*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 65*time.Second)
 	defer cancel()
 
 	hash, err := s.remoteClient.FetchHashText(ctx, hashURL)

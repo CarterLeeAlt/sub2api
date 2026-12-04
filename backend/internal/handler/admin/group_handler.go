@@ -919,7 +919,7 @@ func (h *GroupHandler) GetUsageSummary(c *gin.Context) {
 
 	results, err := h.dashboardService.GetGroupUsageSummary(c.Request.Context(), todayStart)
 	if err != nil {
-		response.Error(c, 500, "Failed to get group usage summary")
+		response.ErrorFrom(c, err)
 		return
 	}
 
@@ -934,7 +934,7 @@ func (h *GroupHandler) GetCapacitySummary(c *gin.Context) {
 	}
 	results, err := h.groupCapacityService.GetAllGroupCapacity(c.Request.Context())
 	if err != nil {
-		response.Error(c, 500, "Failed to get group capacity summary")
+		response.ErrorFrom(c, err)
 		return
 	}
 	response.Success(c, results)

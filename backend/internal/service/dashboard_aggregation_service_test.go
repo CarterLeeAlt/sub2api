@@ -97,9 +97,8 @@ func (s *dashboardAggregationRepoTestStub) EnsureUsageLogsPartitions(ctx context
 
 func TestDashboardAggregationService_RunScheduledAggregation_EpochUsesRetentionStart(t *testing.T) {
 	repo := &dashboardAggregationRepoTestStub{watermark: time.Unix(0, 0).UTC()}
-	svc := &DashboardAggregationService{
-		repo: repo,
-		cfg: config.DashboardAggregationConfig{
+	svc := NewDashboardAggregationService(repo, nil, &config.Config{
+		DashboardAgg: config.DashboardAggregationConfig{
 			Enabled:         true,
 			IntervalSeconds: 60,
 			LookbackSeconds: 120,
@@ -109,7 +108,8 @@ func TestDashboardAggregationService_RunScheduledAggregation_EpochUsesRetentionS
 				DailyDays:     1,
 			},
 		},
-	}
+	})
+	t.Cleanup(svc.Stop)
 
 	svc.runScheduledAggregation()
 
@@ -121,9 +121,8 @@ func TestDashboardAggregationService_RunScheduledAggregation_EpochUsesRetentionS
 func TestDashboardAggregationService_RunScheduledAggregationSyncsGroupUsageRollups(t *testing.T) {
 	baseRepo := &dashboardAggregationRepoTestStub{watermark: time.Now().UTC()}
 	repo := &dashboardAggregationRollupRepoTestStub{dashboardAggregationRepoTestStub: baseRepo}
-	svc := &DashboardAggregationService{
-		repo: repo,
-		cfg: config.DashboardAggregationConfig{
+	svc := NewDashboardAggregationService(repo, nil, &config.Config{
+		DashboardAgg: config.DashboardAggregationConfig{
 			Enabled:         true,
 			IntervalSeconds: 60,
 			LookbackSeconds: 120,
@@ -134,7 +133,8 @@ func TestDashboardAggregationService_RunScheduledAggregationSyncsGroupUsageRollu
 				DailyDays:             1,
 			},
 		},
-	}
+	})
+	t.Cleanup(svc.Stop)
 
 	before := GroupUsageTodayStart(time.Now())
 	svc.runScheduledAggregation()
@@ -155,15 +155,15 @@ func TestDashboardAggregationService_RunScheduledAggregationSyncsGroupAfterDashb
 		dashboardAggregationRepoTestStub: baseRepo,
 		groupRollupErr:                   errors.New("group rollup failed"),
 	}
-	svc := &DashboardAggregationService{
-		repo: repo,
-		cfg: config.DashboardAggregationConfig{
+	svc := NewDashboardAggregationService(repo, nil, &config.Config{
+		DashboardAgg: config.DashboardAggregationConfig{
 			LookbackSeconds: 120,
 			Retention: config.DashboardAggregationRetentionConfig{
 				UsageLogsDays: 1,
 			},
 		},
-	}
+	})
+	t.Cleanup(svc.Stop)
 
 	svc.runScheduledAggregation()
 
@@ -176,6 +176,72 @@ func TestDashboardAggregationService_RunScheduledAggregationSyncsGroupAfterDashb
 	groupDeadline, ok := repo.groupRollupCtx.Deadline()
 	require.True(t, ok, "group rollup context must be bounded")
 	require.LessOrEqual(t, time.Until(groupDeadline), defaultDashboardAggregationTimeout)
+}
+
+type dashboardAggregationSlowRepo struct {
+	*dashboardAggregationRepoTestStub
+	started     chan struct{}
+	canceled    chan error
+	testDone    <-chan struct{}
+	rollupCalls int
+}
+
+func (r *dashboardAggregationSlowRepo) AggregateRange(ctx context.Context, _, _ time.Time) error {
+	close(r.started)
+	select {
+	case <-ctx.Done():
+	case <-r.testDone:
+	}
+	r.canceled <- ctx.Err()
+	return ctx.Err()
+}
+
+func (r *dashboardAggregationSlowRepo) SyncGroupUsageRollups(ctx context.Context, _ time.Time) error {
+	r.rollupCalls++
+	select {
+	case <-ctx.Done():
+	case <-r.testDone:
+	}
+	return ctx.Err()
+}
+
+func TestDashboardAggregationService_StopCancelsTimingWheelCallback(t *testing.T) {
+	wheel, err := NewTimingWheelService()
+	require.NoError(t, err)
+	repo := &dashboardAggregationSlowRepo{
+		dashboardAggregationRepoTestStub: &dashboardAggregationRepoTestStub{watermark: time.Now().UTC()},
+		started:                          make(chan struct{}),
+		canceled:                         make(chan error, 1),
+		testDone:                         t.Context().Done(),
+	}
+	svc := NewDashboardAggregationService(repo, wheel, nil)
+	t.Cleanup(wheel.Stop)
+	t.Cleanup(svc.Stop)
+	wheel.Schedule("dashboard:aggregation", time.Second, svc.runScheduledAggregation)
+	select {
+	case <-repo.started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timing wheel did not start aggregation")
+	}
+
+	stopped := make(chan struct{})
+	go func() {
+		svc.Stop()
+		wheel.Stop()
+		close(stopped)
+	}()
+	select {
+	case <-stopped:
+		select {
+		case err := <-repo.canceled:
+			require.ErrorIs(t, err, context.Canceled)
+		default:
+			t.Fatal("timing wheel stopped before the aggregation callback returned")
+		}
+		require.Zero(t, repo.rollupCalls, "shutdown must skip the deferred rollup")
+	case <-time.After(3 * time.Second):
+		t.Fatal("aggregation blocked timing wheel shutdown")
+	}
 }
 
 type dashboardAggregationLeaderLockRecordingCache struct {
@@ -204,11 +270,9 @@ func TestDashboardAggregationService_StartupGroupSyncUsesIndependentLongLivedLea
 	require.NoError(t, err)
 	cache := &dashboardAggregationLeaderLockRecordingCache{delegate: delegate}
 	repo := &dashboardAggregationRollupRepoTestStub{dashboardAggregationRepoTestStub: &dashboardAggregationRepoTestStub{}}
-	svc := &DashboardAggregationService{
-		repo:       repo,
-		lockCache:  cache,
-		instanceID: "startup-instance",
-	}
+	svc := NewDashboardAggregationService(repo, nil, nil)
+	t.Cleanup(svc.Stop)
+	svc.SetLeaderLock(cache, nil)
 
 	svc.runStartupGroupUsageSync()
 
@@ -262,9 +326,8 @@ func TestDashboardAggregationService_CleanupDedupFailure_DoesNotRecord(t *testin
 
 func TestDashboardAggregationService_PartitionFailure_DoesNotAggregate(t *testing.T) {
 	repo := &dashboardAggregationRepoTestStub{ensurePartitionErr: errors.New("partition failed")}
-	svc := &DashboardAggregationService{
-		repo: repo,
-		cfg: config.DashboardAggregationConfig{
+	svc := NewDashboardAggregationService(repo, nil, &config.Config{
+		DashboardAgg: config.DashboardAggregationConfig{
 			Enabled:         true,
 			IntervalSeconds: 60,
 			LookbackSeconds: 120,
@@ -275,7 +338,8 @@ func TestDashboardAggregationService_PartitionFailure_DoesNotAggregate(t *testin
 				DailyDays:             1,
 			},
 		},
-	}
+	})
+	t.Cleanup(svc.Stop)
 
 	svc.runScheduledAggregation()
 

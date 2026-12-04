@@ -107,7 +107,6 @@ type platformPriceCatalog struct {
 	notes     []string
 	checkedAt *time.Time
 	lastError string
-	cancel    context.CancelFunc
 }
 
 func newPlatformPriceCatalog(dataDir string, fetcher OfficialPricingFetcher) *platformPriceCatalog {
@@ -154,23 +153,21 @@ func pricingDocumentVersion(body []byte) string { return fmt.Sprintf("%x", sha25
 func (s *PricingService) startOpenAIPriceCatalog() {
 	c := s.openAIPrices
 	c.restore()
-	ctx, cancel := context.WithCancel(context.Background())
-	c.cancel = cancel
+	ctx := s.stopCtx
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
-		check := func() {
-			if err := c.refresh(ctx); err != nil && ctx.Err() == nil {
-				logger.LegacyPrintf("service.pricing", "[Pricing] OpenAI official update failed: %v", err)
-			}
+		s.checkOpenAIPriceCatalog(ctx)
+		nextDelay := func() time.Duration {
+			return s.egress.nextProbeDelay(pricingOpenAIOfficialKey, officialPriceCheckInterval)
 		}
-		check()
-		ticker := time.NewTicker(officialPriceCheckInterval)
-		defer ticker.Stop()
+		timer := time.NewTimer(nextDelay())
+		defer timer.Stop()
 		for {
 			select {
-			case <-ticker.C:
-				check()
+			case <-timer.C:
+				s.checkOpenAIPriceCatalog(ctx)
+				timer.Reset(nextDelay())
 			case <-ctx.Done():
 				return
 			}
@@ -178,17 +175,38 @@ func (s *PricingService) startOpenAIPriceCatalog() {
 	}()
 }
 
+func (s *PricingService) checkOpenAIPriceCatalog(ctx context.Context) {
+	if err := s.openAIPrices.refreshWithProbe(ctx, s.egress); err != nil && ctx.Err() == nil {
+		logger.LegacyPrintf("service.pricing", "[Pricing] OpenAI official update failed: %v", err)
+	}
+}
+
 var ErrOfficialPricingBusy = errors.New("official pricing update already running")
 
-func (c *platformPriceCatalog) refresh(ctx context.Context) (err error) {
+func (c *platformPriceCatalog) refresh(ctx context.Context) error {
+	return c.refreshWithProbe(ctx, nil)
+}
+
+func (c *platformPriceCatalog) refreshWithProbe(ctx context.Context, tracker *egressProbeTracker) (err error) {
 	c.mu.Lock()
 	if c.updating {
 		c.mu.Unlock()
 		return ErrOfficialPricingBusy
 	}
+	var attempt egressProbeAttempt
+	if tracker != nil {
+		var allowed bool
+		attempt, allowed = tracker.begin(pricingOpenAIOfficialKey)
+		if !allowed {
+			c.mu.Unlock()
+			return nil
+		}
+		ctx = attempt.requestContext(ctx)
+	}
 	c.updating = true
 	previous := c.snapshot
 	c.mu.Unlock()
+	var networkFailure bool
 	defer func() {
 		now := time.Now().UTC()
 		c.mu.Lock()
@@ -196,15 +214,27 @@ func (c *platformPriceCatalog) refresh(ctx context.Context) (err error) {
 		c.updating, c.checkedAt = false, &now
 		c.lastError = ""
 		if err != nil {
-			c.lastError = err.Error()
+			if networkFailure {
+				c.lastError = egressErrorSample(err)
+				err = nil // The tracker owns the background log, while the view still reports the failure.
+			} else {
+				c.lastError = err.Error()
+			}
 		}
 	}()
 	if c.fetcher == nil {
-		return errors.New("official pricing transport unavailable")
+		err := errors.New("official pricing transport unavailable")
+		if tracker != nil {
+			attempt.finish(err)
+		}
+		return err
 	}
 	ctx, cancel := context.WithTimeout(ctx, 40*time.Second)
 	defer cancel()
 	doc, err := c.fetcher.FetchOfficialPricing(ctx, previous.ETag)
+	if tracker != nil {
+		networkFailure = attempt.finish(err)
+	}
 	if err != nil {
 		return err
 	}

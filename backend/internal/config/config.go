@@ -497,17 +497,21 @@ var detectMemoryLimitBytes = sysutil.MemoryLimitBytes
 
 const (
 	defaultRequestBodyMemoryBudgetBytes = int64(1 << 30)
+	minRequestBodyMemoryBudgetBytes     = 128 << 20
 	// requestBodyMemoryBudgetDivisor leaves the rest of memory for conversion
 	// state, SSE buffers, caches and GC headroom.
 	requestBodyMemoryBudgetDivisor = 4
 )
 
 // autoRequestBodyMemoryBudget sizes the unconfigured ingress budget to a
-// quarter of the process memory limit. It never goes below the historical
-// 1 GiB default, so small instances keep their previous behavior.
+// quarter of the process memory limit, with a 128 MiB floor capped at half
+// the limit. Use 1 GiB when the memory limit is unknown.
 func autoRequestBodyMemoryBudget(memoryLimitBytes uint64) int64 {
-	// uint64 / 4 always fits in int64.
-	return max(int64(memoryLimitBytes/requestBodyMemoryBudgetDivisor), defaultRequestBodyMemoryBudgetBytes)
+	if memoryLimitBytes == 0 {
+		return defaultRequestBodyMemoryBudgetBytes
+	}
+	floor := min(minRequestBodyMemoryBudgetBytes, memoryLimitBytes/2)
+	return int64(max(memoryLimitBytes/requestBodyMemoryBudgetDivisor, floor))
 }
 
 func hasExplicitConfigOrEnv(configKey, envKey string) bool {
@@ -681,15 +685,18 @@ type PricingConfig struct {
 	HashCheckIntervalMinutes int `mapstructure:"hash_check_interval_minutes"`
 }
 
+const defaultServerShutdownTimeoutSeconds = 30
+
 type ServerConfig struct {
 	Host                     string    `mapstructure:"host"`
 	Port                     int       `mapstructure:"port"`
-	Mode                     string    `mapstructure:"mode"`                  // debug/release
-	EnableServerTiming       bool      `mapstructure:"enable_server_timing"`  // Admin UI Server-Timing response header
-	FrontendURL              string    `mapstructure:"frontend_url"`          // 前端基础 URL，用于生成邮件中的外部链接
-	ReadHeaderTimeout        int       `mapstructure:"read_header_timeout"`   // 读取请求头超时（秒）
-	MaxHeaderBytes           int       `mapstructure:"max_header_bytes"`      // 请求头最大字节数（HTTP/2 映射为 header-list 上限）
-	IdleTimeout              int       `mapstructure:"idle_timeout"`          // 空闲连接超时（秒）
+	Mode                     string    `mapstructure:"mode"`                 // debug/release
+	EnableServerTiming       bool      `mapstructure:"enable_server_timing"` // Admin UI Server-Timing response header
+	FrontendURL              string    `mapstructure:"frontend_url"`         // 前端基础 URL，用于生成邮件中的外部链接
+	ReadHeaderTimeout        int       `mapstructure:"read_header_timeout"`  // 读取请求头超时（秒）
+	MaxHeaderBytes           int       `mapstructure:"max_header_bytes"`     // 请求头最大字节数（HTTP/2 映射为 header-list 上限）
+	IdleTimeout              int       `mapstructure:"idle_timeout"`         // 空闲连接超时（秒）
+	ShutdownTimeoutSeconds   int       `mapstructure:"shutdown_timeout_seconds"`
 	TrustedProxies           []string  `mapstructure:"trusted_proxies"`       // 可信代理列表（CIDR/IP）
 	TrustedProxiesConfigured bool      `mapstructure:"-" json:"-" yaml:"-"`   // 是否显式配置了可信代理列表
 	MaxRequestBodySize       int64     `mapstructure:"max_request_body_size"` // 全局最大请求体限制
@@ -996,7 +1003,7 @@ type GatewayConfig struct {
 	// 请求体最大字节数，用于网关请求体大小限制
 	MaxBodySize int64 `mapstructure:"max_body_size"`
 	// RequestBodyMemoryBudgetBytes bounds buffered ingress allocations per instance; 0 disables it.
-	// When unset in config and env it defaults to 1/4 of the memory limit (at least 1 GiB).
+	// When unset, the budget is sized from the memory limit (see autoRequestBodyMemoryBudget).
 	RequestBodyMemoryBudgetBytes int64 `mapstructure:"request_body_memory_budget_bytes"`
 	// RequestBodyReadTimeoutSeconds bounds each socket read during upload; 0 disables it.
 	RequestBodyReadTimeoutSeconds int `mapstructure:"request_body_read_timeout_seconds"`
@@ -1869,6 +1876,9 @@ func load(allowMissingJWTSecret bool) (*Config, error) {
 	if err := viper.Unmarshal(&cfg); err != nil {
 		return nil, fmt.Errorf("unmarshal config error: %w", err)
 	}
+	if cfg.Server.ShutdownTimeoutSeconds <= 0 {
+		cfg.Server.ShutdownTimeoutSeconds = defaultServerShutdownTimeoutSeconds
+	}
 	if trustedProxiesEnvConfigured {
 		cfg.Server.TrustedProxies = normalizeStringSlice(strings.Split(trustedProxiesEnv, ","))
 	}
@@ -2057,6 +2067,7 @@ func setDefaults() {
 	// Server
 	viper.SetDefault("server.host", "0.0.0.0")
 	viper.SetDefault("server.port", 8080)
+	viper.SetDefault("server.shutdown_timeout_seconds", defaultServerShutdownTimeoutSeconds)
 	viper.SetDefault("server.mode", "release")
 	viper.SetDefault("server.enable_server_timing", false)
 	viper.SetDefault("server.frontend_url", "")

@@ -109,6 +109,29 @@ func TestOpenAIConsumptionLifecycleOwnerCancellation(t *testing.T) {
 	}
 }
 
+func TestOpenAIConsumptionLifecycleStopsDetachedUpstreamOnServerShutdown(t *testing.T) {
+	shutdown, cancelShutdown := context.WithCancel(t.Context())
+	defer cancelShutdown()
+	client, cancelClient := context.WithCancel(httputil.WithUpstreamExecutionContext(shutdown, shutdown))
+	defer cancelClient()
+	repo := &consumptionOwnerStub{owner: &OpenAIConsumptionOwner{ID: "owner", Context: t.Context(), Release: func() {}}}
+	gateway := &OpenAIGatewayService{usageLogRepo: repo}
+	ctx, release, err := gateway.openAIConsumptionContext(client, &Account{Platform: PlatformOpenAI})
+	require.NoError(t, err)
+	defer release()
+	upstream, done := httputil.NewUpstreamAttemptContext(httputil.DetachUpstreamContext(ctx), time.Hour)
+	defer done()
+	cancelClient()
+	require.NoError(t, upstream.Err(), "client disconnection permits the billing drain")
+	cancelShutdown()
+	select {
+	case <-upstream.Done():
+		require.ErrorIs(t, upstream.Err(), context.Canceled)
+	case <-time.After(time.Second):
+		t.Fatal("server shutdown did not stop the detached upstream")
+	}
+}
+
 func TestOpenAIConsumptionLifecycleRetriesTerminal(t *testing.T) {
 	repo := &consumptionLifecycleStub{finishFailures: 2}
 	gateway := &OpenAIGatewayService{usageLogRepo: repo}

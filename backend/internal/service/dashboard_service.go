@@ -112,7 +112,7 @@ func (s *DashboardService) GetDashboardStats(ctx context.Context) (*usagestats.D
 			}
 			return cached, nil
 		}
-		if err != nil && !errors.Is(err, ErrDashboardStatsCacheMiss) {
+		if err != nil && !errors.Is(err, ErrDashboardStatsCacheMiss) && !errors.Is(err, context.Canceled) {
 			logger.LegacyPrintf("service.dashboard", "[Dashboard] failed to read dashboard cache: %v", err)
 		}
 	}

@@ -81,7 +81,7 @@ func parseOptionalBoolDashboardFilter(c *gin.Context, name string) (*bool, error
 func (h *DashboardHandler) GetStats(c *gin.Context) {
 	stats, err := h.dashboardService.GetDashboardStats(c.Request.Context())
 	if err != nil {
-		response.Error(c, 500, "Failed to get dashboard statistics")
+		response.ErrorFrom(c, err)
 		return
 	}
 
@@ -178,7 +178,7 @@ func (h *DashboardHandler) BackfillAggregation(c *gin.Context) {
 			response.BadRequest(c, "Backfill range too large")
 			return
 		}
-		response.InternalError(c, "Failed to trigger backfill")
+		response.ErrorFrom(c, err)
 		return
 	}
 
@@ -275,7 +275,7 @@ func (h *DashboardHandler) GetUsageTrend(c *gin.Context) {
 
 	trend, hit, err := h.getUsageTrendCached(c.Request.Context(), startTime, endTime, granularity, userID, apiKeyID, accountID, groupID, model, requestType, stream, nativeCompactionV2, billingType, upstreamModelMismatch)
 	if err != nil {
-		response.Error(c, 500, "Failed to get usage trend")
+		response.ErrorFrom(c, err)
 		return
 	}
 	c.Header("X-Snapshot-Cache", cacheStatusValue(hit))
@@ -367,7 +367,7 @@ func (h *DashboardHandler) GetModelStats(c *gin.Context) {
 
 	stats, hit, err := h.getModelStatsCached(c.Request.Context(), startTime, endTime, userID, apiKeyID, accountID, groupID, modelSource, requestType, stream, nativeCompactionV2, billingType, upstreamModelMismatch)
 	if err != nil {
-		response.Error(c, 500, "Failed to get model statistics")
+		response.ErrorFrom(c, err)
 		return
 	}
 	c.Header("X-Snapshot-Cache", cacheStatusValue(hit))
@@ -449,7 +449,7 @@ func (h *DashboardHandler) GetGroupStats(c *gin.Context) {
 
 	stats, hit, err := h.getGroupStatsCached(c.Request.Context(), startTime, endTime, userID, apiKeyID, accountID, groupID, requestType, stream, nativeCompactionV2, billingType, upstreamModelMismatch)
 	if err != nil {
-		response.Error(c, 500, "Failed to get group statistics")
+		response.ErrorFrom(c, err)
 		return
 	}
 	c.Header("X-Snapshot-Cache", cacheStatusValue(hit))
@@ -475,7 +475,7 @@ func (h *DashboardHandler) GetAPIKeyUsageTrend(c *gin.Context) {
 
 	trend, hit, err := h.getAPIKeyUsageTrendCached(c.Request.Context(), startTime, endTime, granularity, limit)
 	if err != nil {
-		response.Error(c, 500, "Failed to get API key usage trend")
+		response.ErrorFrom(c, err)
 		return
 	}
 	c.Header("X-Snapshot-Cache", cacheStatusValue(hit))
@@ -506,7 +506,7 @@ func (h *DashboardHandler) GetUserUsageTrend(c *gin.Context) {
 	}
 	trend, hit, err := h.getUserUsageTrendCached(c.Request.Context(), startTime, endTime, granularity, limit, metric)
 	if err != nil {
-		response.Error(c, 500, "Failed to get user usage trend")
+		response.ErrorFrom(c, err)
 		return
 	}
 	c.Header("X-Snapshot-Cache", cacheStatusValue(hit))
@@ -563,7 +563,7 @@ func (h *DashboardHandler) GetUserSpendingRanking(c *gin.Context) {
 
 	ranking, err := h.dashboardService.GetUserSpendingRanking(c.Request.Context(), startTime, endTime, limit)
 	if err != nil {
-		response.Error(c, 500, "Failed to get user spending ranking")
+		response.ErrorFrom(c, err)
 		return
 	}
 
@@ -614,7 +614,7 @@ func (h *DashboardHandler) GetBatchUsersUsage(c *gin.Context) {
 
 	stats, err := h.dashboardService.GetBatchUserUsageStats(c.Request.Context(), userIDs, time.Time{}, time.Time{})
 	if err != nil {
-		response.Error(c, 500, "Failed to get user usage stats")
+		response.ErrorFrom(c, err)
 		return
 	}
 
@@ -658,7 +658,7 @@ func (h *DashboardHandler) GetBatchAPIKeysUsage(c *gin.Context) {
 
 	stats, err := h.dashboardService.GetBatchAPIKeyUsageStats(c.Request.Context(), apiKeyIDs, time.Time{}, time.Time{})
 	if err != nil {
-		response.Error(c, 500, "Failed to get API key usage stats")
+		response.ErrorFrom(c, err)
 		return
 	}
 
@@ -749,7 +749,7 @@ func (h *DashboardHandler) GetUserBreakdown(c *gin.Context) {
 		c.Request.Context(), startTime, endTime, dim, limit,
 	)
 	if err != nil {
-		response.Error(c, 500, "Failed to get user breakdown stats")
+		response.ErrorFrom(c, err)
 		return
 	}
 

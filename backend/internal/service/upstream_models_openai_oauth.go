@@ -65,7 +65,7 @@ func (s *AccountTestService) fetchOpenAICodexManifestEntriesWithIdentity(ctx con
 	if s.httpUpstream != nil {
 		preOutbound := resolveEffectiveOpenAIOutboundAccount(account, credentialAccount)
 		if _, preProxyErr := resolveStrictAccountProxyURL(ctx, nil, preOutbound); preProxyErr != nil {
-			return nil, nil, credentialAccount, newUpstreamModelSyncUpstreamError("Account proxy is unavailable", preProxyErr)
+			return nil, nil, credentialAccount, newUpstreamModelSyncPreparationError("Account proxy is unavailable", preProxyErr)
 		}
 		req, resolvedAccount, err := s.buildOpenAIOAuthUpstreamModelsRequestWithIdentity(ctx, account)
 		if err != nil {
@@ -77,7 +77,7 @@ func (s *AccountTestService) fetchOpenAICodexManifestEntriesWithIdentity(ctx con
 		outboundAccount := resolveEffectiveOpenAIOutboundAccount(account, credentialAccount)
 		proxyURL, proxyErr := resolveStrictAccountProxyURL(ctx, nil, outboundAccount)
 		if proxyErr != nil {
-			return nil, nil, credentialAccount, newUpstreamModelSyncUpstreamError("Account proxy is unavailable", proxyErr)
+			return nil, nil, credentialAccount, newUpstreamModelSyncPreparationError("Account proxy is unavailable", proxyErr)
 		}
 		resp, err := s.doUpstreamModelsRequest(req, proxyURL, outboundAccount)
 		if err != nil {
@@ -87,12 +87,14 @@ func (s *AccountTestService) fetchOpenAICodexManifestEntriesWithIdentity(ctx con
 		if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
 			errorBody, readErr := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
 			if readErr != nil {
-				return nil, nil, credentialAccount, newUpstreamModelSyncUpstreamError("Failed to read upstream error", readErr)
+				return nil, nil, credentialAccount, &UpstreamModelSyncError{
+					Kind: UpstreamModelSyncErrorUpstream, Message: "Failed to read upstream error", StatusCode: resp.StatusCode, Err: readErr,
+				}
 			}
 			if credentialAccount.IsOpenAIAgentIdentity() && !agentIdentityTaskRecoveryWasTried(ctx) && isAgentIdentityTaskInvalidHTTPResponse(resp.StatusCode, errorBody) {
 				_ = resp.Body.Close()
 				if err := ensureAgentIdentityTaskForAccount(ctx, s.accountRepo, s.agentIdentityWS, &s.agentIdentityTaskMu, credentialAccount, credentialAccount.GetCredential("task_id")); err != nil {
-					return nil, nil, credentialAccount, newUpstreamModelSyncUpstreamError("Failed to renew Agent Identity task", err)
+					return nil, nil, credentialAccount, newUpstreamModelSyncPreparationError("Failed to renew Agent Identity task", err)
 				}
 				return s.fetchOpenAICodexManifestEntriesWithIdentity(markAgentIdentityTaskRecoveryTried(ctx), account, credentialAccount)
 			}
@@ -130,9 +132,9 @@ func (s *AccountTestService) fetchOpenAICodexManifestEntriesWithIdentity(ctx con
 			gateway = &OpenAIGatewayService{accountRepo: s.accountRepo}
 		}
 		var manifest *OpenAIModelsResponse
+		var fetchErr error
 		err := httpclient.RetryRead(ctx, 15*time.Second, func(attemptCtx context.Context) (int, http.Header, error) {
 			var resolvedCred *Account
-			var fetchErr error
 			manifest, resolvedCred, fetchErr = gateway.fetchCodexModelsManifestWithIdentity(attemptCtx, account, "", "")
 			if resolvedCred != nil {
 				credentialAccount = resolvedCred
@@ -147,6 +149,10 @@ func (s *AccountTestService) fetchOpenAICodexManifestEntriesWithIdentity(ctx con
 			return http.StatusBadRequest, nil, fetchErr
 		})
 		if err != nil {
+			if errors.Is(err, context.DeadlineExceeded) && fetchErr != nil {
+				// The outer deadline can mask an authentication or HTTP result from the last attempt.
+				err = fetchErr
+			}
 			if infraerrors.Reason(err) == "OPENAI_CODEX_MODELS_TOKEN_MISSING" {
 				return nil, nil, credentialAccount, newUpstreamModelSyncConfigError("No OpenAI access token is available", err)
 			}

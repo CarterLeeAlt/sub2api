@@ -60,6 +60,8 @@ type DashboardAggregationService struct {
 	settingRepo          SettingRepository
 	running              int32
 	lastRetentionCleanup atomic.Value // time.Time
+	stopCtx              context.Context
+	stopCancel           context.CancelFunc
 
 	lockCache  LeaderLockCache
 	db         *sql.DB
@@ -72,11 +74,14 @@ func NewDashboardAggregationService(repo DashboardAggregationRepository, timingW
 	if cfg != nil {
 		aggCfg = cfg.DashboardAgg
 	}
+	stopCtx, stopCancel := context.WithCancel(context.Background())
 	return &DashboardAggregationService{
 		repo:        repo,
 		timingWheel: timingWheel,
 		cfg:         aggCfg,
 		instanceID:  uuid.NewString(),
+		stopCtx:     stopCtx,
+		stopCancel:  stopCancel,
 	}
 }
 
@@ -120,6 +125,11 @@ func (s *DashboardAggregationService) Start() {
 	if !s.cfg.BackfillEnabled {
 		logger.LegacyPrintf("service.dashboard_aggregation", "[DashboardAggregation] automatic backfill is disabled. Run a manual backfill for historical data outside the retention window")
 	}
+}
+
+// Stop cancels scheduled work before the timing wheel drains its callbacks.
+func (s *DashboardAggregationService) Stop() {
+	s.stopCancel()
 }
 
 // TriggerBackfill 触发回填（异步）。
@@ -194,7 +204,7 @@ func (s *DashboardAggregationService) recomputeRecentDays() {
 	now := time.Now().UTC()
 	start := now.AddDate(0, 0, -days)
 
-	ctx, cancel := context.WithTimeout(context.Background(), defaultDashboardAggregationBackfillTimeout)
+	ctx, cancel := context.WithTimeout(s.stopCtx, defaultDashboardAggregationBackfillTimeout)
 	defer cancel()
 	if err := s.backfillRange(ctx, start, now); err != nil {
 		logger.LegacyPrintf("service.dashboard_aggregation", "[DashboardAggregation] startup recomputation failed: %v", err)
@@ -221,13 +231,13 @@ func (s *DashboardAggregationService) recomputeRange(ctx context.Context, start,
 }
 
 func (s *DashboardAggregationService) runScheduledAggregation() {
-	if !atomic.CompareAndSwapInt32(&s.running, 0, 1) {
+	if s.stopCtx.Err() != nil || !atomic.CompareAndSwapInt32(&s.running, 0, 1) {
 		return
 	}
 	defer atomic.StoreInt32(&s.running, 0)
 
 	jobStart := time.Now().UTC()
-	ctx, cancel := context.WithTimeout(context.Background(), defaultDashboardAggregationTimeout)
+	ctx, cancel := context.WithTimeout(s.stopCtx, defaultDashboardAggregationTimeout)
 	defer cancel()
 
 	// Multi-instance guard: only the leader runs the periodic aggregation; peers
@@ -241,6 +251,9 @@ func (s *DashboardAggregationService) runScheduledAggregation() {
 
 	now := time.Now().UTC()
 	last, err := s.repo.GetAggregationWatermark(ctx)
+	if s.stopCtx.Err() != nil {
+		return
+	}
 	if err != nil {
 		logger.LegacyPrintf("service.dashboard_aggregation", "[DashboardAggregation] failed to read watermark: %v", err)
 		last = time.Unix(0, 0).UTC()
@@ -279,7 +292,10 @@ func (s *DashboardAggregationService) runScheduledAggregation() {
 }
 
 func (s *DashboardAggregationService) runScheduledGroupUsageSync() {
-	ctx, cancel := context.WithTimeout(context.Background(), defaultDashboardAggregationTimeout)
+	if s.stopCtx.Err() != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(s.stopCtx, defaultDashboardAggregationTimeout)
 	defer cancel()
 	if err := s.syncGroupUsageRollups(ctx, time.Now().UTC()); err != nil {
 		logger.LegacyPrintf("service.dashboard_aggregation", "[DashboardAggregation] failed to roll up daily group usage: %v", err)
@@ -287,7 +303,7 @@ func (s *DashboardAggregationService) runScheduledGroupUsageSync() {
 }
 
 func (s *DashboardAggregationService) runStartupGroupUsageSync() {
-	ctx, cancel := context.WithTimeout(context.Background(), defaultDashboardAggregationBackfillTimeout)
+	ctx, cancel := context.WithTimeout(s.stopCtx, defaultDashboardAggregationBackfillTimeout)
 	defer cancel()
 	release, ok := tryAcquireSingletonLeaderLock(ctx, s.lockCache, s.db, dashboardAggregationGroupUsageBackfillLeaderLockKey, s.instanceID, dashboardAggregationGroupUsageBackfillLeaderLockTTL)
 	if !ok {
@@ -441,11 +457,11 @@ func (s *DashboardAggregationService) requestRetentionDays(ctx context.Context) 
 }
 
 func (s *DashboardAggregationService) runScheduledRetention() {
-	if !atomic.CompareAndSwapInt32(&s.running, 0, 1) {
+	if s.stopCtx.Err() != nil || !atomic.CompareAndSwapInt32(&s.running, 0, 1) {
 		return
 	}
 	defer atomic.StoreInt32(&s.running, 0)
-	ctx, cancel := context.WithTimeout(context.Background(), defaultDashboardAggregationTimeout)
+	ctx, cancel := context.WithTimeout(s.stopCtx, defaultDashboardAggregationTimeout)
 	defer cancel()
 	release, ok := tryAcquireSingletonLeaderLock(ctx, s.lockCache, s.db, dashboardAggregationLeaderLockKey, s.instanceID, dashboardAggregationLeaderLockTTL)
 	if !ok {

@@ -1586,6 +1586,7 @@ func codexModelWithVisibility(rawModel json.RawMessage, visibility string) (json
 
 type codexModelsManifestUpstreamError struct {
 	err         error
+	readErr     error // Transport cause, separate from the client-facing diagnostic.
 	retryable   bool
 	transport   bool
 	accountAuth bool
@@ -2085,6 +2086,7 @@ func (s *OpenAIGatewayService) fetchOpenAIModelsUpstream(ctx context.Context, re
 	if err != nil {
 		return nil, &codexModelsManifestUpstreamError{
 			err:       infraerrors.Newf(http.StatusBadGateway, "OPENAI_CODEX_MODELS_UPSTREAM_FAILED", "codex models manifest request failed: %v", err),
+			readErr:   err,
 			retryable: isRetryableCodexModelsManifestTransportError(err),
 			transport: true,
 		}
@@ -2119,6 +2121,7 @@ func (s *OpenAIGatewayService) fetchOpenAIModelsUpstream(ctx context.Context, re
 	if err != nil {
 		return nil, &codexModelsManifestUpstreamError{
 			err:        infraerrors.Newf(http.StatusBadGateway, "OPENAI_CODEX_MODELS_UPSTREAM_FAILED", "read codex models manifest response: %v", err),
+			readErr:    err,
 			retryable:  isRetryableCodexModelsManifestTransportError(err),
 			transport:  true,
 			statusCode: resp.StatusCode,

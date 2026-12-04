@@ -327,7 +327,8 @@ func TestCatalogColdStartCompletesImagesFromSavedManifest(t *testing.T) {
 		}}
 		store := &catalogRefreshTestStore{}
 		worker := NewOpenAIModelCatalogRefreshService(store, &AccountTestService{httpUpstream: upstream}, &fakeLeaderLockCache{})
-		require.NoError(t, worker.refresh(t.Context(), a))
+		_, err := worker.refresh(t.Context(), a)
+		require.NoError(t, err)
 		partial := store.saved[0]
 		require.True(t, partial.ModelCatalog().Ready)
 		require.NotEmpty(t, partial.ModelCatalog().PendingImageManifest)
@@ -343,7 +344,8 @@ func TestCatalogColdStartCompletesImagesFromSavedManifest(t *testing.T) {
 			},
 			Lifecycle: &imageModelLifecycle{},
 		})
-		require.NoError(t, worker.refresh(t.Context(), partial))
+		_, err = worker.refresh(t.Context(), partial)
+		require.NoError(t, err)
 		complete := store.saved[1]
 		require.Empty(t, complete.ModelCatalog().PendingImageManifest)
 		require.False(t, complete.IsModelSupported("gpt-image-excluded"))

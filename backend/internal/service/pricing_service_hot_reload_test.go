@@ -33,7 +33,7 @@ func formatFloat(v float64) string {
 func newHotReloadPricingService(t *testing.T, fallbackJSON, overrideJSON string) *PricingService {
 	t.Helper()
 	dir := t.TempDir()
-	svc := &PricingService{cfg: &config.Config{}}
+	svc := NewPricingService(&config.Config{}, nil)
 	svc.cfg.Pricing.DataDir = dir
 	require.NoError(t, os.WriteFile(svc.getPricingFilePath(), []byte(hotReloadCatalogJSON), 0644))
 	if fallbackJSON != "" {

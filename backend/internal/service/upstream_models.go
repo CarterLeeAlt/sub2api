@@ -148,6 +148,8 @@ const (
 	UpstreamModelSyncErrorUnsupported UpstreamModelSyncErrorKind = "unsupported"
 	// UpstreamModelSyncErrorUpstream means the configured upstream failed or returned an unusable response.
 	UpstreamModelSyncErrorUpstream UpstreamModelSyncErrorKind = "upstream"
+	// UpstreamModelSyncErrorPreparation means the model request could not be prepared locally.
+	UpstreamModelSyncErrorPreparation UpstreamModelSyncErrorKind = "preparation"
 	// UpstreamModelSyncErrorInternal means local persistence or service state failed after a valid upstream response.
 	UpstreamModelSyncErrorInternal UpstreamModelSyncErrorKind = "internal"
 )
@@ -195,6 +197,10 @@ func newUpstreamModelSyncUnsupportedError(message string, err error) error {
 
 func newUpstreamModelSyncUpstreamError(message string, err error) error {
 	return &UpstreamModelSyncError{Kind: UpstreamModelSyncErrorUpstream, Message: message, Err: err}
+}
+
+func newUpstreamModelSyncPreparationError(message string, err error) error {
+	return &UpstreamModelSyncError{Kind: UpstreamModelSyncErrorPreparation, Message: message, Err: err}
 }
 
 func newUpstreamModelSyncInternalError(message string, err error) error {
@@ -1186,7 +1192,7 @@ func (s *AccountTestService) buildOpenAIOAuthUpstreamModelsRequestWithIdentity(c
 			credentialAccount,
 		)
 		if authErr != nil {
-			return nil, nil, newUpstreamModelSyncUpstreamError("Failed to build OpenAI Agent Identity authentication", authErr)
+			return nil, nil, newUpstreamModelSyncPreparationError("Failed to build OpenAI Agent Identity authentication", authErr)
 		}
 		for key, values := range authHeaders {
 			for _, value := range values {
@@ -1196,7 +1202,7 @@ func (s *AccountTestService) buildOpenAIOAuthUpstreamModelsRequestWithIdentity(c
 	} else {
 		accessToken, resolvedAccount, tokenErr := resolveOpenAIOAuthProbeAccessToken(ctx, s.accountRepo, s.openaiGatewayService, nil, credentialAccount)
 		if tokenErr != nil {
-			return nil, nil, newUpstreamModelSyncUpstreamError("Failed to resolve OpenAI access token", tokenErr)
+			return nil, nil, newUpstreamModelSyncPreparationError("Failed to resolve OpenAI access token", tokenErr)
 		}
 		if accessToken == "" {
 			return nil, nil, newUpstreamModelSyncConfigError("No OpenAI access token is available", nil)

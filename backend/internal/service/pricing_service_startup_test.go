@@ -5,6 +5,10 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"sync"
@@ -13,6 +17,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/httpclient"
 	"github.com/Wei-Shaw/sub2api/resources"
 	"github.com/stretchr/testify/require"
 )
@@ -42,11 +47,222 @@ func TestPricingFollowsUpstreamAndRestartsOffline(t *testing.T) {
 	offline := &failingHashRemoteClient{}
 	restarted := NewPricingService(cfg, offline)
 	require.NoError(t, restarted.Initialize())
+	require.Eventually(t, func() bool {
+		hashCalls, _ := offline.counts()
+		return hashCalls == 1
+	}, time.Second, time.Millisecond)
 	restarted.Stop()
 	require.Equal(t, 3e-6, restarted.GetIdentifiedModelPricing("remote-model").InputCostPerToken)
 	hashCalls, downloads := offline.counts()
 	require.Equal(t, 1, hashCalls)
 	require.Zero(t, downloads)
+}
+
+type pricingProbeTestRemote struct {
+	stubPricingRemoteClient
+	hashErr   error
+	hashCalls int
+	bodyErr   error
+}
+
+func (c *pricingProbeTestRemote) FetchHashText(ctx context.Context, url string) (string, error) {
+	c.hashCalls++
+	if c.hashErr != nil {
+		return "", c.hashErr
+	}
+	return c.stubPricingRemoteClient.FetchHashText(ctx, url)
+}
+
+func (c *pricingProbeTestRemote) FetchPricingJSON(ctx context.Context, url string) ([]byte, error) {
+	if c.bodyErr != nil {
+		c.downloads++
+		return nil, c.bodyErr
+	}
+	return c.stubPricingRemoteClient.FetchPricingJSON(ctx, url)
+}
+
+func TestPricingCatalogProbeWithoutHashKeepsManualDownloadAvailable(t *testing.T) {
+	now := time.Now()
+	remote := &pricingProbeTestRemote{bodyErr: context.DeadlineExceeded}
+	svc := NewPricingService(&config.Config{Pricing: config.PricingConfig{
+		DataDir: t.TempDir(), RemoteURL: "https://example.com/prices.json",
+	}}, remote)
+	svc.egress.now = func() time.Time { return now }
+	require.NoError(t, svc.syncWithRemote())
+	require.NoError(t, svc.syncWithRemote())
+	require.Equal(t, 1, remote.downloads)
+	require.ErrorIs(t, svc.ForceUpdate(), remote.bodyErr)
+	require.Equal(t, 2, remote.downloads)
+	now = now.Add(10 * time.Minute)
+	remote.bodyErr = nil
+	remote.body = hotReloadCatalogJSON
+	require.NoError(t, svc.syncWithRemote())
+	require.Equal(t, 3, remote.downloads)
+	require.Zero(t, remote.hashCalls)
+	require.Empty(t, svc.egress.exits)
+	require.InDelta(t, 1e-6, svc.GetIdentifiedModelPricing("remote-model").InputCostPerToken, 1e-12)
+}
+
+func TestPricingHashProbeKeepsCatalogAndUsesTenMinuteSchedule(t *testing.T) {
+	dir := t.TempDir()
+	logs, restore := captureStructuredLog(t)
+	defer restore()
+	synctest.Test(t, func(t *testing.T) {
+		cfg := &config.Config{Pricing: config.PricingConfig{
+			DataDir: dir, RemoteURL: "https://example.com/prices.json",
+			HashURL: "https://example.com/prices.sha256", HashCheckIntervalMinutes: 30,
+		}}
+		remote := &pricingProbeTestRemote{hashErr: &net.DNSError{Err: "no such host", Name: "example.com"}}
+		svc := NewPricingService(cfg, remote)
+		require.NoError(t, os.WriteFile(svc.getPricingFilePath(), []byte(hotReloadCatalogJSON), 0644))
+		require.NoError(t, svc.checkAndUpdatePricing())
+		svc.startUpdateScheduler()
+		defer svc.Stop()
+		synctest.Wait()
+		require.Equal(t, 1, remote.hashCalls)
+		require.True(t, logs.ContainsMessageAtLevel("egress_probe_failed", "warn"))
+		require.False(t, logs.ContainsMessage("Failed to fetch remote hash on startup"))
+		require.InDelta(t, 1e-6, svc.GetIdentifiedModelPricing("remote-model").InputCostPerToken, 1e-12)
+
+		time.Sleep(9 * time.Minute)
+		require.NoError(t, svc.syncWithRemote())
+		require.Equal(t, 1, remote.hashCalls)
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		require.Equal(t, 2, remote.hashCalls)
+		require.False(t, logs.ContainsMessage("egress_probe_still_failing"))
+		time.Sleep(10 * time.Minute)
+		synctest.Wait()
+		require.Equal(t, 3, remote.hashCalls)
+		require.True(t, logs.ContainsMessageAtLevel("egress_probe_still_failing", "warn"))
+
+		remote.hashErr = &httpclient.HTTPStatusError{StatusCode: http.StatusForbidden}
+		time.Sleep(10 * time.Minute)
+		synctest.Wait()
+		require.Equal(t, 4, remote.hashCalls)
+		require.True(t, logs.ContainsMessage("Failed to fetch remote hash: HTTP 403"))
+		require.Empty(t, svc.egress.exits)
+		require.True(t, logs.ContainsMessageAtLevel("egress_probe_recovered", "info"))
+		remote.hashErr = nil
+		remote.body = `{` + hotReloadModelJSON("remote-model", 3e-6, 6e-6) + `}`
+		remote.hash = fmt.Sprintf("%x", sha256.Sum256([]byte(remote.body)))
+		require.NoError(t, svc.syncWithRemote())
+		require.Equal(t, 5, remote.hashCalls, "download reuses the successful probe's hash")
+		require.Equal(t, 1, remote.downloads)
+		require.InDelta(t, 3e-6, svc.GetIdentifiedModelPricing("remote-model").InputCostPerToken, 1e-12)
+		require.True(t, logs.ContainsMessageAtLevel("egress_probe_recovered", "info"))
+	})
+}
+
+type pricingHTTPTestClient struct{ client *http.Client }
+
+func (c pricingHTTPTestClient) FetchPricingJSON(ctx context.Context, endpoint string) ([]byte, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, err
+	}
+	response, err := c.client.Do(request)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = response.Body.Close() }()
+	return io.ReadAll(response.Body)
+}
+
+func (c pricingHTTPTestClient) FetchHashText(ctx context.Context, endpoint string) (string, error) {
+	body, err := c.FetchPricingJSON(ctx, endpoint)
+	return string(body), err
+}
+
+func TestPricingStopCancelsRemoteRequests(t *testing.T) {
+	for _, endpoint := range []string{"/pricing.json", "/pricing.sha256"} {
+		t.Run(endpoint, func(t *testing.T) {
+			started, canceled, release := make(chan string, 1), make(chan error, 1), make(chan struct{})
+			server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, request *http.Request) {
+				started <- request.URL.Path
+				select {
+				case <-request.Context().Done():
+					canceled <- request.Context().Err()
+				case <-release:
+				}
+			}))
+			defer server.Close()
+			defer close(release)
+			cfg := &config.Config{Pricing: config.PricingConfig{DataDir: t.TempDir(), RemoteURL: server.URL + "/pricing.json"}}
+			cfg.Security.URLAllowlist.AllowInsecureHTTP = true
+			if endpoint == "/pricing.sha256" {
+				cfg.Pricing.HashURL = server.URL + endpoint
+			}
+			svc := NewPricingService(cfg, pricingHTTPTestClient{server.Client()})
+			require.NoError(t, svc.Initialize())
+			select {
+			case path := <-started:
+				require.Equal(t, endpoint, path)
+			case <-time.After(5 * time.Second):
+				t.Fatal("remote request did not reach the server")
+			}
+			stopped := make(chan struct{})
+			go func() { svc.Stop(); close(stopped) }()
+			select {
+			case <-stopped:
+			case <-time.After(2 * time.Second):
+				t.Fatal("Stop did not finish while the remote response was blocked")
+			}
+			select {
+			case err := <-canceled:
+				require.ErrorIs(t, err, context.Canceled)
+			case <-time.After(2 * time.Second):
+				t.Fatal("the remote request was not canceled")
+			}
+		})
+	}
+}
+
+func TestPricingHashAndCatalogShareEgressProbe(t *testing.T) {
+	now := time.Now()
+	remote := &pricingProbeTestRemote{bodyErr: context.DeadlineExceeded}
+	remote.hash = fmt.Sprintf("%x", sha256.Sum256([]byte(hotReloadCatalogJSON)))
+	svc := NewPricingService(&config.Config{Pricing: config.PricingConfig{
+		DataDir: t.TempDir(), RemoteURL: "https://example.com/prices.json", HashURL: "https://example.com/prices.sha256",
+	}}, remote)
+	t.Cleanup(svc.Stop)
+	svc.egress.now = func() time.Time { return now }
+	logs, restore := captureStructuredLog(t)
+	defer restore()
+
+	require.NoError(t, svc.syncWithRemote())
+	require.NoError(t, svc.syncWithRemote())
+	require.Equal(t, 1, remote.hashCalls)
+	require.Equal(t, 1, remote.downloads)
+	now = now.Add(pricingProbeInterval)
+	require.NoError(t, svc.syncWithRemote())
+	require.True(t, svc.egress.isFaulted(pricingRemoteCatalogKey))
+	require.False(t, svc.egress.isFaulted(pricingOpenAIOfficialKey))
+	require.False(t, logs.ContainsMessage("egress_probe_recovered"))
+	require.Equal(t, 2, remote.hashCalls)
+	require.Equal(t, 2, remote.downloads)
+
+	now = now.Add(pricingProbeInterval)
+	remote.bodyErr = nil
+	remote.body = hotReloadCatalogJSON
+	require.NoError(t, svc.syncWithRemote())
+	require.False(t, svc.egress.isFaulted(pricingRemoteCatalogKey))
+	require.True(t, logs.ContainsMessageAtLevel("egress_probe_recovered", "info"))
+	require.Equal(t, 3, remote.hashCalls)
+	require.Equal(t, 3, remote.downloads)
+}
+
+func TestPricingDownloadLogOnlyIncludesOrigin(t *testing.T) {
+	logs, restore := captureStructuredLog(t)
+	defer restore()
+	svc := NewPricingService(&config.Config{Pricing: config.PricingConfig{
+		DataDir: t.TempDir(), RemoteURL: "https://user:password@example.com/secret-path/pricing.json?token=secret#private",
+	}}, &stubPricingRemoteClient{body: hotReloadCatalogJSON})
+	require.NoError(t, svc.ForceUpdate())
+	require.True(t, logs.ContainsMessage("Downloaded from https://example.com"))
+	for _, secret := range []string{"user:", "password", "pricing.json", "token=", "secret", "private"} {
+		require.False(t, logs.ContainsMessage(secret))
+	}
 }
 
 func TestPricingStartupEmbeddedCatalogWithoutNetwork(t *testing.T) {

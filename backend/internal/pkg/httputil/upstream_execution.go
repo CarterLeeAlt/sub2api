@@ -14,6 +14,12 @@ func WithUpstreamExecutionContext(ctx, execution context.Context) context.Contex
 	return context.WithValue(ctx, upstreamExecutionKey{}, execution)
 }
 
+// UpstreamExecutionContext returns the execution fence, if one is attached.
+func UpstreamExecutionContext(ctx context.Context) context.Context {
+	execution, _ := ctx.Value(upstreamExecutionKey{}).(context.Context)
+	return execution
+}
+
 type upstreamExecutionContext struct {
 	context.Context
 	execution context.Context
@@ -24,7 +30,7 @@ func (c upstreamExecutionContext) Done() <-chan struct{}       { return c.execut
 func (c upstreamExecutionContext) Err() error                  { return c.execution.Err() }
 
 func retainUpstreamExecutionContext(ctx context.Context) context.Context {
-	if execution, ok := ctx.Value(upstreamExecutionKey{}).(context.Context); ok {
+	if execution := UpstreamExecutionContext(ctx); execution != nil {
 		return upstreamExecutionContext{Context: ctx, execution: execution}
 	}
 	return ctx

@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -740,7 +741,7 @@ func TestCodexConformance_QuotaResetGenerationBlocksStaleInFlightWriteback(t *te
 	refreshSvc := NewOpenAIQuotaSnapshotRefreshService(refreshRepo, svc)
 	// Inject a stale sample directly into cycleUsage to test refreshAccount's DB write guard.
 	refreshSvc.cycleUsage = map[string]*OpenAIQuotaUsage{
-		OpenAIConsumptionIdentity(&parent): staleSample,
+		quotaSnapshotCycleKey(&parent): staleSample,
 	}
 	require.NoError(t, refreshSvc.refreshAccount(ctx, &parent))
 	require.Empty(t, refreshRepo.wham, "superseded pre-reset sample must not write WHAM snapshot to DB")
@@ -827,6 +828,93 @@ func TestCodexConformance_QuotaWindowsAndBackgroundCoalesceAndIsolateCallerCance
 	require.Equal(t, float64(22), bgUsage.RateLimit.PrimaryWindow.UsedPercent)
 	require.Equal(t, 3, bgUsage.RateLimitResetCredits.AvailableCount)
 	require.Equal(t, int32(1), usageCalls.Load(), "QueryUsageWindows and QueryUsageBackground must share one /wham/usage call")
+}
+
+func TestQuotaBackgroundSharedReadsAreIsolatedByProxy(t *testing.T) {
+	for _, blockedPath := range []string{"/backend-api/wham/usage", "/backend-api/wham/rate-limit-reset-credits"} {
+		t.Run(blockedPath, func(t *testing.T) {
+			oldProxy := &Proxy{ID: 10, Protocol: "http", Host: "old.test", Port: 8080, Username: "user", Password: "secret"}
+			newProxy := &Proxy{ID: 20, Protocol: "http", Host: "new.test", Port: 8080}
+			oldAccount := quotaSnapshotParent(1, StatusActive, true)
+			oldAccount.Credentials["chatgpt_account_id"] = "workspace"
+			oldAccount.Credentials["chatgpt_user_id"] = "member"
+			oldAccount.ProxyID, oldAccount.Proxy = &oldProxy.ID, oldProxy
+			newAccount := oldAccount
+			newAccount.ID, newAccount.ProxyID, newAccount.Proxy = 2, &newProxy.ID, newProxy
+			accounts := &stubQuotaAccountRepo{accounts: map[int64]*Account{1: &oldAccount, 2: &newAccount}}
+			started, release := make(chan struct{}), make(chan struct{})
+			releaseOld := sync.OnceFunc(func() { close(release) })
+			var signalStarted sync.Once
+			var newUsageCalls, newResetCalls atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch r.URL.Path {
+				case "/backend-api/wham/usage":
+					if r.Header.Get("X-Test-Egress") == "new" {
+						newUsageCalls.Add(1)
+					}
+					_, _ = io.WriteString(w, `{"rate_limit":{"allowed":true},"rate_limit_reset_credits":{"available_count":1}}`)
+				case "/backend-api/wham/rate-limit-reset-credits":
+					if r.Header.Get("X-Test-Egress") == "new" {
+						newResetCalls.Add(1)
+					}
+					_, _ = io.WriteString(w, `{"available_count":1,"credits":[]}`)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+			defer releaseOld()
+			factory := newQuotaRedirectingFactory(server)
+			reader := NewOpenAIQuotaService(accounts, nil, NewOpenAITokenProvider(accounts, nil, nil), func(proxyURL string) (*req.Client, error) {
+				client, err := factory(proxyURL)
+				if err != nil {
+					return nil, err
+				}
+				return client.WrapRoundTripFunc(func(rt req.RoundTripper) req.RoundTripFunc {
+					return func(r *req.Request) (*req.Response, error) {
+						if proxyURL == oldProxy.URL() && r.URL.Path == blockedPath {
+							signalStarted.Do(func() { close(started) })
+							<-release
+							return nil, &net.DNSError{Err: "no such host", Name: "old.test"}
+						}
+						if proxyURL == newProxy.URL() {
+							r.SetHeader("X-Test-Egress", "new")
+						}
+						return rt.RoundTrip(r)
+					}
+				}), nil
+			}, nil)
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			oldResult := make(chan string, 1)
+			go func() {
+				usage, err := reader.QueryUsageBackground(ctx, oldAccount.ID)
+				kind := openAIHealthErrorKind(err)
+				if err == nil && usage.Warning != nil {
+					kind = usage.Warning.Kind
+				}
+				oldResult <- kind
+			}()
+			select {
+			case <-started:
+			case <-ctx.Done():
+				t.Fatal("old proxy request did not enter the target endpoint")
+			}
+			usage, err := reader.QueryUsageBackground(ctx, newAccount.ID)
+			require.NoError(t, err)
+			require.Nil(t, usage.Warning)
+			require.EqualValues(t, 1, newUsageCalls.Load())
+			require.EqualValues(t, 1, newResetCalls.Load())
+			releaseOld()
+			select {
+			case kind := <-oldResult:
+				require.Equal(t, "network_error", kind)
+			case <-ctx.Done():
+				t.Fatal("old proxy request did not finish")
+			}
+		})
+	}
 }
 
 func TestCodexConformance_QuotaResetCreditReuseRespectsChangedCountAndExpiry(t *testing.T) {

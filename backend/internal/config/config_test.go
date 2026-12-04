@@ -34,11 +34,44 @@ func stubMemoryLimit(t *testing.T, limit uint64) {
 }
 
 func TestAutoRequestBodyMemoryBudget(t *testing.T) {
+	const MiB = 1 << 20
 	require.Equal(t, int64(1<<30), autoRequestBodyMemoryBudget(0))
-	require.Equal(t, int64(1<<30), autoRequestBodyMemoryBudget(2<<30))
-	require.Equal(t, int64(2<<30), autoRequestBodyMemoryBudget(8<<30))
-	require.Equal(t, int64(32<<30), autoRequestBodyMemoryBudget(128<<30))
+	require.Equal(t, int64(1), autoRequestBodyMemoryBudget(3))
+	require.Equal(t, int64(64*MiB), autoRequestBodyMemoryBudget(128*MiB))
+	require.Equal(t, int64(128*MiB), autoRequestBodyMemoryBudget(256*MiB))
+	require.Equal(t, int64(128*MiB), autoRequestBodyMemoryBudget(512*MiB))
+	require.Equal(t, int64(973*MiB/4), autoRequestBodyMemoryBudget(973*MiB))
+	require.Equal(t, int64(256*MiB), autoRequestBodyMemoryBudget(1<<30))
+	require.Equal(t, int64(1<<30), autoRequestBodyMemoryBudget(4<<30))
+	require.Equal(t, int64(4<<30), autoRequestBodyMemoryBudget(16<<30))
 	require.Equal(t, int64(math.MaxUint64/4), autoRequestBodyMemoryBudget(math.MaxUint64))
+}
+
+func TestLoadServerShutdownTimeout(t *testing.T) {
+	for _, tc := range []struct {
+		name, yaml, env string
+		wantSeconds     int
+	}{
+		{name: "default", wantSeconds: 30},
+		{name: "config", yaml: "42", wantSeconds: 42},
+		{name: "environment overrides config", yaml: "42", env: "12", wantSeconds: 12},
+		{name: "zero config", yaml: "0", wantSeconds: 30},
+		{name: "negative environment", yaml: "42", env: "-1", wantSeconds: 30},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resetViperWithJWTSecret(t)
+			t.Setenv("SERVER_SHUTDOWN_TIMEOUT_SECONDS", tc.env)
+			if tc.yaml != "" {
+				configFile := filepath.Join(t.TempDir(), "config.yaml")
+				content := "server:\n  shutdown_timeout_seconds: " + tc.yaml + "\n"
+				require.NoError(t, os.WriteFile(configFile, []byte(content), 0o600))
+				t.Setenv("CONFIG_FILE", configFile)
+			}
+			cfg, err := LoadForBootstrap()
+			require.NoError(t, err)
+			require.Equal(t, tc.wantSeconds, cfg.Server.ShutdownTimeoutSeconds)
+		})
+	}
 }
 
 func TestLoadRequestBodyMemoryBudget(t *testing.T) {

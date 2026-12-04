@@ -3,7 +3,7 @@ package admin
 import (
 	"context"
 	"encoding/json"
-	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -119,9 +119,9 @@ func (h *DashboardHandler) GetSnapshotV2(c *gin.Context) {
 	})
 	cacheKey := string(keyRaw)
 
-	cached, hit, err := dashboardSnapshotV2Cache.GetOrLoad(cacheKey, func() (any, error) {
+	cached, hit, err := dashboardSnapshotV2Cache.GetOrLoad(c.Request.Context(), cacheKey, func(loadCtx context.Context) (any, error) {
 		return h.buildSnapshotV2Response(
-			c.Request.Context(),
+			loadCtx,
 			startTime,
 			endTime,
 			granularity,
@@ -135,7 +135,7 @@ func (h *DashboardHandler) GetSnapshotV2(c *gin.Context) {
 		)
 	})
 	if err != nil {
-		response.Error(c, 500, err.Error())
+		response.ErrorFrom(c, err)
 		return
 	}
 	if cached.ETag != "" {
@@ -168,7 +168,7 @@ func (h *DashboardHandler) buildSnapshotV2Response(
 	if includeStats {
 		stats, err := h.dashboardService.GetDashboardStats(ctx)
 		if err != nil {
-			return nil, errors.New("failed to get dashboard statistics")
+			return nil, fmt.Errorf("get dashboard statistics: %w", err)
 		}
 		resp.Stats = &dashboardSnapshotV2Stats{
 			DashboardStats: *stats,
@@ -194,7 +194,7 @@ func (h *DashboardHandler) buildSnapshotV2Response(
 			filters.UpstreamModelMismatch,
 		)
 		if err != nil {
-			return nil, errors.New("failed to get usage trend")
+			return nil, fmt.Errorf("get usage trend: %w", err)
 		}
 		resp.Trend = trend
 	}
@@ -216,7 +216,7 @@ func (h *DashboardHandler) buildSnapshotV2Response(
 			filters.UpstreamModelMismatch,
 		)
 		if err != nil {
-			return nil, errors.New("failed to get model statistics")
+			return nil, fmt.Errorf("get model statistics: %w", err)
 		}
 		resp.Models = models
 	}
@@ -237,7 +237,7 @@ func (h *DashboardHandler) buildSnapshotV2Response(
 			filters.UpstreamModelMismatch,
 		)
 		if err != nil {
-			return nil, errors.New("failed to get group statistics")
+			return nil, fmt.Errorf("get group statistics: %w", err)
 		}
 		resp.Groups = groups
 	}
@@ -245,7 +245,7 @@ func (h *DashboardHandler) buildSnapshotV2Response(
 	if includeUsersTrend {
 		usersTrend, _, err := h.getUserUsageTrendCached(ctx, startTime, endTime, granularity, usersTrendLimit, "tokens")
 		if err != nil {
-			return nil, errors.New("failed to get user usage trend")
+			return nil, fmt.Errorf("get user usage trend: %w", err)
 		}
 		resp.UsersTrend = usersTrend
 	}

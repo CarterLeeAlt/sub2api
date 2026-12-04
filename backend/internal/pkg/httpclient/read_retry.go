@@ -17,6 +17,37 @@ import (
 var ErrReadResponseTooLarge = errors.New("read response too large")
 var errInvalidReadResponse = errors.New("read transport returned no response body")
 
+// HTTPStatusError preserves the status of an actual upstream response.
+type HTTPStatusError struct {
+	StatusCode int
+	Err        error
+}
+
+func (e *HTTPStatusError) Error() string {
+	if e.Err != nil {
+		return e.Err.Error()
+	}
+	return fmt.Sprintf("HTTP %d", e.StatusCode)
+}
+
+func (e *HTTPStatusError) Unwrap() error { return e.Err }
+
+// HTTPReadError preserves a received HTTP error status when reading its body fails.
+type HTTPReadError struct {
+	StatusCode int
+	Err        error
+}
+
+func (e *HTTPReadError) Error() string { return e.Err.Error() }
+func (e *HTTPReadError) Unwrap() error { return e.Err }
+
+type singleReadAttemptKey struct{}
+
+// WithSingleReadAttempt keeps the read timeout and disables the immediate retry for an egress probe.
+func WithSingleReadAttempt(ctx context.Context) context.Context {
+	return context.WithValue(ctx, singleReadAttemptKey{}, true)
+}
+
 // RetryRead is opt-in for read-only operations, including read-only POSTs.
 // The callback must consume and close its response. Each of the two attempts
 // has its own deadline within the caller's total budget. Mutations and streams
@@ -32,7 +63,7 @@ func RetryRead(ctx context.Context, attemptTimeout time.Duration, read func(cont
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if attempt == 1 || !retryableRead(status, err) {
+		if attempt == 1 || ctx.Value(singleReadAttemptKey{}) != nil || !retryableRead(status, err) {
 			return err
 		}
 		delay := 200*time.Millisecond + time.Duration(rand.Int64N(int64(200*time.Millisecond)))
@@ -124,6 +155,9 @@ func DoRead(request *http.Request, attemptTimeout time.Duration, maxBytes int64,
 		_ = resp.Body.Close()
 		if maxBytes > 0 && int64(len(body)) > maxBytes {
 			readErr = fmt.Errorf("%w: limit %d bytes", ErrReadResponseTooLarge, maxBytes)
+		}
+		if readErr != nil && resp.StatusCode >= http.StatusMultipleChoices {
+			readErr = &HTTPReadError{StatusCode: resp.StatusCode, Err: readErr}
 		}
 		resp.Body = io.NopCloser(bytes.NewReader(body))
 		return resp.StatusCode, resp.Header, readErr

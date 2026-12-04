@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/lib/pq"
 )
 
 const (
@@ -15,6 +17,8 @@ const (
 	opsCleanupCronStopTimeout  = 3 * time.Second
 	opsCleanupRunTimeout       = 30 * time.Minute
 	opsCleanupHeartbeatTimeout = 2 * time.Second
+	opsDeliveryOrphanAge       = 30 * time.Minute
+	opsDeliveryIdleThreshold   = 5 * time.Minute
 )
 
 type opsCleanupTarget struct {
@@ -163,6 +167,55 @@ func deleteOldDeliveryRows(ctx context.Context, db *sql.DB, cutoff time.Time) er
 		}
 	}
 	return nil
+}
+
+func finishOrphanedDeliveryRows(ctx context.Context, db *sql.DB, now time.Time) error {
+	const noRecentBucket = `NOT EXISTS (
+		SELECT 1 FROM ops_delivery_buckets b WHERE b.id = r.id AND b.bucket >= $2
+	)`
+	const selectBatch = `SELECT ARRAY(
+		SELECT r.id::text FROM ops_delivery_requests r
+		WHERE r.outcome = 'active' AND r.ended_at IS NULL AND r.started_at < $1 AND ` + noRecentBucket + `
+		ORDER BY r.started_at, r.id LIMIT $3 FOR UPDATE SKIP LOCKED
+	)`
+	const finishBatch = `UPDATE ops_delivery_requests r SET
+		outcome = 'failed', incomplete_measurement = true,
+		ended_at = GREATEST(r.started_at, COALESCE(
+			(SELECT MAX(b.bucket) FROM ops_delivery_buckets b WHERE b.id = r.id), r.started_at))
+		WHERE r.id = ANY($1::uuid[]) AND ` + noRecentBucket
+
+	startedBefore := now.Add(-opsDeliveryOrphanAge)
+	recentSince := now.Add(-opsDeliveryIdleThreshold)
+	for {
+		batchCtx, cancel := context.WithTimeout(ctx, opsCleanupBatchTimeout)
+		n, err := func() (int, error) {
+			tx, err := db.BeginTx(batchCtx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+			if err != nil {
+				return 0, err
+			}
+			defer func() { _ = tx.Rollback() }()
+			var ids pq.StringArray
+			if err := tx.QueryRowContext(batchCtx, selectBatch, startedBefore, recentSince, opsCleanupBatchSize).Scan(&ids); err != nil {
+				return 0, err
+			}
+			if len(ids) == 0 {
+				return 0, nil
+			}
+			// The collector updates request rows before writing their buckets in one
+			// transaction. Recheck activity with a fresh snapshot after locking.
+			if _, err := tx.ExecContext(batchCtx, finishBatch, ids, recentSince); err != nil {
+				return 0, err
+			}
+			return len(ids), tx.Commit()
+		}()
+		cancel()
+		if err != nil {
+			return fmt.Errorf("finish orphaned ops delivery requests: %w", err)
+		}
+		if n < opsCleanupBatchSize {
+			return nil
+		}
+	}
 }
 
 // truncateOpsTable 用 TRUNCATE TABLE 清空指定表，先 SELECT COUNT(*) 取得清空前行数用于 heartbeat。

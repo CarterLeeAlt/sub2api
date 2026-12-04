@@ -107,6 +107,60 @@ func (f officialPriceFetcherFunc) FetchOfficialPricing(ctx context.Context, etag
 	return f(ctx, etag)
 }
 
+func TestPlatformPricingBackgroundProbePreservesViewAndManualRefresh(t *testing.T) {
+	logs, restore := captureStructuredLog(t)
+	defer restore()
+	now := time.Now()
+	remote := &pricingProbeTestRemote{}
+	s := newStartupPricingService(t, remote)
+	s.egress.now = func() time.Time { return now }
+	var calls int
+	fetchErr := context.DeadlineExceeded
+	doc := OfficialPricingDocument{Body: []byte(officialPricingFixture), ETag: `"one"`}
+	s.openAIPrices.fetcher = officialPriceFetcherFunc(func(context.Context, string) (OfficialPricingDocument, error) {
+		calls++
+		return doc, fetchErr
+	})
+	check := func() { s.checkOpenAIPriceCatalog(t.Context()) }
+	check()
+	failedView, err := s.PlatformPricing("openai", "gpt-6-astra")
+	require.NoError(t, err)
+	require.Equal(t, "error", failedView.Status)
+	require.Equal(t, 1, calls)
+	require.True(t, logs.ContainsMessageAtLevel("egress_probe_failed", "warn"))
+
+	// The official fault must not block the configured remote hash source.
+	require.NoError(t, s.loadPricingData(s.getPricingFilePath()))
+	remote.hash = s.localHash
+	require.NoError(t, s.syncWithRemote())
+	require.Equal(t, 1, remote.hashCalls)
+	require.Zero(t, remote.downloads)
+	check()
+	view, err := s.PlatformPricing("openai", "gpt-6-astra")
+	require.NoError(t, err)
+	require.Equal(t, failedView.CheckedAt, view.CheckedAt)
+	require.Equal(t, 1, calls)
+
+	fetchErr = nil
+	require.NoError(t, s.RefreshPlatformPricing(t.Context(), "openai"))
+	require.Equal(t, 2, calls)
+	check()
+	require.Equal(t, 2, calls)
+	now = now.Add(10 * time.Minute)
+	doc.Body = []byte("not a pricing document")
+	check()
+	require.Equal(t, 3, calls)
+	require.True(t, logs.ContainsMessageAtLevel("egress_probe_recovered", "info"))
+	require.True(t, logs.ContainsMessage("OpenAI official update failed"), "parse errors retain the existing log")
+	doc = OfficialPricingDocument{NotModified: true}
+	check()
+	view, err = s.PlatformPricing("openai", "gpt-6-astra")
+	require.NoError(t, err)
+	require.Equal(t, 4, calls)
+	require.Equal(t, "ok", view.Status)
+	require.Equal(t, "openai_official", view.Models[0].Source)
+}
+
 func TestPlatformPricingRefreshRecoveryAndIsolation(t *testing.T) {
 	dir := t.TempDir()
 	s := NewPricingService(&config.Config{Pricing: config.PricingConfig{DataDir: dir}}, nil)

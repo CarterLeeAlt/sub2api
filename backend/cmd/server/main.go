@@ -168,6 +168,7 @@ func runMainServer() {
 		}
 	}
 
+	drain := trackHTTPServerRequests(app.Server)
 	// 启动服务器
 	go func() {
 		if err := app.Server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -184,20 +185,18 @@ func runMainServer() {
 
 	log.Println("Shutting down server...")
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(cfg.Server.ShutdownTimeoutSeconds)*time.Second)
 	defer cancel()
 
-	httpStopped := make(chan error, 1)
-	go func() { httpStopped <- app.Server.Shutdown(ctx) }()
+	httpStopped := make(chan struct{})
+	go func() {
+		defer close(httpStopped)
+		drain.shutdown(ctx)
+	}()
 	if err := app.AsyncImage.Stop(ctx); err != nil {
 		log.Printf("Async image shutdown: %v", err)
 	}
-	if err := <-httpStopped; err != nil {
-		log.Printf("Server forced to shutdown: %v", err)
-		if closeErr := app.Server.Close(); closeErr != nil {
-			log.Printf("Server close: %v", closeErr)
-		}
-	}
+	<-httpStopped
 
 	log.Println("Server exited")
 }

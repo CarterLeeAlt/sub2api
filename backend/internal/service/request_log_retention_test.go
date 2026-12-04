@@ -69,7 +69,9 @@ func TestRequestLogRetention_ReadFailureSkipsDeletion(t *testing.T) {
 		settings := newRuntimeSettingRepoStub()
 		settings.values[SettingKeyOpsRuntimeLogConfig] = raw
 		repo := &dashboardAggregationRepoTestStub{}
-		svc := &DashboardAggregationService{repo: repo, settingRepo: settings}
+		svc := NewDashboardAggregationService(repo, nil, nil)
+		t.Cleanup(svc.Stop)
+		svc.settingRepo = settings
 		svc.runScheduledRetention()
 		require.Zero(t, repo.cleanupUsageCalls)
 		require.Zero(t, repo.cleanupDedupCalls)
@@ -77,7 +79,9 @@ func TestRequestLogRetention_ReadFailureSkipsDeletion(t *testing.T) {
 	}
 	settings := newRuntimeSettingRepoStub()
 	settings.getValueFn = func(string) (string, error) { return "", errors.New("database unavailable") }
-	svc := &DashboardAggregationService{repo: &dashboardAggregationRepoTestStub{}, settingRepo: settings}
+	svc := NewDashboardAggregationService(&dashboardAggregationRepoTestStub{}, nil, nil)
+	t.Cleanup(svc.Stop)
+	svc.settingRepo = settings
 	svc.runScheduledRetention()
 	require.Nil(t, svc.lastRetentionCleanup.Load())
 }

@@ -1,15 +1,43 @@
 package admin
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"sync"
 	"time"
 
 	"golang.org/x/sync/singleflight"
 )
+
+const snapshotCacheLoadTimeout = 30 * time.Second
+
+var adminSnapshotLoads = newSnapshotCacheLoads()
+
+type snapshotCacheLoads struct {
+	mu     sync.Mutex
+	ctx    context.Context
+	cancel context.CancelFunc
+	wg     sync.WaitGroup
+}
+
+func newSnapshotCacheLoads() *snapshotCacheLoads {
+	ctx, cancel := context.WithCancel(context.Background())
+	return &snapshotCacheLoads{ctx: ctx, cancel: cancel}
+}
+
+func (l *snapshotCacheLoads) stop() {
+	l.mu.Lock()
+	l.cancel()
+	l.mu.Unlock()
+	l.wg.Wait()
+}
+
+// StopSnapshotCaches cancels shared admin cache loads and waits for them to exit.
+func StopSnapshotCaches() { adminSnapshotLoads.stop() }
 
 type snapshotCacheEntry struct {
 	ETag      string
@@ -22,6 +50,7 @@ type snapshotCache struct {
 	ttl   time.Duration
 	items map[string]snapshotCacheEntry
 	sf    singleflight.Group
+	loads *snapshotCacheLoads
 }
 
 type snapshotCacheLoadResult struct {
@@ -36,6 +65,7 @@ func newSnapshotCache(ttl time.Duration) *snapshotCache {
 	return &snapshotCache{
 		ttl:   ttl,
 		items: make(map[string]snapshotCacheEntry),
+		loads: adminSnapshotLoads,
 	}
 }
 
@@ -53,9 +83,12 @@ func (c *snapshotCache) Get(key string) (snapshotCacheEntry, bool) {
 	}
 	if now.After(entry.ExpiresAt) {
 		c.mu.Lock()
-		delete(c.items, key)
-		c.mu.Unlock()
-		return snapshotCacheEntry{}, false
+		defer c.mu.Unlock()
+		entry, ok = c.items[key]
+		if !ok || now.After(entry.ExpiresAt) {
+			delete(c.items, key)
+			return snapshotCacheEntry{}, false
+		}
 	}
 	return entry, true
 }
@@ -78,7 +111,10 @@ func (c *snapshotCache) Set(key string, payload any) snapshotCacheEntry {
 	return entry
 }
 
-func (c *snapshotCache) GetOrLoad(key string, load func() (any, error)) (snapshotCacheEntry, bool, error) {
+func (c *snapshotCache) GetOrLoad(ctx context.Context, key string, load func(context.Context) (any, error)) (snapshotCacheEntry, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return snapshotCacheEntry{}, false, err
+	}
 	if load == nil {
 		return snapshotCacheEntry{}, false, nil
 	}
@@ -86,31 +122,57 @@ func (c *snapshotCache) GetOrLoad(key string, load func() (any, error)) (snapsho
 		return entry, true, nil
 	}
 	if c == nil || key == "" {
-		payload, err := load()
+		payload, err := load(ctx)
 		if err != nil {
 			return snapshotCacheEntry{}, false, err
 		}
 		return c.Set(key, payload), false, nil
 	}
 
-	value, err, _ := c.sf.Do(key, func() (any, error) {
+	loaded := c.sf.DoChan(key, func() (value any, err error) {
+		// This goroutine runs outside Gin's request recovery middleware.
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				err = fmt.Errorf("snapshot cache loader panicked: %v", recovered)
+			}
+		}()
 		if entry, ok := c.Get(key); ok {
 			return snapshotCacheLoadResult{Entry: entry, Hit: true}, nil
 		}
-		payload, err := load()
+		c.loads.mu.Lock()
+		if err := c.loads.ctx.Err(); err != nil {
+			c.loads.mu.Unlock()
+			return nil, err
+		}
+		c.loads.wg.Add(1)
+		loadCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), snapshotCacheLoadTimeout)
+		stopCancel := context.AfterFunc(c.loads.ctx, cancel)
+		c.loads.mu.Unlock()
+		defer c.loads.wg.Done()
+		defer cancel()
+		defer stopCancel()
+		payload, err := load(loadCtx)
 		if err != nil {
 			return nil, err
 		}
 		return snapshotCacheLoadResult{Entry: c.Set(key, payload), Hit: false}, nil
 	})
-	if err != nil {
-		return snapshotCacheEntry{}, false, err
+	select {
+	case <-ctx.Done():
+		return snapshotCacheEntry{}, false, ctx.Err()
+	case result := <-loaded:
+		if err := ctx.Err(); err != nil {
+			return snapshotCacheEntry{}, false, err
+		}
+		if result.Err != nil {
+			return snapshotCacheEntry{}, false, result.Err
+		}
+		value, ok := result.Val.(snapshotCacheLoadResult)
+		if !ok {
+			return snapshotCacheEntry{}, false, fmt.Errorf("unexpected snapshot load result %T", result.Val)
+		}
+		return value.Entry, value.Hit, nil
 	}
-	result, ok := value.(snapshotCacheLoadResult)
-	if !ok {
-		return snapshotCacheEntry{}, false, nil
-	}
-	return result.Entry, result.Hit, nil
 }
 
 func buildETagFromAny(payload any) string {

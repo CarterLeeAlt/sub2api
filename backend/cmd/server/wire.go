@@ -13,6 +13,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/handler"
+	"github.com/Wei-Shaw/sub2api/internal/handler/admin"
 	"github.com/Wei-Shaw/sub2api/internal/payment"
 	"github.com/Wei-Shaw/sub2api/internal/repository"
 	"github.com/Wei-Shaw/sub2api/internal/securityaudit"
@@ -143,10 +144,16 @@ func provideCleanup(
 	pluginManager *service.PluginManager,
 	imageSettlement *service.ImageTaskSettlementService,
 	contentModeration *service.ContentModerationService,
+	deferredService *service.DeferredService,
+	dashboardAggregationService *service.DashboardAggregationService,
+	timingWheelService *service.TimingWheelService,
 ) func() {
 	return func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
+		if dashboardAggregationService != nil {
+			dashboardAggregationService.Stop()
+		}
 
 		type cleanupStep struct {
 			name string
@@ -156,6 +163,10 @@ func provideCleanup(
 		// Producers may stop concurrently; billing, cache and log consumers drain
 		// in dependency order before infrastructure closes.
 		parallelSteps := []cleanupStep{
+			{"AdminSnapshotCaches", func() error {
+				admin.StopSnapshotCaches()
+				return nil
+			}},
 			{"ContentModerationService", func() error {
 				if contentModeration != nil {
 					contentModeration.Stop()
@@ -489,6 +500,12 @@ func provideCleanup(
 				}
 			}
 			runSequential([]cleanupStep{consumers[name]})
+		}
+		if deferredService != nil {
+			deferredService.Stop()
+		}
+		if timingWheelService != nil {
+			timingWheelService.Stop()
 		}
 		runSequential(infraSteps)
 

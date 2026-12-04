@@ -2,16 +2,55 @@ package admin
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/usagestats"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
+
+type groupUsageSummaryCancelRepo struct {
+	service.UsageLogRepository
+}
+
+func (groupUsageSummaryCancelRepo) GetAllGroupUsageSummary(ctx context.Context, _ time.Time) ([]usagestats.GroupUsageSummary, error) {
+	return nil, ctx.Err()
+}
+
+type groupCapacitySummaryCancelRepo struct {
+	service.GroupRepository
+}
+
+func (groupCapacitySummaryCancelRepo) ListActive(ctx context.Context) ([]service.Group, error) {
+	return nil, ctx.Err()
+}
+
+func TestGroupSummaryRoutesReturn499OnClientDisconnect(t *testing.T) {
+	dashboard := service.NewDashboardService(groupUsageSummaryCancelRepo{}, nil, nil, nil)
+	capacity := service.NewGroupCapacityService(nil, groupCapacitySummaryCancelRepo{}, nil, nil, nil)
+	h := NewGroupHandler(newStubAdminService(), dashboard, capacity)
+	r := gin.New()
+	r.GET("/api/v1/admin/groups/usage-summary", h.GetUsageSummary)
+	r.GET("/api/v1/admin/groups/capacity-summary", h.GetCapacitySummary)
+	for _, path := range []string{"/api/v1/admin/groups/usage-summary", "/api/v1/admin/groups/capacity-summary"} {
+		t.Run(path, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+			res := httptest.NewRecorder()
+			r.ServeHTTP(res, httptest.NewRequestWithContext(ctx, http.MethodGet, path, nil))
+			require.Equal(t, httputil.StatusClientClosedRequest, res.Code)
+			require.Empty(t, res.Body.String())
+		})
+	}
+}
 
 func newSimpleModeGroupRouter(svc *stubAdminService) *gin.Engine {
 	h := NewGroupHandlerWithConfig(svc, nil, nil, &config.Config{RunMode: config.RunModeSimple})

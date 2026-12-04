@@ -353,7 +353,7 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	if err != nil {
 		return nil, err
 	}
-	v := provideCleanup(client, redisClient, opsMetricsCollector, opsAggregationService, opsAlertEvaluatorService, opsCleanupService, opsScheduledReportService, opsSystemLogSink, opsService, opsIngressRejectAggregator, apiKeyService, authCacheInvalidationWorker, schedulerSnapshotService, tokenRefreshService, accountExpiryService, cnProviderBalanceCheckService, openAICodexVersionSyncService, claudeCodeVersionSyncService, proxyExpiryService, subscriptionExpiryService, usageCleanupService, idempotencyCleanupService, pricingService, emailQueueService, billingCacheService, usageRecordWorkerPool, usageBillingLaneCombiner, balanceNotifyService, digestSessionStore, subscriptionService, oAuthService, openAIOAuthService, antigravityOAuthService, grokOAuthService, openAIGatewayService, scheduledTestRunnerService, backupService, paymentOrderExpiryService, channelMonitorRunner, channelMonitorV2Aggregator, userPlatformQuotaUsageFlusher, upstreamBillingProbeService, ollamaCloudUsageService, openAIQuotaSnapshotRefreshService, openAIModelCatalogRefreshService, auditLogService, promptService, pluginManager, imageTaskSettlementService, contentModerationService)
+	v := provideCleanup(client, redisClient, opsMetricsCollector, opsAggregationService, opsAlertEvaluatorService, opsCleanupService, opsScheduledReportService, opsSystemLogSink, opsService, opsIngressRejectAggregator, apiKeyService, authCacheInvalidationWorker, schedulerSnapshotService, tokenRefreshService, accountExpiryService, cnProviderBalanceCheckService, openAICodexVersionSyncService, claudeCodeVersionSyncService, proxyExpiryService, subscriptionExpiryService, usageCleanupService, idempotencyCleanupService, pricingService, emailQueueService, billingCacheService, usageRecordWorkerPool, usageBillingLaneCombiner, balanceNotifyService, digestSessionStore, subscriptionService, oAuthService, openAIOAuthService, antigravityOAuthService, grokOAuthService, openAIGatewayService, scheduledTestRunnerService, backupService, paymentOrderExpiryService, channelMonitorRunner, channelMonitorV2Aggregator, userPlatformQuotaUsageFlusher, upstreamBillingProbeService, ollamaCloudUsageService, openAIQuotaSnapshotRefreshService, openAIModelCatalogRefreshService, auditLogService, promptService, pluginManager, imageTaskSettlementService, contentModerationService, deferredService, dashboardAggregationService, timingWheelService)
 	application := &Application{
 		Server:        httpServer,
 		PromptAudit:   promptService,
@@ -451,10 +451,16 @@ func provideCleanup(
 	pluginManager *service.PluginManager,
 	imageSettlement *service.ImageTaskSettlementService,
 	contentModeration *service.ContentModerationService,
+	deferredService *service.DeferredService,
+	dashboardAggregationService *service.DashboardAggregationService,
+	timingWheelService *service.TimingWheelService,
 ) func() {
 	return func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
+		if dashboardAggregationService != nil {
+			dashboardAggregationService.Stop()
+		}
 
 		type cleanupStep struct {
 			name string
@@ -462,6 +468,10 @@ func provideCleanup(
 		}
 
 		parallelSteps := []cleanupStep{
+			{"AdminSnapshotCaches", func() error {
+				admin.StopSnapshotCaches()
+				return nil
+			}},
 			{"ContentModerationService", func() error {
 				if contentModeration != nil {
 					contentModeration.Stop()
@@ -795,6 +805,12 @@ func provideCleanup(
 				}
 			}
 			runSequential([]cleanupStep{consumers[name]})
+		}
+		if deferredService != nil {
+			deferredService.Stop()
+		}
+		if timingWheelService != nil {
+			timingWheelService.Stop()
 		}
 		runSequential(infraSteps)
 

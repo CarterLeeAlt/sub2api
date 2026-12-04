@@ -144,6 +144,21 @@ func (c *dashboardCacheStub) readLastEntry(t *testing.T) dashboardStatsCacheEntr
 	return entry
 }
 
+func TestDashboardService_CacheReadCancellationSkipsErrorLog(t *testing.T) {
+	for _, readErr := range []error{context.Canceled, errors.New("redis unavailable")} {
+		t.Run(readErr.Error(), func(t *testing.T) {
+			logs, restore := captureStructuredLog(t)
+			defer restore()
+			cache := &dashboardCacheStub{get: func(context.Context) (string, error) { return "", readErr }}
+			svc := NewDashboardService(&usageRepoStub{stats: &usagestats.DashboardStats{TotalUsers: 5}}, nil, cache, nil)
+			stats, err := svc.GetDashboardStats(t.Context())
+			require.NoError(t, err)
+			require.EqualValues(t, 5, stats.TotalUsers)
+			require.Equal(t, readErr != context.Canceled, logs.ContainsMessageAtLevel("failed to read dashboard cache", "error"))
+		})
+	}
+}
+
 func TestDashboardService_CacheHitFresh(t *testing.T) {
 	stats := &usagestats.DashboardStats{
 		TotalUsers:     10,

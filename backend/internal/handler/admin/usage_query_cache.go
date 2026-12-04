@@ -55,8 +55,8 @@ func usageStatsCacheKey(filters usagestats.UsageLogFilters) string {
 // getStatsCached 命中则返回缓存,未命中则回源 usageService 并写缓存。
 func (h *UsageHandler) getStatsCached(ctx context.Context, filters usagestats.UsageLogFilters) (*usagestats.UsageStats, bool, error) {
 	key := usageStatsCacheKey(filters)
-	entry, hit, err := usageStatsCache.GetOrLoad(key, func() (any, error) {
-		return h.usageService.GetStatsWithFilters(ctx, filters)
+	entry, hit, err := usageStatsCache.GetOrLoad(ctx, key, func(loadCtx context.Context) (any, error) {
+		return h.usageService.GetStatsWithFilters(loadCtx, filters)
 	})
 	if err != nil {
 		return nil, hit, err

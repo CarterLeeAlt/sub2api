@@ -25,6 +25,8 @@ type upstreamModelCatalogReader interface {
 	fetchOpenAICodexManifestEntries(context.Context, *Account, *Account) ([]openAICodexManifestModel, []byte, error)
 }
 
+const modelCatalogProbeInterval = 10 * time.Minute
+
 // OpenAIModelCatalogRefreshService owns one serial worker. The database holds due
 // times so restarts and notifications do not reset the upstream request cadence.
 type OpenAIModelCatalogRefreshService struct {
@@ -38,11 +40,13 @@ type OpenAIModelCatalogRefreshService struct {
 	wg                 sync.WaitGroup
 	settings           SettingRepository
 	nextImageSpecFetch time.Time
+	egress             *egressProbeTracker
 }
 
 func NewOpenAIModelCatalogRefreshService(repo AccountModelCatalogRepository, reader upstreamModelCatalogReader, locks LeaderLockCache) *OpenAIModelCatalogRefreshService {
 	ctx, cancel := context.WithCancel(context.Background())
-	return &OpenAIModelCatalogRefreshService{repo: repo, reader: reader, locks: locks, owner: uuid.NewString(), ctx: ctx, cancel: cancel, wake: make(chan struct{}, 1)}
+	return &OpenAIModelCatalogRefreshService{repo: repo, reader: reader, locks: locks, owner: uuid.NewString(), ctx: ctx, cancel: cancel,
+		wake: make(chan struct{}, 1), egress: newEgressProbeTracker("openai_model_catalog", modelCatalogProbeInterval, time.Now)}
 }
 
 func (s *OpenAIModelCatalogRefreshService) Wake() {
@@ -110,7 +114,8 @@ func (s *OpenAIModelCatalogRefreshService) RunOnce(ctx context.Context) error {
 		}
 	}()
 	var afterID int64
-	startedAt := time.Now().UTC()
+	startedAt := s.egress.now().UTC()
+	var savedSuccess bool
 	for {
 		queryCtx, queryCancel := context.WithTimeout(ctx, 10*time.Second)
 		spec := officialImageModels.Load()
@@ -135,11 +140,16 @@ func (s *OpenAIModelCatalogRefreshService) RunOnce(ctx context.Context) error {
 			if !a.SupportsAutomaticModelCatalog() || a.ModelCatalog().Source != "upstream" {
 				continue
 			}
-			if err := s.refresh(ctx, a); err != nil {
+			saved, err := s.refresh(ctx, a)
+			savedSuccess = savedSuccess || saved
+			if err != nil && ctx.Err() == nil {
 				slog.Warn("model_catalog_account_refresh_failed", "account_id", a.ID, "error", err)
 			}
 		}
 		if len(accounts) < 100 {
+			if !savedSuccess {
+				return ctx.Err()
+			}
 			finishCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 			defer cancel()
 			ok, err := s.locks.RenewLeaderLock(finishCtx, key, s.owner, lease)
@@ -149,34 +159,43 @@ func (s *OpenAIModelCatalogRefreshService) RunOnce(ctx context.Context) error {
 			if !ok {
 				return fmt.Errorf("model catalog leadership lost")
 			}
-			return s.repo.FinishModelCatalogRound(finishCtx, startedAt, time.Now().UTC().Add(time.Duration(30+rand.IntN(16))*time.Minute))
+			return s.repo.FinishModelCatalogRound(finishCtx, startedAt, s.egress.now().UTC().Add(time.Duration(30+rand.IntN(16))*time.Minute))
 		}
 	}
 }
 
-func (s *OpenAIModelCatalogRefreshService) refresh(ctx context.Context, a *Account) error {
+func (s *OpenAIModelCatalogRefreshService) refresh(ctx context.Context, a *Account) (savedSuccess bool, err error) {
 	state := a.ModelCatalog()
 	expectedRevision := state.Revision
 	credentials, err := json.Marshal(a.Credentials)
 	if err != nil {
-		return err
+		return false, err
 	}
-	requestCtx, cancel := context.WithTimeout(ctx, 40*time.Second)
 	spec := officialImageModels.Load()
 	var entries []openAICodexManifestModel
 	var fetchErr error
+	var networkFailure bool
 	if state.PendingImageManifest != "" && spec != nil && spec.Lifecycle != nil {
 		fetchErr = json.Unmarshal([]byte(state.PendingImageManifest), &entries)
 	} else {
+		attempt, allowed := s.egress.begin(accountEgressKey(a))
+		if !allowed {
+			return false, nil // Leave the skipped observation and its due time untouched.
+		}
+		requestCtx, cancel := context.WithTimeout(attempt.requestContext(ctx), 40*time.Second)
 		entries, _, fetchErr = s.reader.fetchOpenAICodexManifestEntries(requestCtx, a, a)
+		cancel()
+		networkFailure = attempt.finish(fetchErr)
+		if ctx.Err() != nil {
+			return false, ctx.Err()
+		}
 	}
-	cancel()
 	var models []string
 	var pending bool
 	if fetchErr == nil {
 		models, pending, fetchErr = resolveOAuthCatalogModels(a, entries, spec)
 	}
-	now := time.Now().UTC()
+	now := s.egress.now().UTC()
 	state.AttemptedAt = now.Format(time.RFC3339Nano)
 	state.NextSyncAt = now.Add(time.Duration(30+rand.IntN(16)) * time.Minute).Format(time.RFC3339Nano)
 	models = dedupeAndSortModelIDs(models)
@@ -188,20 +207,18 @@ func (s *OpenAIModelCatalogRefreshService) refresh(ctx context.Context, a *Accou
 		// Temporary failures get a short follow-up; configuration and permanent
 		// client errors retain the normal cadence until the account is corrected.
 		var syncErr *UpstreamModelSyncError
-		var manifestErr *codexModelsManifestUpstreamError
-		var status int
+		status := egressHTTPStatus(fetchErr)
 		permanent := false
 		if errors.As(fetchErr, &syncErr) {
-			status = syncErr.StatusCode
 			permanent = syncErr.Kind == UpstreamModelSyncErrorConfiguration || syncErr.Kind == UpstreamModelSyncErrorUnsupported
-		}
-		if errors.As(fetchErr, &manifestErr) {
-			status = manifestErr.statusCode
 		}
 		if status >= 400 && status < 500 && status != http.StatusRequestTimeout && status != http.StatusTooManyRequests {
 			permanent = true
 		}
-		if !permanent {
+		if networkFailure {
+			state.Error = egressErrorSample(fetchErr)
+			state.NextSyncAt = now.Add(modelCatalogProbeInterval).Format(time.RFC3339Nano)
+		} else if !permanent {
 			state.NextSyncAt = now.Add(2 * time.Minute).Format(time.RFC3339Nano)
 		}
 	} else {
@@ -209,7 +226,7 @@ func (s *OpenAIModelCatalogRefreshService) refresh(ctx context.Context, a *Accou
 		if pending {
 			saved, err := json.Marshal(entries)
 			if err != nil {
-				return err
+				return false, err
 			}
 			state.PendingImageManifest = string(saved)
 		}
@@ -226,9 +243,12 @@ func (s *OpenAIModelCatalogRefreshService) refresh(ctx context.Context, a *Accou
 	}
 	writeCtx, writeCancel := context.WithTimeout(ctx, 5*time.Second)
 	defer writeCancel()
-	_, err = s.repo.SaveModelCatalogObservation(writeCtx, a, expectedRevision, string(credentials), state)
+	saved, err := s.repo.SaveModelCatalogObservation(writeCtx, a, expectedRevision, string(credentials), state)
 	if err != nil {
-		return err
+		return false, err
 	}
-	return fetchErr
+	if networkFailure {
+		return false, nil
+	}
+	return saved && fetchErr == nil, fetchErr
 }

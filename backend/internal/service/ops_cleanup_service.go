@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -55,11 +56,13 @@ type OpsCleanupService struct {
 	// mu 守护 cron 实例切换 + effective 配置切换。
 	// 这里不再用 startOnce/stopOnce，是因为 Reload 需要"停旧 cron 重启新 cron"，
 	// 而 Once 一旦触发就无法再次执行；改为 started/stopped 布尔配合 mu。
-	mu        sync.Mutex
-	cron      *cron.Cron
-	started   bool
-	stopped   bool
-	effective opsCleanupEffectiveConfig
+	mu            sync.Mutex
+	cron          *cron.Cron
+	started       bool
+	stopped       bool
+	effective     opsCleanupEffectiveConfig
+	startupCancel context.CancelFunc
+	startupDone   chan struct{}
 
 	warnNoRedisOnce sync.Once
 }
@@ -108,6 +111,16 @@ func (s *OpsCleanupService) Start() {
 		return
 	}
 	s.started = true
+	ctx, cancel := context.WithTimeout(context.Background(), opsCleanupRunTimeout)
+	s.startupCancel = cancel
+	s.startupDone = make(chan struct{})
+	go func() {
+		defer close(s.startupDone)
+		defer cancel()
+		if err := finishOrphanedDeliveryRows(ctx, s.db, time.Now().UTC()); err != nil && !errors.Is(err, context.Canceled) {
+			logger.LegacyPrintf("service.ops_cleanup", "[OpsCleanup] startup delivery repair failed: %v", err)
+		}
+	}()
 	if err := s.applyScheduleLocked(context.Background()); err != nil {
 		logger.LegacyPrintf("service.ops_cleanup", "[OpsCleanup] not started: %v", err)
 	}
@@ -124,6 +137,10 @@ func (s *OpsCleanupService) Stop() {
 		return
 	}
 	s.stopped = true
+	if s.startupCancel != nil {
+		s.startupCancel()
+		<-s.startupDone
+	}
 	s.stopCronLocked()
 }
 
@@ -325,6 +342,9 @@ func (s *OpsCleanupService) runCleanupOnce(ctx context.Context) (opsCleanupDelet
 
 	effective := s.snapshotEffective()
 	now := time.Now().UTC()
+	if err := finishOrphanedDeliveryRows(ctx, s.db, now); err != nil {
+		return out, err
+	}
 
 	targets := []opsCleanupTarget{
 		{effective.ErrorLogRetentionDays, "ops_error_logs", "created_at", false, &out.errorLogs},

@@ -14,6 +14,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/httpclient"
 	"github.com/imroc/req/v3"
 	"golang.org/x/sync/singleflight"
 )
@@ -314,7 +315,9 @@ func (s *OpenAIQuotaService) QueryUsage(ctx context.Context, accountID int64) (*
 // background sweeps: it coalesces concurrent/sub-15s reads and reuses the
 // persisted reset-credit snapshot when refreshed within the last 10 minutes.
 func (s *OpenAIQuotaService) QueryUsageBackground(ctx context.Context, accountID int64) (*OpenAIQuotaUsage, error) {
-	return s.queryUsageWithOptions(ctx, accountID, true, false, true)
+	attempt, _ := ctx.Value(quotaSnapshotEgressKey{}).(egressProbeAttempt)
+	// A probe observes the exit with a single live WHAM request.
+	return s.queryUsageWithOptions(ctx, accountID, !attempt.probe, attempt.probe, true)
 }
 
 // QueryUsageWindows fetches the authoritative Codex usage windows without the
@@ -429,6 +432,12 @@ func quotaCacheIdentity(identity *Account, chatGPTAccountID string) string {
 func hashOpenAIQuotaAccessToken(accessToken string) string {
 	sum := sha256.Sum256([]byte(accessToken))
 	return hex.EncodeToString(sum[:16])
+}
+
+// quotaReadCredentialKey isolates shared reads without storing the proxy URL.
+func quotaReadCredentialKey(identity *Account, tokenHash, proxyURL string) string {
+	proxyHash := sha256.Sum256([]byte(proxyURL))
+	return fmt.Sprintf("%s|%s|%x", tokenHash, accountEgressKey(identity), proxyHash[:16])
 }
 
 func (s *OpenAIQuotaService) currentResetGen(member string) uint64 {
@@ -728,6 +737,12 @@ func parseFreshCachedResetCredits(extra map[string]any, now time.Time) (*OpenAIR
 	}, fetchedAt, true
 }
 
+// quotaLocalError preserves the cause for callers while distinguishing failures
+// outside the quota HTTP exchange from transport failures at the selected exit.
+type quotaLocalError struct{ error }
+
+func (e quotaLocalError) Unwrap() error { return e.error }
+
 func (s *OpenAIQuotaService) queryUsageWithOptions(
 	ctx context.Context,
 	accountID int64,
@@ -737,11 +752,15 @@ func (s *OpenAIQuotaService) queryUsageWithOptions(
 ) (*OpenAIQuotaUsage, error) {
 	accessToken, chatGPTAccountID, proxyURL, fedRAMP, err := s.prepareUpstreamCall(ctx, accountID)
 	if err != nil {
-		return nil, err
+		return nil, quotaLocalError{err}
 	}
 	identity, err := captureOpenAIQuotaIdentity(ctx, s.accountRepo, accountID, accessToken, chatGPTAccountID, proxyURL, fedRAMP)
 	if err != nil {
-		return nil, err
+		return nil, quotaLocalError{err}
+	}
+	egressAttempt, hasEgressAttempt := ctx.Value(quotaSnapshotEgressKey{}).(egressProbeAttempt)
+	if hasEgressAttempt && accountEgressKey(identity) != egressAttempt.key {
+		return nil, errQuotaEgressDeferred // The account's next sweep will use its current proxy.
 	}
 
 	member := quotaCacheIdentity(identity, chatGPTAccountID)
@@ -753,6 +772,9 @@ func (s *OpenAIQuotaService) queryUsageWithOptions(
 		payload, fetchErr := s.fetchQuotaWindows(ctx, accountID, identity, member, tokenHash, capturedGen, accessToken, chatGPTAccountID, proxyURL, fedRAMP, bypassCoalesce)
 		if fetchErr != nil {
 			return nil, fetchErr
+		}
+		if egressAttempt.probe {
+			return payload, nil
 		}
 		// If a reset completed while the /wham/usage fetch was in flight, never
 		// return the pre-reset sample to callers (which could overwrite post-reset
@@ -769,7 +791,7 @@ func (s *OpenAIQuotaService) queryUsageWithOptions(
 		payload.resetGen = capturedGen
 		payload.creditRedeemedAt, payload.creditWindowsReset, payload.creditResetWindows, err = s.latestQuotaRedemption(ctx, accountID, openAIResetIdentity(fedRAMP, chatGPTAccountID), payload.weeklyIdentity)
 		if err != nil {
-			return nil, fmt.Errorf("read confirmed quota redemption: %w", err)
+			return nil, quotaLocalError{fmt.Errorf("read confirmed quota redemption: %w", err)}
 		}
 		if !includeResetCreditDetails || !s.canUseResetCredits(ctx, accountID) {
 			return payload, nil
@@ -804,7 +826,7 @@ func (s *OpenAIQuotaService) queryUsageWithOptions(
 		}
 		if detailsErr != nil {
 			if ctx.Err() != nil {
-				return nil, ctx.Err()
+				return nil, quotaLocalError{ctx.Err()}
 			}
 			kind := openAIHealthErrorKind(detailsErr)
 			if kind == "auth_invalid" || kind == "auth_refresh_required" {
@@ -847,6 +869,7 @@ func (s *OpenAIQuotaService) fetchQuotaWindows(
 	accessToken, chatGPTAccountID, proxyURL string,
 	fedRAMP, bypassCoalesce bool,
 ) (*OpenAIQuotaUsage, error) {
+	tokenHash = quotaReadCredentialKey(identity, tokenHash, proxyURL)
 	if !bypassCoalesce && member != "" {
 		if cached := s.loadCachedQuotaWindows(member, tokenHash, capturedGen, time.Now().UTC()); cached != nil {
 			return cached, nil
@@ -896,6 +919,7 @@ func (s *OpenAIQuotaService) fetchResetCreditDetails(
 	accessToken, chatGPTAccountID, proxyURL string,
 	fedRAMP, bypassCoalesce bool,
 ) (*openAIRateLimitResetCreditDetails, time.Time, error) {
+	tokenHash = quotaReadCredentialKey(identity, tokenHash, proxyURL)
 	if !bypassCoalesce && member != "" {
 		if cached, observedAt, ok := s.loadCachedResetCreditDetails(member, tokenHash, capturedGen, expectedCount, time.Now().UTC()); ok {
 			return cached, observedAt, nil
@@ -954,17 +978,18 @@ func (s *OpenAIQuotaService) executeQuotaWindowsFetch(
 ) (*OpenAIQuotaUsage, error) {
 	client, err := s.buildQuotaHTTPClient(identity.ID, proxyURL)
 	if err != nil {
-		return nil, infraerrors.Newf(http.StatusBadGateway, "OPENAI_QUOTA_CLIENT_ERROR", "failed to build upstream client: %v", err)
+		return nil, quotaLocalError{infraerrors.Newf(http.StatusBadGateway, "OPENAI_QUOTA_CLIENT_ERROR", "failed to build upstream client: %v", err)}
 	}
 
 	agentIdentity := identity.IsOpenAIAgentIdentity()
+	egressAttempt, _ := ctx.Value(quotaSnapshotEgressKey{}).(egressProbeAttempt)
 
 	var wirePayload openAIQuotaUsageWire
 	for recovered := false; ; {
 		wirePayload = openAIQuotaUsageWire{}
 		quotaHeaders, expectedTaskID, headerErr := s.buildCodexQuotaIdentityHeaders(ctx, identity, accessToken, chatGPTAccountID, fedRAMP)
 		if headerErr != nil {
-			return nil, infraerrors.Newf(http.StatusBadGateway, "OPENAI_QUOTA_AUTH_FAILED", "failed to build upstream authentication: %v", headerErr)
+			return nil, quotaLocalError{infraerrors.Newf(http.StatusBadGateway, "OPENAI_QUOTA_AUTH_FAILED", "failed to build upstream authentication: %v", headerErr)}
 		}
 		queryStarted := time.Now().UTC()
 		resp, err := s.getQuotaResponse(ctx, client, quotaHeaders, chatGPTUsageURL, identity, "quota")
@@ -972,7 +997,7 @@ func (s *OpenAIQuotaService) executeQuotaWindowsFetch(
 			return nil, err
 		}
 		if !resp.IsSuccessState() {
-			if agentIdentity && !recovered && isAgentIdentityTaskInvalidHTTPResponse(resp.StatusCode, []byte(resp.String())) {
+			if agentIdentity && !egressAttempt.probe && !recovered && isAgentIdentityTaskInvalidHTTPResponse(resp.StatusCode, []byte(resp.String())) {
 				recovered = true
 				if err := ensureAgentIdentityTaskForAccount(ctx, s.accountRepo, s.agentIdentityWS, &s.agentIdentityTaskMu, identity, expectedTaskID); err != nil {
 					return nil, infraerrors.Newf(http.StatusBadGateway, "OPENAI_QUOTA_AUTH_FAILED", "agent identity task recovery failed: %v", err)
@@ -982,7 +1007,8 @@ func (s *OpenAIQuotaService) executeQuotaWindowsFetch(
 			status := resp.StatusCode
 			body := truncate(s.redactQuotaErrorBody(ctx, accountID, resp.String()), 240)
 			slog.Warn("openai_quota_query_failed", "account_id", accountID, "status", status, "body", body)
-			return nil, observeOpenAIUpstreamResponse(ctx, s.accountRepo, identity, "quota", status, resp.Bytes())
+			diagnostic := observeOpenAIUpstreamResponse(ctx, s.accountRepo, identity, "quota", status, resp.Bytes())
+			return nil, &httpclient.HTTPStatusError{StatusCode: status, Err: diagnostic}
 		}
 		if err := json.Unmarshal(resp.Bytes(), &wirePayload); err != nil {
 			return nil, infraerrors.New(http.StatusBadGateway, "OPENAI_QUOTA_UPSTREAM_INVALID_RESPONSE", "upstream returned invalid quota JSON").WithCause(err)
@@ -1016,11 +1042,25 @@ func (s *OpenAIQuotaService) getQuotaResponse(ctx context.Context, client *req.C
 		return client.R().SetContext(callCtx).SetRetryCount(0).SetHeaders(headers).Get(endpoint)
 	})
 	if ctx.Err() != nil {
-		return nil, ctx.Err()
+		return nil, quotaLocalError{ctx.Err()}
 	}
 	if err != nil {
-		body, _ := json.Marshal(map[string]any{"error": map[string]string{"message": err.Error()}})
-		return nil, observeOpenAIUpstreamResponse(ctx, s.accountRepo, identity, source, 0, body)
+		if resp != nil && resp.Response != nil && resp.StatusCode >= http.StatusMultipleChoices {
+			status := resp.StatusCode
+			diagnostic := observeOpenAIUpstreamResponse(ctx, s.accountRepo, identity, source, status, resp.Bytes())
+			return nil, &httpclient.HTTPStatusError{StatusCode: status, Err: diagnostic}
+		}
+		message := err.Error()
+		kind, network := classifyEgressNetworkError(err)
+		if network {
+			message = egressErrorSample(err)
+		}
+		body, _ := json.Marshal(map[string]any{"error": map[string]string{"message": message}})
+		diagnostic := observeOpenAIUpstreamResponse(ctx, s.accountRepo, identity, source, 0, body)
+		if network {
+			diagnostic = infraerrors.FromError(diagnostic).WithCause(quotaTransportKind(kind))
+		}
+		return nil, diagnostic
 	}
 	return resp, nil
 }
