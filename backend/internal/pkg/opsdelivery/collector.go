@@ -4,6 +4,7 @@ package opsdelivery
 import (
 	"context"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
 
@@ -191,7 +192,7 @@ func (s *Session) Start(at time.Time, model string) {
 	s.bucket = Bucket{}
 	s.lastAttemptOpen = false
 	s.overflowAttempt = nil
-	s.row = Row{ID: uuid.NewString(), Started: at.UTC(), RequestID: s.requestID, Platform: s.platform, GroupID: s.groupID, Model: model, Outcome: "active", Timing: &Timing{}, UserID: s.row.UserID, APIKeyID: s.row.APIKeyID, AccountID: s.row.AccountID, Stream: s.row.Stream}
+	s.row = Row{ID: uuid.NewString(), Started: at.UTC(), RequestID: s.requestID, Platform: s.platform, GroupID: s.groupID, Model: strings.TrimSpace(model), Outcome: "active", Timing: &Timing{}, UserID: s.row.UserID, APIKeyID: s.row.APIKeyID, AccountID: s.row.AccountID, Stream: s.row.Stream}
 	s.save()
 }
 func (s *Session) Dimensions(platform string, group int64, model string) {
@@ -202,7 +203,7 @@ func (s *Session) Dimensions(platform string, group int64, model string) {
 	defer s.mu.Unlock()
 	s.platform, s.groupID = platform, group
 	s.row.Platform, s.row.GroupID = platform, group
-	if model != "" {
+	if model = strings.TrimSpace(model); model != "" {
 		s.row.Model = model
 	}
 	if s.row.ID != "" {

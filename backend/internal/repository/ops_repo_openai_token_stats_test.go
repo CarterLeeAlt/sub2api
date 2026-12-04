@@ -3,8 +3,12 @@ package repository
 import (
 	"context"
 	"database/sql/driver"
+	"fmt"
+	"regexp"
+	"strings"
 	"testing"
 	"time"
+	"unicode"
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -215,5 +219,51 @@ func TestOpsRepositoryGetOpenAITokenStats_EmptyResult(t *testing.T) {
 	require.Equal(t, 1, resp.Page)
 	require.Equal(t, 20, resp.PageSize)
 
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestOpsRepositoryGetOpenAITokenStats_ExcludesBlankModels(t *testing.T) {
+	// 确认 SQL 空白字符集与 Go strings.TrimSpace（unicode.IsSpace）完全一致。
+	var expectedEscapes strings.Builder
+	for r := rune(0); r <= unicode.MaxRune; r++ {
+		if unicode.IsSpace(r) {
+			fmt.Fprintf(&expectedEscapes, `\u%04x`, r)
+		}
+	}
+	require.Equal(t, `octet_length(btrim(COALESCE(r.model, ''), E'`+expectedEscapes.String()+`')) > 0`, deliveryNonBlankModelPredicate)
+
+	db, mock := newSQLMock(t)
+	repo := &opsRepository{db: db}
+
+	start := time.Date(2026, 1, 3, 0, 0, 0, 0, time.UTC)
+	end := start.Add(time.Hour)
+	filter := &service.OpsOpenAITokenStatsFilter{
+		TimeRange: "1h",
+		StartTime: start,
+		EndTime:   end,
+		TopN:      20,
+	}
+
+	predPattern := regexp.QuoteMeta(deliveryNonBlankModelPredicate)
+	blankFilter := `(?s)started_at >= \$1 AND started_at < \$2 .*` + predPattern + `.*` +
+		`b\.bucket >= \$1 AND b\.bucket < \$2 .*` + predPattern + `.*` +
+		`ended_at >= \$1 AND ended_at < \$2 .*` + predPattern
+
+	mock.ExpectQuery(blankFilter+`.*FROM events GROUP BY model\)\s+SELECT COUNT\(\*\) FROM stats$`).
+		WithArgs(start, end, "", nil).
+		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(int64(1)))
+
+	mock.ExpectQuery(blankFilter+`.*FROM events GROUP BY model\)\s+SELECT\s+model,.*FROM stats\s+ORDER BY request_count DESC, model ASC\s+LIMIT \$5$`).
+		WithArgs(start, end, "", nil, 20).
+		WillReturnRows(sqlmock.NewRows([]string{
+			"model", "request_count", "avg_tokens_per_sec", "avg_first_token_ms",
+			"output", "avg_duration_ms", "requests_with_first_token", "exact_speed", "exact_output",
+		}).AddRow("gpt-6.2-sol", int64(1), 100.0, 500.0, int64(40), int64(1000), int64(1), false, false))
+
+	resp, err := repo.GetOpenAITokenStats(context.Background(), filter)
+	require.NoError(t, err)
+	require.Equal(t, int64(1), resp.Total)
+	require.Len(t, resp.Items, 1)
+	require.Equal(t, "gpt-6.2-sol", resp.Items[0].Model)
 	require.NoError(t, mock.ExpectationsWereMet())
 }

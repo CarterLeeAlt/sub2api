@@ -215,6 +215,30 @@ func TestDeliveryWebSocketTerminalWriteCannotLoseNextTurn(t *testing.T) {
 	require.Nil(t, s.row.Timing.FirstContentMs)
 }
 
+func TestSessionNormalizesWhitespaceModels(t *testing.T) {
+	c := &Collector{rows: map[string]Row{}, buckets: map[bucketKey]Bucket{}}
+	_, s := WithSession(context.Background(), c, "ws-blank-model")
+	s.Start(time.Now(), " \t\n\u00a0\u3000 ")
+	require.Empty(t, s.row.Model)
+	require.Empty(t, c.rows[s.row.ID].Model)
+
+	s.Dimensions("openai", 2, " \t\n\u00a0 ")
+	require.Empty(t, s.row.Model)
+
+	s.Dimensions("openai", 2, " \u00a0gpt-6.2-sol\t\u3000 ")
+	require.Equal(t, "gpt-6.2-sol", s.row.Model)
+	require.Equal(t, "gpt-6.2-sol", c.rows[s.row.ID].Model)
+
+	s.Dimensions("openai", 2, "\u00a0")
+	require.Equal(t, "gpt-6.2-sol", s.row.Model)
+	require.Equal(t, "gpt-6.2-sol", c.rows[s.row.ID].Model)
+
+	_, s2 := WithSession(context.Background(), c, "ws-trimmed-model")
+	s2.Start(time.Now(), "\u00a0 gpt-6.2-sol \t\u3000")
+	require.Equal(t, "gpt-6.2-sol", s2.row.Model)
+	require.Equal(t, "gpt-6.2-sol", c.rows[s2.row.ID].Model)
+}
+
 func TestUpstreamTimingTerminalStates(t *testing.T) {
 	for _, tc := range []struct {
 		name, payload, outcome string

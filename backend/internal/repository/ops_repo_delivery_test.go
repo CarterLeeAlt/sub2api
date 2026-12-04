@@ -310,4 +310,70 @@ CREATE TEMP TABLE ops_error_logs (id bigint,created_at timestamptz,request_id te
 		require.EqualValues(t, 2000, *models.Items[0].AvgFirstTokenMs)
 		require.EqualValues(t, 2, models.Items[0].RequestsWithFirstToken)
 	})
+
+	t.Run("model output stats exclude blank models while delivery window keeps them", func(t *testing.T) {
+		blankGroup := group + 10
+		filter := service.OpsDashboardFilter{StartTime: f.StartTime, EndTime: f.EndTime, Platform: "openai", GroupID: &blankGroup}
+		named := row
+		named.ID = uuid.NewString()
+		named.RequestID = named.ID
+		named.GroupID = blankGroup
+		named.Model = "gpt-6.2-sol"
+		named.Outcome = "completed"
+		named.Counts = opsdelivery.Counts{Chars: 50, UnknownChars: 50}
+
+		emptyModel := named
+		emptyModel.ID = uuid.NewString()
+		emptyModel.RequestID = emptyModel.ID
+		emptyModel.Model = ""
+		emptyModel.Outcome = "cancelled"
+		emptyModel.Counts = opsdelivery.Counts{Chars: 30, UnknownChars: 30}
+		emptyModel.FirstMs = nil
+		emptyModel.SpanMs = nil
+
+		spaceModel := emptyModel
+		spaceModel.ID = uuid.NewString()
+		spaceModel.RequestID = spaceModel.ID
+		spaceModel.Model = "   "
+		spaceModel.Counts = opsdelivery.Counts{}
+
+		mixedWhitespaceModel := spaceModel
+		mixedWhitespaceModel.ID = uuid.NewString()
+		mixedWhitespaceModel.RequestID = mixedWhitespaceModel.ID
+		mixedWhitespaceModel.Model = "\t\n "
+
+		unicodeWhitespaceModel := spaceModel
+		unicodeWhitespaceModel.ID = uuid.NewString()
+		unicodeWhitespaceModel.RequestID = unicodeWhitespaceModel.ID
+		unicodeWhitespaceModel.Model = "\u00a0\u3000"
+		unicodeWhitespaceModel.Counts = opsdelivery.Counts{Chars: 20, UnknownChars: 20}
+
+		testBuckets := []opsdelivery.Bucket{
+			{ID: named.ID, Bucket: start, Counts: opsdelivery.Counts{Chars: 50, UnknownChars: 50}},
+			{ID: emptyModel.ID, Bucket: start, Counts: opsdelivery.Counts{Chars: 30, UnknownChars: 30}},
+			{ID: unicodeWhitespaceModel.ID, Bucket: start, Counts: opsdelivery.Counts{Chars: 20, UnknownChars: 20}},
+		}
+		require.NoError(t, repo.SaveDelivery(ctx, []opsdelivery.Row{named, emptyModel, spaceModel, mixedWhitespaceModel, unicodeWhitespaceModel}, testBuckets, nil))
+
+		window, err := repo.DeliveryWindow(ctx, &filter, false)
+		require.NoError(t, err)
+		require.EqualValues(t, 5, window.Requests)
+		require.EqualValues(t, 4, window.Cancelled)
+		require.EqualValues(t, 100, window.Output)
+
+		models, err := repo.GetOpenAITokenStats(ctx, &service.OpsOpenAITokenStatsFilter{
+			StartTime: filter.StartTime,
+			EndTime:   filter.EndTime,
+			Platform:  filter.Platform,
+			GroupID:   filter.GroupID,
+			TopN:      10,
+		})
+		require.NoError(t, err)
+		require.EqualValues(t, 1, models.Total)
+		require.Len(t, models.Items, 1)
+		require.Equal(t, "gpt-6.2-sol", models.Items[0].Model)
+		require.EqualValues(t, 1, models.Items[0].RequestCount)
+		require.NotNil(t, models.Items[0].Output)
+		require.EqualValues(t, 50, *models.Items[0].Output)
+	})
 }

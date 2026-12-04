@@ -9,6 +9,13 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
+// deliveryNonBlankModelPredicate 与 Go strings.TrimSpace（Unicode White_Space）同口径且与数据库排序规则无关，
+// 仅用于模型输出聚合，排除空串或纯空白模型名。
+const (
+	deliveryNonBlankModelPredicate = `octet_length(btrim(COALESCE(r.model, ''), E'\u0009\u000a\u000b\u000c\u000d\u0020\u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000')) > 0`
+	deliveryModelScope             = deliveryScope + " AND " + deliveryNonBlankModelPredicate + " "
+)
+
 func (r *opsRepository) GetOpenAITokenStats(ctx context.Context, filter *service.OpsOpenAITokenStatsFilter) (*service.OpsOpenAITokenStatsResponse, error) {
 	if r == nil || r.db == nil {
 		return nil, fmt.Errorf("nil ops repository")
@@ -38,17 +45,17 @@ func (r *opsRepository) GetOpenAITokenStats(ctx context.Context, filter *service
 	baseCTE := `
 WITH covered AS (SELECT bucket FROM ops_delivery_coverage WHERE bucket >= $1 AND bucket < $2), events AS (
  SELECT r.model,1 n,0 chars,0 tokens,0 unknown,NULL::float8 first_ms,NULL::float8 duration,NULL::float8 char_rate,NULL::float8 token_rate
- FROM ops_delivery_requests r JOIN covered ON bucket=date_bin('5 seconds',started_at,timestamptz 'epoch') WHERE started_at >= $1 AND started_at < $2 ` + deliveryScope + `
+ FROM ops_delivery_requests r JOIN covered ON bucket=date_bin('5 seconds',started_at,timestamptz 'epoch') WHERE started_at >= $1 AND started_at < $2 ` + deliveryModelScope + `
  UNION ALL
  SELECT r.model,0,b.chars,b.tokens,b.unknown_chars,NULL,NULL,NULL,NULL
- FROM ops_delivery_buckets b JOIN covered USING(bucket) JOIN ops_delivery_requests r ON r.id=b.id WHERE b.bucket >= $1 AND b.bucket < $2 ` + deliveryScope + `
+ FROM ops_delivery_buckets b JOIN covered USING(bucket) JOIN ops_delivery_requests r ON r.id=b.id WHERE b.bucket >= $1 AND b.bucket < $2 ` + deliveryModelScope + `
  UNION ALL
  SELECT r.model,0,0,0,0,
   CASE WHEN ` + deliveryTTFTSample + ` THEN ` + deliveryTTFTValue + ` END,
   ` + deliveryDurationValue + `,
   CASE WHEN ` + deliverySpeedSample + ` THEN (chars-first_chars)*1000.0/span_ms END,
   CASE WHEN ` + deliverySpeedSample + ` AND unknown_chars=0 THEN (tokens-first_tokens)*1000.0/span_ms END
- FROM ops_delivery_requests r JOIN covered ON bucket=date_bin('5 seconds',ended_at,timestamptz 'epoch') WHERE ended_at >= $1 AND ended_at < $2 ` + deliveryScope + `
+ FROM ops_delivery_requests r JOIN covered ON bucket=date_bin('5 seconds',ended_at,timestamptz 'epoch') WHERE ended_at >= $1 AND ended_at < $2 ` + deliveryModelScope + `
 ), stats AS (
  SELECT model,sum(n) request_count,percentile_cont(.5) within group(order by token_rate) token_p50,
   percentile_cont(.5) within group(order by char_rate) char_p50, count(token_rate)>0 AND count(token_rate)=count(char_rate) exact_speed,
