@@ -34,7 +34,12 @@ func TestOfficialImageCatalogSharedHourlyCheck(t *testing.T) {
 	previous := officialImageModels.Swap(nil)
 	defer officialImageModels.Store(previous)
 	now := time.Now().UTC()
-	cache, err := json.Marshal(imageSpecSnapshot{Models: map[string]imageEndpointSupport{"fixture-painter": {Generate: true}}, Lifecycle: &imageModelLifecycle{}, Checked: now.Add(-59 * time.Minute), Updated: now.Add(-24 * time.Hour)})
+	cache, err := json.Marshal(imageSpecSnapshot{
+		Models:    map[string]imageEndpointSupport{"fixture-painter": {Generate: true}},
+		Lifecycle: &imageModelLifecycle{ShutdownDates: map[string]string{}},
+		Checked:   now.Add(-59 * time.Minute),
+		Updated:   now.Add(-24 * time.Hour),
+	})
 	require.NoError(t, err)
 	settings := newCodexVersionSyncSettingRepoStub(map[string]string{imageSpecSetting: string(cache)})
 	for _, leader := range []bool{false, true, true} {
@@ -147,11 +152,26 @@ func TestOfficialImageCatalogResponseCloseFailureRetainsSnapshot(t *testing.T) {
 }
 
 func TestOAuthImageSyncFiltersDeprecationsAndDefaultSnapshots(t *testing.T) {
-	active := []string{"gpt-image-2.5-flare", "gpt-image-2.5-sunburst", "gpt-image-2.6-flare", "gpt-image-2.6-sunburst"}
-	imageIDs := append(append([]string{}, active...), "gpt-image-2.5-flare-2026-09-08", "gpt-image-2.5-sunburst-2026-09-08",
-		"gpt-image-1-mini", "gpt-image-1.5", "chatgpt-image-latest", "gpt-image-2", "gpt-image-2-2026-04-21")
+	now := time.Now().UTC()
+	upcomingDate := now.AddDate(0, 2, 0).Format("Jan 2, 2006")
+	recentPastDate := now.AddDate(0, 0, -4).Format("Jan 2, 2006")
+	olderPastDate := now.AddDate(0, -1, -10).Format("Jan 2, 2006")
+	active := []string{"gpt-image-2", "gpt-image-2.5-flare", "gpt-image-2.5-sunburst", "gpt-image-2.6-flare", "gpt-image-2.6-sunburst"}
+	imageIDs := append(append([]string{}, active...), "gpt-image-2-2026-04-21", "gpt-image-2.5-flare-2026-09-08", "gpt-image-2.5-sunburst-2026-09-08",
+		"gpt-image-1-mini", "gpt-image-1.5", "chatgpt-image-latest")
 	spec := strings.ReplaceAll(fixtureImageSpec, `"fixture-painter"`, `"`+strings.Join(imageIDs, `","`)+`"`)
-	deprecations := fixtureImageDeprecations
+	deprecations := "## Upcoming deprecations\n\n" +
+		"| Shutdown date | Affected model | Status | Recommended replacement |\n" +
+		"| --- | --- | --- | --- |\n" +
+		"| **" + recentPastDate + "** | `gpt-image-1-mini`, `gpt-image-1.5`, `chatgpt-image-latest` | Deprecated | `gpt-image-2.6-flare` |\n" +
+		"| **" + upcomingDate + "** | `gpt-image-2`, `gpt-image-2-2026-04-21`, `fixture-driver` | Deprecated | `gpt-image-2.6-sunburst` |\n\n" +
+		"## Feature and endpoint deprecations\n" +
+		"| Feb 15, 2027 | `gpt-image-2.5-flare` | Deprecated | Test feature notice |\n\n" +
+		"## Past deprecations\n\n" +
+		"| Shutdown date | Affected model or feature | Listed replacement |\n" +
+		"| --- | --- | --- |\n" +
+		"| **" + olderPastDate + "** | `gpt-image-1` | `gpt-image-2.5-flare` |\n" +
+		"| **Jun 13, 2024** Earliest estimate | `gpt-4-0314` | `gpt-4o` |\n"
 	flareSnapshot := "gpt-image-2.5-flare-2026-09-08"
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -164,6 +184,8 @@ func TestOAuthImageSyncFiltersDeprecationsAndDefaultSnapshots(t *testing.T) {
 			_, _ = io.WriteString(w, spec)
 		case "/deprecations.md":
 			_, _ = io.WriteString(w, deprecations)
+		case "/models/gpt-image-2.md":
+			_, _ = io.WriteString(w, "# GPT Image\n\nModel ID: `gpt-image-2`\n\n- Default snapshot: `gpt-image-2-2026-04-21`\n")
 		case "/models/gpt-image-2.5-flare.md":
 			_, _ = fmt.Fprintf(w, "# GPT Image\n\nModel ID: `gpt-image-2.5-flare`\n\n- Default snapshot: `%s`\n", flareSnapshot)
 		case "/models/gpt-image-2.5-sunburst.md":
@@ -174,7 +196,6 @@ func TestOAuthImageSyncFiltersDeprecationsAndDefaultSnapshots(t *testing.T) {
 	}))
 	defer server.Close()
 
-	now := time.Now().UTC()
 	previous := officialImageModels.Swap(nil)
 	defer officialImageModels.Store(previous)
 	oldModels, err := parseOfficialImageModels([]byte(spec))
@@ -191,7 +212,7 @@ func TestOAuthImageSyncFiltersDeprecationsAndDefaultSnapshots(t *testing.T) {
 	require.NotNil(t, first)
 	require.NotNil(t, first.Lifecycle)
 	require.Len(t, settings.syncedWrites(), 1)
-	require.Equal(t, active, first.Lifecycle.filterModelIDs(imageIDs))
+	require.Equal(t, active, first.Lifecycle.filterModelIDs(imageIDs, now))
 
 	account := directImagesTestAccount()
 	account.Credentials["plan_type"] = "team"
@@ -223,14 +244,16 @@ func TestOAuthImageSyncFiltersDeprecationsAndDefaultSnapshots(t *testing.T) {
 	flareSnapshot = "gpt-image-2.5-flare-2026-12-01"
 	next, err := fetchOfficialImageCatalog(t.Context(), server.Client(), server.URL+"/openapi.json", server.URL, *first, now.Add(time.Hour))
 	require.NoError(t, err)
-	require.Contains(t, next.Lifecycle.filterModelIDs(imageIDs), "gpt-image-2.5-flare-2026-09-08")
-	require.Equal(t, []string{"gpt-image-2.5-sunburst-2026-09-08"}, first.Lifecycle.filterModelIDs([]string{"gpt-image-2.5-sunburst-2026-09-08"}))
+	require.Contains(t, next.Lifecycle.filterModelIDs(imageIDs, now.Add(time.Hour)), "gpt-image-2.5-flare-2026-09-08")
+	require.Equal(t, []string{"gpt-image-2.5-sunburst-2026-09-08"}, first.Lifecycle.filterModelIDs([]string{"gpt-image-2.5-sunburst-2026-09-08"}, now))
+	require.Equal(t, []string{"gpt-image-2-2026-04-21"}, first.Lifecycle.filterModelIDs([]string{"gpt-image-2-2026-04-21"}, now))
 
-	deprecations = strings.ReplaceAll(fixtureImageDeprecations, "Affected model", "Rearranged column")
+	originalDeprecations := deprecations
+	deprecations = strings.ReplaceAll(originalDeprecations, "Affected model", "Rearranged column")
 	retained, err := fetchOfficialImageCatalog(t.Context(), server.Client(), server.URL+"/openapi.json", server.URL, *first, now.Add(time.Hour))
 	require.Error(t, err)
 	require.Equal(t, *first, retained)
-	deprecations = fixtureImageDeprecations
+	deprecations = originalDeprecations
 	flareSnapshot = ""
 	retained, err = fetchOfficialImageCatalog(t.Context(), server.Client(), server.URL+"/openapi.json", server.URL, *first, now.Add(time.Hour))
 	require.Error(t, err)
@@ -240,6 +263,195 @@ func TestOAuthImageSyncFiltersDeprecationsAndDefaultSnapshots(t *testing.T) {
 	manual, err = tester.SyncUpstreamModelCatalog(t.Context(), store.saved[0])
 	require.NoError(t, err)
 	require.Equal(t, models, manual.Models)
+}
+
+func TestOfficialImageShutdownDateBoundariesAndUpgrade(t *testing.T) {
+	models := map[string]imageEndpointSupport{
+		"gpt-image-2":                    {Generate: true, Edit: true},
+		"gpt-image-2-2026-04-21":         {Generate: true, Edit: true},
+		"gpt-image-1.5":                  {Generate: true, Edit: true},
+		"gpt-image-1-mini":               {Generate: true, Edit: true},
+		"gpt-image-2.5-flare":            {Generate: true, Edit: true},
+		"gpt-image-2.5-flare-2026-09-08": {Generate: true, Edit: true},
+		"chatgpt-image-latest":           {Generate: true, Edit: true},
+	}
+
+	dates, err := parseOfficialImageDeprecations(fixtureImageDeprecations, models)
+	require.NoError(t, err)
+	require.Equal(t, map[string]string{
+		"gpt-image-1":            "2026-10-23",
+		"gpt-image-1-mini":       "2026-12-01",
+		"gpt-image-1.5":          "2026-12-01",
+		"chatgpt-image-latest":   "2026-12-01",
+		"gpt-image-2":            "2027-02-10",
+		"gpt-image-2-2026-04-21": "2027-02-10",
+	}, dates)
+
+	lifecycle := &imageModelLifecycle{
+		ShutdownDates:    dates,
+		DefaultSnapshots: map[string]string{"gpt-image-2": "gpt-image-2-2026-04-21"},
+	}
+	candidates := []string{"gpt-image-2", "gpt-image-2-2026-04-21", "gpt-image-1.5", "gpt-image-2.5-flare"}
+
+	// Before shutdown date and throughout shutdown date in UTC: still kept (alias deduplicated).
+	for _, ts := range []time.Time{
+		time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC),
+		time.Date(2027, 2, 9, 23, 59, 59, 0, time.UTC),
+		time.Date(2027, 2, 10, 0, 0, 0, 0, time.UTC),
+		time.Date(2027, 2, 10, 23, 59, 59, 0, time.UTC),
+	} {
+		require.Equal(t, []string{"gpt-image-2", "gpt-image-2.5-flare"}, lifecycle.filterModelIDs(candidates, ts), ts)
+		require.Equal(t, []string{"gpt-image-2-2026-04-21"}, lifecycle.filterModelIDs([]string{"gpt-image-2-2026-04-21"}, ts), ts)
+	}
+	// Starting 00:00:00 UTC the next day: filtered out even without re-fetching docs.
+	afterShutdown := time.Date(2027, 2, 11, 0, 0, 0, 0, time.UTC)
+	require.Equal(t, []string{"gpt-image-2.5-flare"}, lifecycle.filterModelIDs(candidates, afterShutdown))
+	require.Empty(t, lifecycle.filterModelIDs([]string{"gpt-image-2-2026-04-21"}, afterShutdown))
+
+	// Reordered columns, escaped pipes in preceding cells, and subheadings inside Past deprecations are handled accurately.
+	reordered := "## Upcoming deprecations\n" +
+		"| Status | Shutdown date | Affected model |\n" +
+		"| --- | :---: | --- |\n" +
+		"| Deprecated \\| planned | February 10, 2027 | `gpt-image-2` |\n\n" +
+		"## Past deprecations\n" +
+		"| Affected model or feature | Shutdown date |\n" +
+		"| --- | --- |\n" +
+		"| `gpt-image-1` | 2026-10-23 |\n\n" +
+		"### Historical notes\n" +
+		"| Affected model | Shutdown date |\n" +
+		"| --- | --- |\n" +
+		"| `gpt-image-2.5-flare` | 2020-01-01 |\n"
+	parsedReordered, err := parseOfficialImageDeprecations(reordered, models)
+	require.NoError(t, err)
+	require.Equal(t, map[string]string{"gpt-image-2": "2027-02-10", "gpt-image-1": "2026-10-23"}, parsedReordered)
+
+	// Tables missing a matching separator row or containing only non-date placeholder rows fail instead of publishing partial data.
+	missingSeparator := "## Upcoming deprecations\n" +
+		"| Shutdown date | Affected model | Status |\n" +
+		"| Section unavailable | N/A | N/A |\n\n" +
+		"## Past deprecations\n" +
+		"| Shutdown date | Affected model or feature |\n" +
+		"| --- | --- |\n" +
+		"| **Oct 23, 2026** | `gpt-image-1` |\n"
+	_, err = parseOfficialImageDeprecations(missingSeparator, models)
+	require.ErrorContains(t, err, `no "Upcoming deprecations" table rows`)
+
+	placeholderOnly := "## Upcoming deprecations\n" +
+		"| Shutdown date | Affected model | Status |\n" +
+		"| --- | --- | --- |\n" +
+		"| Section unavailable | N/A | N/A |\n\n" +
+		"## Past deprecations\n" +
+		"| Shutdown date | Affected model or feature |\n" +
+		"| --- | --- |\n" +
+		"| **Oct 23, 2026** | `gpt-image-1` |\n"
+	_, err = parseOfficialImageDeprecations(placeholderOnly, models)
+	require.ErrorContains(t, err, `no "Upcoming deprecations" table rows`)
+
+	malformedSeparator := "## Upcoming deprecations\n" +
+		"| Shutdown date | Affected model | Status |\n" +
+		"| --- | | --- |\n" +
+		"| **Feb 10, 2027** | `gpt-image-2` | Deprecated |\n\n" +
+		"## Past deprecations\n" +
+		"| Shutdown date | Affected model or feature |\n" +
+		"| --- | --- |\n" +
+		"| **Oct 23, 2026** | `gpt-image-1` |\n"
+	_, err = parseOfficialImageDeprecations(malformedSeparator, models)
+	require.ErrorContains(t, err, `no "Upcoming deprecations" table rows`)
+
+	truncatedImageDateCol := "## Upcoming deprecations\n" +
+		"| Affected model | Status | Shutdown date |\n" +
+		"| --- | --- | --- |\n" +
+		"| `gpt-image-2` | Deprecated |\n" +
+		"| `gpt-5` | Deprecated | **Dec 11, 2026** |\n\n" +
+		"## Past deprecations\n" +
+		"| Shutdown date | Affected model or feature |\n" +
+		"| --- | --- |\n" +
+		"| **Oct 23, 2026** | `gpt-image-1` |\n"
+	_, err = parseOfficialImageDeprecations(truncatedImageDateCol, models)
+	require.ErrorContains(t, err, "invalid shutdown date")
+
+	noteNumberPlaceholder := "## Upcoming deprecations\n" +
+		"| Affected model | Shutdown date |\n" +
+		"| --- | --- |\n" +
+		"| | See note 2 |\n\n" +
+		"## Past deprecations\n" +
+		"| Shutdown date | Affected model or feature |\n" +
+		"| --- | --- |\n" +
+		"| **Oct 23, 2026** | `gpt-image-1` |\n"
+	_, err = parseOfficialImageDeprecations(noteNumberPlaceholder, models)
+	require.ErrorContains(t, err, `no "Upcoming deprecations" table rows`)
+
+	// Invalid or conflicting shutdown dates on image rows fail; non-image annotations are ignored.
+	badImageDate := strings.ReplaceAll(fixtureImageDeprecations, "**Feb 10, 2027**", "**Feb 30, 2027**")
+	_, err = parseOfficialImageDeprecations(badImageDate, models)
+	require.ErrorContains(t, err, "invalid shutdown date")
+
+	conflictDate := fixtureImageDeprecations + "| **Mar 1, 2027** | `gpt-image-2` | `gpt-image-2.6-sunburst` |\n"
+	_, err = parseOfficialImageDeprecations(conflictDate, models)
+	require.ErrorContains(t, err, "conflicting shutdown dates")
+
+	nonImageNote := fixtureImageDeprecations + "| **Jun 13, 2024** Earliest estimate | `gpt-4-0314` | `gpt-4o` |\n"
+	_, err = parseOfficialImageDeprecations(nonImageNote, models)
+	require.NoError(t, err)
+
+	// Legacy boolean lifecycle cache is invalidated before publishing and immediately rebuilt even on HTTP 304.
+	previous := officialImageModels.Swap(nil)
+	defer officialImageModels.Store(previous)
+	fixedNow := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	legacyCache, err := json.Marshal(map[string]any{
+		"models":               models,
+		"lifecycle":            map[string]any{"deprecated": map[string]bool{"gpt-image-2": true}, "default_snapshots": map[string]string{}},
+		"etag":                 `"spec"`,
+		"lifecycle_checked_at": fixedNow.Add(-10 * time.Second),
+		"updated":              fixedNow.Add(-time.Hour),
+	})
+	require.NoError(t, err)
+	settings := newCodexVersionSyncSettingRepoStub(map[string]string{imageSpecSetting: string(legacyCache)})
+
+	// Follower must not publish a legacy lifecycle with nil ShutdownDates.
+	followerLocks := &fakeLeaderLockCache{}
+	_, _ = followerLocks.TryAcquireLeaderLock(t.Context(), "openai:image-catalog:refresh", "other", time.Minute)
+	follower := OpenAIModelCatalogRefreshService{
+		settings: settings, locks: followerLocks, owner: "follower",
+		egress: newEgressProbeTracker("test", time.Minute, func() time.Time { return fixedNow }),
+	}
+	require.NoError(t, follower.refreshImageSpec(t.Context(), nil))
+	require.NotNil(t, officialImageModels.Load())
+	require.Nil(t, officialImageModels.Load().Lifecycle)
+
+	// Leader immediately refreshes despite recent lifecycle_checked_at and rebuilds lifecycle on OpenAPI 304.
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/openapi.json":
+			require.Equal(t, `"spec"`, r.Header.Get("If-None-Match"))
+			w.WriteHeader(http.StatusNotModified)
+		case "/deprecations.md":
+			_, _ = io.WriteString(w, fixtureImageDeprecations)
+		case "/models/gpt-image-2.md":
+			_, _ = io.WriteString(w, "# GPT Image\n\nModel ID: `gpt-image-2`\n\n- Default snapshot: `gpt-image-2-2026-04-21`\n")
+		case "/models/gpt-image-2.5-flare.md":
+			_, _ = io.WriteString(w, "# GPT Image\n\nModel ID: `gpt-image-2.5-flare`\n\n- Default snapshot: `gpt-image-2.5-flare-2026-09-08`\n")
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	leader := OpenAIModelCatalogRefreshService{
+		settings: settings, locks: &fakeLeaderLockCache{}, owner: "leader",
+		egress: newEgressProbeTracker("test", time.Minute, func() time.Time { return fixedNow }),
+	}
+	require.NoError(t, leader.refreshImageSpec(t.Context(), func(ctx context.Context, prev imageSpecSnapshot, ts time.Time) (imageSpecSnapshot, error) {
+		require.Nil(t, prev.Lifecycle)
+		require.True(t, prev.Checked.IsZero())
+		return fetchOfficialImageCatalog(ctx, server.Client(), server.URL+"/openapi.json", server.URL, prev, ts)
+	}))
+	rebuilt := officialImageModels.Load()
+	require.NotNil(t, rebuilt)
+	require.NotNil(t, rebuilt.Lifecycle)
+	require.Equal(t, "2027-02-10", rebuilt.Lifecycle.ShutdownDates["gpt-image-2"])
+	require.Equal(t, "gpt-image-2-2026-04-21", rebuilt.Lifecycle.DefaultSnapshots["gpt-image-2"])
+	require.Equal(t, []string{"gpt-image-2", "gpt-image-2.5-flare"}, rebuilt.Lifecycle.filterModelIDs(candidates, fixedNow))
 }
 
 func TestOAuthSyncListsOfficialImageModelsWithoutGeneratingImages(t *testing.T) {

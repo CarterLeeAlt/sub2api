@@ -192,10 +192,10 @@ func (s *OpenAIModelCatalogRefreshService) refresh(ctx context.Context, a *Accou
 	}
 	var models []string
 	var pending bool
-	if fetchErr == nil {
-		models, pending, fetchErr = resolveOAuthCatalogModels(a, entries, spec)
-	}
 	now := s.egress.now().UTC()
+	if fetchErr == nil {
+		models, pending, fetchErr = resolveOAuthCatalogModels(a, entries, spec, now)
+	}
 	state.AttemptedAt = now.Format(time.RFC3339Nano)
 	state.NextSyncAt = now.Add(time.Duration(30+rand.IntN(16)) * time.Minute).Format(time.RFC3339Nano)
 	models = dedupeAndSortModelIDs(models)

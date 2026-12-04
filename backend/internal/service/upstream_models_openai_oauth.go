@@ -47,7 +47,7 @@ func (s *AccountTestService) fetchOpenAIOAuthUpstreamModels(ctx context.Context,
 	if resolvedOwner != nil {
 		owner = resolvedOwner
 	}
-	models, _, err := resolveOAuthCatalogModels(owner, entries, officialImageModels.Load())
+	models, _, err := resolveOAuthCatalogModels(owner, entries, officialImageModels.Load(), time.Now().UTC())
 	return models, body, err
 }
 
@@ -179,7 +179,7 @@ func (s *AccountTestService) fetchOpenAICodexManifestEntriesWithIdentity(ctx con
 	return manifestModels, body, credentialAccount, nil
 }
 
-func resolveOAuthCatalogModels(account *Account, manifestModels []openAICodexManifestModel, spec *imageSpecSnapshot) ([]string, bool, error) {
+func resolveOAuthCatalogModels(account *Account, manifestModels []openAICodexManifestModel, spec *imageSpecSnapshot, now time.Time) ([]string, bool, error) {
 	models := openAICodexManifestModelIDs(manifestModels)
 	if len(models) == 0 {
 		return nil, false, newUpstreamModelSyncUpstreamError("Upstream returned no supported models", nil)
@@ -214,7 +214,7 @@ func resolveOAuthCatalogModels(account *Account, manifestModels []openAICodexMan
 			}
 		}
 	}
-	models = spec.Lifecycle.filterModelIDs(models)
+	models = spec.Lifecycle.filterModelIDs(models, now)
 	if len(models) == 0 {
 		return nil, false, newUpstreamModelSyncUpstreamError("Upstream returned no supported models", nil)
 	}

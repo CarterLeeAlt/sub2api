@@ -144,12 +144,19 @@ func (s *OpenAIModelCatalogRefreshService) refreshImageSpec(ctx context.Context,
 		if err = json.Unmarshal([]byte(raw), &snapshot); err != nil {
 			return err
 		}
+		if snapshot.Lifecycle != nil && snapshot.Lifecycle.ShutdownDates == nil {
+			snapshot.Lifecycle = nil
+			snapshot.Checked = time.Time{}
+		}
 		if len(snapshot.Models) > 0 {
 			copy := snapshot
 			officialImageModels.Store(&copy)
 		}
 	}
 	now := time.Now().UTC()
+	if s.egress != nil {
+		now = s.egress.now().UTC()
+	}
 	interval := time.Hour
 	if snapshot.Lifecycle == nil {
 		interval = time.Minute
