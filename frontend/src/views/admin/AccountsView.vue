@@ -1681,12 +1681,23 @@ function getSubscriptionBadgeProps(row: AccountListItem) {
 const workspaceRoleClasses = {
   owner: 'bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300',
   admin: 'bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-300',
-  member: 'bg-gray-100 text-gray-600 dark:bg-gray-700/60 dark:text-gray-300'
+  member: 'bg-sky-50 text-sky-700 ring-1 ring-inset ring-sky-200/80 dark:bg-sky-900/30 dark:text-sky-300 dark:ring-sky-700/50',
+  unknown: 'bg-gray-100 text-gray-600 dark:bg-gray-700/60 dark:text-gray-300',
+  pat: 'bg-gray-50 text-gray-500 ring-1 ring-inset ring-gray-300/80 dark:bg-gray-800/60 dark:text-gray-400 dark:ring-gray-600/60'
 }
 const workspaceRoleBadges = computed(() => {
   const badges: Record<number, { label: string; title: string; className: string }> = {}
   for (const row of accounts.value) {
     if (row.platform !== 'openai' || row.type !== 'oauth') continue
+    const authMode = (getOpenAIAuthMode(row) || '').trim().toLowerCase().replace(/[\s_-]+/g, '')
+    if (authMode === 'personalaccesstoken') {
+      badges[row.id] = {
+        label: t('admin.accounts.workspaceRole.pat'),
+        title: t('admin.accounts.workspaceRole.patDescription'),
+        className: workspaceRoleClasses.pat
+      }
+      continue
+    }
     const isShadow = row.parent_account_id != null
     const structure = isShadow ? row.parent_workspace_structure : row.credentials?.workspace_structure
     const rawRole = isShadow ? row.parent_workspace_role : row.credentials?.workspace_role
@@ -1696,7 +1707,7 @@ const workspaceRoleBadges = computed(() => {
     badges[row.id] = {
       label: role === 'unknown' ? rawRole.trim() : t(`admin.accounts.workspaceRole.${role}`),
       title: t('admin.accounts.workspaceRole.description', { role: rawRole }),
-      className: workspaceRoleClasses[role === 'unknown' ? 'member' : role]
+      className: workspaceRoleClasses[role]
     }
   }
   return badges

@@ -260,7 +260,9 @@ export default {
         owner: 'Owner',
         admin: 'Admin',
         member: 'Member',
-        description: '工作区角色（account_user_role）：{role}'
+        pat: 'N/A',
+        description: '工作区角色（account_user_role）：{role}',
+        patDescription: 'PAT 个人访问令牌不支持查询 ChatGPT 工作区角色'
       },
       // 容量状态提示
       capacity: {
