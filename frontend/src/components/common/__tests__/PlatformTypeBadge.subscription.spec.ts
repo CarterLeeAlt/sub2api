@@ -36,12 +36,13 @@ afterEach(() => {
 })
 
 describe('PlatformTypeBadge subscription expiration', () => {
-  it('shows a single Singapore date and time with a localized accuracy chip', () => {
+  it('shows a single Singapore date and time colored by accuracy without a trailing chip', () => {
     const badge = mountBadge({ subscriptionExpiresSource: 'subscriptions_active_until' })
     const trigger = badge.get('button')
-    expect(trigger.findAll('span:not([hidden])').map(span => span.text())).toEqual(['到期 2026-12-31 02:13:12', '精准'])
-    expect(trigger.classes()).toEqual(expect.arrayContaining(['whitespace-nowrap', 'tabular-nums']))
+    expect(trigger.findAll('span:not([hidden])').map(span => span.text())).toEqual(['到期 2026-12-31 02:13:12'])
+    expect(trigger.classes()).toEqual(expect.arrayContaining(['whitespace-nowrap', 'tabular-nums', 'text-emerald-600', 'dark:text-emerald-400']))
     expect(trigger.text()).not.toContain('UTC+8')
+    expect(trigger.text()).not.toContain('精准')
     expect(badge.findComponent(FloatingTooltip).exists()).toBe(true)
   })
 
@@ -99,16 +100,17 @@ describe('PlatformTypeBadge subscription expiration', () => {
   })
 
   it.each([
-    ['subscriptions_active_until', '精准', 'bg-emerald-100', '订阅账单的有效截止时间'],
-    ['entitlement_renews_at', '较准', 'bg-blue-100', '来自权益记录的续费或取消时间（通常与账单时间一致）'],
-    ['entitlement_expires_at', '约值', 'bg-amber-100', '权益记录的到期时间'],
-    ['', '约值', 'bg-amber-100', '未记录可识别的时间来源'],
-    [undefined, '约值', 'bg-amber-100', '未记录可识别的时间来源'],
-    ['id_token_active_until', '参考', 'bg-gray-100', '登录令牌的订阅有效期']
-  ])('shows the accuracy and source description for %j', async (source, label, color, description) => {
+    ['subscriptions_active_until', '精准', 'text-emerald-600', 'dark:text-emerald-400', '订阅账单的有效截止时间'],
+    ['entitlement_renews_at', '较准', 'text-blue-600', 'dark:text-blue-400', '来自权益记录的续费或取消时间（通常与账单时间一致）'],
+    ['entitlement_expires_at', '约值', 'text-amber-600', 'dark:text-amber-400', '权益记录的到期时间'],
+    ['', '约值', 'text-amber-600', 'dark:text-amber-400', '未记录可识别的时间来源'],
+    [undefined, '约值', 'text-amber-600', 'dark:text-amber-400', '未记录可识别的时间来源'],
+    ['id_token_active_until', '参考', 'text-gray-500', 'dark:text-gray-400', '登录令牌的订阅有效期']
+  ])('colors the expiration line and shows tooltip accuracy details for %j', async (source, label, lightColor, darkColor, description) => {
     const badge = mountBadge({ subscriptionExpiresSource: source })
     const trigger = badge.get('button')
-    expect(trigger.get(`.${color}`).text()).toBe(label)
+    expect(trigger.text()).toBe('到期 2026-12-31 02:13:12')
+    expect(trigger.classes()).toEqual(expect.arrayContaining([lightColor, darkColor]))
 
     await hover(trigger)
     expect(tooltip().text()).toContain(`准确度 / 来源说明：${label} · `)
@@ -117,14 +119,15 @@ describe('PlatformTypeBadge subscription expiration', () => {
 
   it.each(['failed', 'cf_blocked', 'rate_limited'])('marks an expiration as needing a check after %s, only once it is past', async status => {
     const badge = mountBadge({ subscriptionExpiresSource: 'subscriptions_active_until', subscriptionCheckStatus: status })
-    expect(badge.get('button').text()).toContain('精准')
+    expect(badge.get('button').classes()).toContain('text-emerald-600')
 
     await badge.setProps({ now: Date.parse(expiresAt) })
-    expect(badge.get('button').text()).toContain('精准')
+    expect(badge.get('button').classes()).toContain('text-emerald-600')
 
     await badge.setProps({ now: afterExpiry })
     const trigger = badge.get('button')
-    expect(trigger.get('.bg-red-100').text()).toBe('待核对')
+    expect(trigger.text()).toBe('到期 2026-12-31 02:13:12')
+    expect(trigger.classes()).toEqual(expect.arrayContaining(['text-red-600', 'dark:text-red-400']))
     await hover(trigger)
     expect(tooltip().text()).toContain('待核对 · 来自订阅账单的有效截止时间。记录的时间已过')
   })
@@ -136,16 +139,16 @@ describe('PlatformTypeBadge subscription expiration', () => {
       subscriptionCheckStatus: 'ok',
       subscriptionCheckedAt: '2026-12-30T18:13:11Z'
     })
-    expect(badge.get('button').text()).toContain('待核对')
+    expect(badge.get('button').classes()).toContain('text-red-600')
 
     await badge.setProps({ subscriptionCheckedAt: expiresAt })
-    expect(badge.get('button').text()).toContain('较准')
+    expect(badge.get('button').classes()).toContain('text-blue-600')
 
     await badge.setProps({ subscriptionCheckedAt: undefined, subscriptionCheckStatus: undefined })
-    expect(badge.get('button').text()).toContain('待核对')
+    expect(badge.get('button').classes()).toContain('text-red-600')
 
     await badge.setProps({ subscriptionCheckedAt: undefined, subscriptionCheckStatus: 'deactivated' })
-    expect(badge.get('button').text()).toContain('较准')
+    expect(badge.get('button').classes()).toContain('text-blue-600')
   })
 
   it('supports hover, focus, click and dismissal through FloatingTooltip', async () => {
@@ -184,6 +187,7 @@ describe('PlatformTypeBadge subscription expiration', () => {
     const badge = mountBadge({ platform: 'grok', planType: 'supergrok', subscriptionExpiresSource: 'id_token_active_until' })
     const trigger = badge.get('button')
     expect(trigger.text()).toBe('到期 2026-12-31 02:13:12')
+    expect(trigger.classes()).toEqual(expect.arrayContaining(['text-gray-600', 'dark:text-gray-400']))
 
     await hover(trigger)
     expect(tooltip().text()).not.toContain('准确度 / 来源说明')

@@ -62,11 +62,13 @@
       <button
         type="button"
         :aria-describedby="subscriptionTooltipVisible ? subscriptionTooltipId : undefined"
-        class="inline-flex items-center gap-1 whitespace-nowrap rounded pl-0.5 text-[10px] leading-tight text-gray-600 tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500/30 dark:text-gray-400"
+        :class="[
+          'inline-flex items-center whitespace-nowrap rounded pl-0.5 text-[10px] leading-tight tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500/30',
+          accuracy ? accuracyTextClasses[accuracy] : 'text-gray-600 dark:text-gray-400'
+        ]"
         @click="keepSubscriptionTooltipOpen"
       >
         <span>{{ t('admin.accounts.subscriptionExpires') }} {{ singaporeExpiration || expiration.originalTime }}</span>
-        <span v-if="accuracy" class="rounded px-1 py-0.5" :class="accuracyClasses[accuracy]">{{ accuracyLabel }}</span>
       </button>
       <FloatingTooltip
         :id="subscriptionTooltipId"
@@ -318,12 +320,12 @@ function keepSubscriptionTooltipOpen(event: MouseEvent) {
   // A pointer click can focus the button first and already open the tooltip.
   if (subscriptionTooltipVisible.value) event.stopPropagation()
 }
-const accuracyClasses = {
-  exact: 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300',
-  likely: 'bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-300',
-  approximate: 'bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300',
-  reference: 'bg-gray-100 text-gray-600 dark:bg-gray-700/60 dark:text-gray-300',
-  needsCheck: 'bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-300'
+const accuracyTextClasses = {
+  exact: 'text-emerald-600 dark:text-emerald-400',
+  likely: 'text-blue-600 dark:text-blue-400',
+  approximate: 'text-amber-600 dark:text-amber-400',
+  reference: 'text-gray-500 dark:text-gray-400',
+  needsCheck: 'text-red-600 dark:text-red-400'
 }
 const expiration = computed(() => {
   if (!normalizedPlanType.value || ['free', 'basic', 'xbasic'].includes(normalizedPlanType.value)) return null
