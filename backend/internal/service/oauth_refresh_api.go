@@ -479,6 +479,9 @@ func (api *OAuthRefreshAPI) refreshWithOptions(
 	if held, ok := heldOAuthRefreshLockFromContext(ctx, cacheKey); ok {
 		if held.upstreamCtx != nil {
 			upstreamCtx = held.upstreamCtx
+			if isForceOpenAISubscriptionSync(ctx) {
+				upstreamCtx = WithForceOpenAISubscriptionSync(upstreamCtx)
+			}
 		}
 		if held.baselineAccount != nil {
 			baselineAccount = held.baselineAccount
@@ -784,15 +787,39 @@ func persistOpenAIRefreshCredentials(parent context.Context, repo AccountReposit
 		// Reapply only this refresh's credential changes to the newest snapshot.
 		expected = snapshotOAuthRefreshAccount(current)
 		replacement = shallowCopyMap(current.Credentials)
+		// A rebase must not turn an unchanged check time into a new observation
+		// or attach a failure to a schedule it never observed; a subject switch
+		// must never preserve the prior workspace/user's subscription metadata.
+		subjectChanged := OpenAIAccountSubjectChanged(attempted.Credentials, credentials)
+		checkedAt := (&Account{Credentials: credentials}).GetCredential("subscription_checked_at")
+		preserveSubscription := !subjectChanged &&
+			(!validOpenAISubscriptionTime(checkedAt) || checkedAt == attempted.GetCredential("subscription_checked_at")) &&
+			!reflect.DeepEqual(current.Credentials["subscription_next_check_at"], attempted.Credentials["subscription_next_check_at"])
 		for key, value := range credentials {
+			if IsOpenAISubscriptionCredentialKey(key) {
+				if !preserveSubscription {
+					replacement[key] = value
+				}
+				continue
+			}
 			previous, exists := attempted.Credentials[key]
 			if !exists || !reflect.DeepEqual(previous, value) {
 				replacement[key] = value
 			}
 		}
 		for key := range attempted.Credentials {
+			if IsOpenAISubscriptionCredentialKey(key) {
+				continue
+			}
 			if _, exists := credentials[key]; !exists {
 				delete(replacement, key)
+			}
+		}
+		if !preserveSubscription {
+			for _, key := range OpenAISubscriptionCredentialKeys() {
+				if _, exists := credentials[key]; !exists {
+					delete(replacement, key)
+				}
 			}
 		}
 	}

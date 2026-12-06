@@ -6,6 +6,7 @@ import AccountActionMenu from '@/components/admin/account/AccountActionMenu.vue'
 import PlatformTypeBadge from '@/components/common/PlatformTypeBadge.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import HelpTooltip from '@/components/common/HelpTooltip.vue'
+import accountMessages from '@/i18n/locales/zh/admin/accounts'
 
 // 外审 F2:AccountActionMenu emit 'create-spark-shadow',但 AccountsView 此前未监听,
 // 导致按钮点击无效。本测试通过真实组件引用 emit 该事件,断言父页面接线调用 API。
@@ -17,6 +18,7 @@ const {
   getAllGroups,
   duplicateAccount,
   createSparkShadow,
+  refreshCredentials,
   showSuccess,
   showError
 } = vi.hoisted(() => ({
@@ -27,6 +29,7 @@ const {
   getAllGroups: vi.fn(),
   duplicateAccount: vi.fn(),
   createSparkShadow: vi.fn(),
+  refreshCredentials: vi.fn(),
   showSuccess: vi.fn(),
   showError: vi.fn()
 }))
@@ -38,8 +41,9 @@ vi.mock('@/api/admin', () => ({
       listWithEtag,
       getBatchTodayStats,
       duplicate: duplicateAccount,
-      getUpstreamBillingProbeSettings: vi.fn().mockResolvedValue({ enabled: true, interval_minutes: 30 }),
+      getUpstreamBillingProbeSettings: vi.fn(async () => ({ enabled: true, interval_minutes: 30 })),
       createSparkShadow,
+      refreshCredentials,
       delete: vi.fn(),
       batchClearError: vi.fn(),
       batchRefresh: vi.fn(),
@@ -62,7 +66,13 @@ vi.mock('vue-i18n', async () => {
   const actual = await vi.importActual<typeof import('vue-i18n')>('vue-i18n')
   return {
     ...actual,
-    useI18n: () => ({ t: (key: string) => key })
+    useI18n: () => ({
+      t: (key: string, params?: { role: string }) => {
+        const roles = accountMessages.accounts.workspaceRole
+        const roleKey = key.replace('admin.accounts.workspaceRole.', '') as keyof typeof roles
+        return roles[roleKey]?.replace('{role}', params?.role ?? '') ?? key
+      }
+    })
   }
 })
 
@@ -286,7 +296,18 @@ describe('admin AccountsView — 账号行展示', () => {
       parent_plan_type: 'plus',
       parent_privacy_mode: 'false',
       parent_subscription_expires_at: '2027-01-01T00:00:00Z',
+      parent_subscription_expires_source: 'subscriptions_active_until',
+      parent_subscription_will_renew: false,
+      parent_subscription_checked_at: '2026-12-31T00:00:00Z',
+      parent_subscription_check_status: 'ok',
       parent_chatgpt_account_id: 'chatgpt-abc123',
+      credentials: {
+        subscription_expires_at: '2025-01-01T00:00:00Z',
+        subscription_expires_source: 'id_token_active_until',
+        subscription_will_renew: true,
+        subscription_checked_at: '2025-01-01T00:00:00Z',
+        subscription_check_status: 'failed'
+      }
     }
 
     listAccounts.mockResolvedValue({ items: [shadowAccount], total: 1, page: 1, page_size: 20, pages: 1 })
@@ -302,7 +323,93 @@ describe('admin AccountsView — 账号行展示', () => {
     expect(badge.exists()).toBe(true)
     expect(badge.props('planType')).toBe('plus')
     expect(badge.props('privacyMode')).toBe('false')
-    expect(badge.props('subscriptionExpiresAt')).toBe('2027-01-01T00:00:00Z')
+    expect(badge.props()).toMatchObject({
+      subscriptionExpiresAt: '2027-01-01T00:00:00Z',
+      subscriptionExpiresSource: 'subscriptions_active_until',
+      subscriptionWillRenew: false,
+      subscriptionCheckedAt: '2026-12-31T00:00:00Z',
+      subscriptionCheckStatus: 'ok'
+    })
+
+    wrapper.unmount()
+  })
+
+  it('reads all subscription fields from the same account, including date fallback and missing shadow metadata', async () => {
+    const localCredentials = {
+      subscription_expires_at: '2027-01-01T00:00:00+05:30',
+      subscription_expires_source: 'entitlement_renews_at',
+      subscription_will_renew: false,
+      subscription_checked_at: '2026-12-30T00:00:00Z',
+      subscription_check_status: 'ok'
+    }
+    const account = {
+      name: 'account', platform: 'openai', type: 'oauth', credentials: localCredentials,
+      parent_subscription_expires_at: '2027-02-01T00:00:00Z'
+    }
+    const items = [
+      { ...account, id: 101 },
+      { ...account, id: 102, credentials: { ...localCredentials, subscription_expires_at: '' }, parent_subscription_check_status: 'cf_blocked' },
+      { ...account, id: 103, parent_account_id: 1, parent_subscription_expires_at: undefined }
+    ]
+    listAccounts.mockResolvedValue({ items, total: items.length, page: 1, page_size: 20, pages: 1 })
+
+    const wrapper = mountViewWithRow()
+    await flushPromises()
+    const [local, fallback, shadow] = wrapper.findAllComponents(PlatformTypeBadge)
+
+    expect(local.props()).toMatchObject({
+      subscriptionExpiresAt: localCredentials.subscription_expires_at,
+      subscriptionExpiresSource: localCredentials.subscription_expires_source,
+      subscriptionWillRenew: false,
+      subscriptionCheckedAt: localCredentials.subscription_checked_at,
+      subscriptionCheckStatus: 'ok'
+    })
+    expect(fallback.props()).toMatchObject({
+      subscriptionExpiresAt: account.parent_subscription_expires_at,
+      subscriptionExpiresSource: undefined,
+      subscriptionWillRenew: undefined,
+      subscriptionCheckedAt: undefined,
+      subscriptionCheckStatus: 'cf_blocked'
+    })
+    expect(shadow.props()).toMatchObject({
+      subscriptionExpiresAt: undefined,
+      subscriptionExpiresSource: undefined,
+      subscriptionWillRenew: undefined,
+      subscriptionCheckedAt: undefined,
+      subscriptionCheckStatus: undefined
+    })
+
+    wrapper.unmount()
+  })
+
+  it('places distinct workspace role badges below the email on OpenAI OAuth workspace rows', async () => {
+    const account = { name: 'account', platform: 'openai', type: 'oauth' }
+    const workspace = { workspace_structure: 'workspace' }
+    const items = [
+      { ...account, id: 101, credentials: { ...workspace, email: 'owner@example.com', workspace_role: 'account-owner' } },
+      { ...account, id: 102, credentials: { ...workspace, email: 'admin@example.com', workspace_role: 'admin' } },
+      { ...account, id: 103, parent_account_id: 101, parent_email: 'shadow@example.com', parent_workspace_structure: 'workspace', parent_workspace_role: 'standard-user', credentials: { ...workspace, workspace_role: 'owner' } },
+      { ...account, id: 104, credentials: { ...workspace, email: 'unknown@example.com', workspace_role: 'account-billing-manager' } },
+      { ...account, id: 105, credentials: { email: 'personal@example.com', workspace_structure: 'personal', workspace_role: 'owner' } },
+      { ...account, id: 106, credentials: { ...workspace, email: 'blank@example.com', workspace_role: ' ' } },
+      { ...account, id: 107, type: 'apikey', credentials: { ...workspace, email: 'key@example.com', workspace_role: 'owner' } },
+      { ...account, id: 108, platform: 'grok', credentials: { ...workspace, email: 'grok@example.com', workspace_role: 'owner' } }
+    ]
+    listAccounts.mockResolvedValue({ items, total: items.length, page: 1, page_size: 20, pages: 1 })
+
+    const wrapper = mountViewWithRow()
+    await flushPromises()
+
+    const badges = wrapper.findAll('span[title^="工作区角色"]')
+    expect(badges.map(badge => badge.text())).toEqual(['Owner', 'Admin', 'Member', 'account-billing-manager'])
+    expect(badges.map(badge => badge.element.previousElementSibling?.textContent?.trim())).toEqual([
+      'owner@example.com', 'admin@example.com', 'shadow@example.com', 'unknown@example.com'
+    ])
+    expect(badges[0].classes()).toEqual(expect.arrayContaining(['bg-amber-100', 'dark:text-amber-300']))
+    expect(badges[1].classes()).toEqual(expect.arrayContaining(['bg-blue-100', 'dark:text-blue-300']))
+    expect(badges[2].classes()).toEqual(expect.arrayContaining(['bg-gray-100', 'dark:text-gray-300']))
+    expect(badges[3].classes()).toContain('bg-gray-100')
+    expect(badges[3].attributes('title')).toBe('工作区角色（account_user_role）：account-billing-manager')
 
     wrapper.unmount()
   })
@@ -577,6 +684,73 @@ describe('admin AccountsView — 账号行展示', () => {
 
     expect(listWithEtag).toHaveBeenCalledTimes(1)
     expect(wrapper.findComponent(PlatformTypeBadge).props('planType')).toBe('SuperGrok')
+    wrapper.unmount()
+  })
+
+  it('propagates updated parent subscription and workspace role to visible Spark shadow rows on manual refresh', async () => {
+    const parent = {
+      id: 301,
+      name: 'team-parent',
+      platform: 'openai',
+      type: 'oauth',
+      credentials: {
+        email: 'parent@example.com',
+        plan_type: 'team',
+        workspace_structure: 'workspace',
+        workspace_role: 'account-owner',
+        subscription_expires_at: '2026-12-20T00:00:00Z',
+        subscription_expires_source: 'entitlement_expires_at',
+        subscription_check_status: 'ok'
+      }
+    }
+    const shadow = {
+      id: 302,
+      name: 'team-parent (Spark)',
+      platform: 'openai',
+      type: 'oauth',
+      parent_account_id: 301,
+      parent_email: 'parent@example.com',
+      parent_plan_type: 'team',
+      parent_workspace_structure: 'workspace',
+      parent_workspace_role: 'account-owner',
+      parent_subscription_expires_at: '2026-12-20T00:00:00Z',
+      parent_subscription_expires_source: 'entitlement_expires_at',
+      parent_subscription_check_status: 'ok',
+      credentials: {}
+    }
+    listAccounts.mockResolvedValue({ items: [parent, shadow], total: 2, page: 1, page_size: 20, pages: 1 })
+    refreshCredentials.mockResolvedValueOnce({
+      account: {
+        ...parent,
+        credentials: {
+          ...parent.credentials,
+          workspace_role: 'standard-user',
+          subscription_expires_at: '2026-12-30T18:13:12+00:00',
+          subscription_expires_source: 'subscriptions_active_until',
+          subscription_will_renew: false,
+          subscription_checked_at: '2026-12-06T02:00:00Z',
+          subscription_check_status: 'ok'
+        }
+      }
+    })
+
+    const wrapper = mountViewWithRow()
+    await flushPromises()
+
+    wrapper.findComponent(AccountActionMenu).vm.$emit('refresh-token', parent)
+    await flushPromises()
+
+    const badges = wrapper.findAllComponents(PlatformTypeBadge)
+    expect(badges).toHaveLength(2)
+    expect(badges[1].props()).toMatchObject({
+      subscriptionExpiresAt: '2026-12-30T18:13:12+00:00',
+      subscriptionExpiresSource: 'subscriptions_active_until',
+      subscriptionWillRenew: false,
+      subscriptionCheckedAt: '2026-12-06T02:00:00Z',
+      subscriptionCheckStatus: 'ok'
+    })
+    const roleBadges = wrapper.findAll('span[title^="工作区角色"]')
+    expect(roleBadges.map(badge => badge.text())).toEqual(['Member', 'Member'])
     wrapper.unmount()
   })
 })

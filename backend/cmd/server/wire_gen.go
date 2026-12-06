@@ -349,11 +349,12 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	if err != nil {
 		return nil, err
 	}
+	openAISubscriptionRefreshService := service.ProvideOpenAISubscriptionRefreshService(accountRepository, proxyRepository, scopedPrivacyClientFactory, leaderLockCache)
 	openAIModelCatalogRefreshService, err := service.ProvideOpenAIModelCatalogRefreshService(accountRepository, adminAccountRepository, accountTestService, leaderLockCache)
 	if err != nil {
 		return nil, err
 	}
-	v := provideCleanup(client, redisClient, opsMetricsCollector, opsAggregationService, opsAlertEvaluatorService, opsCleanupService, opsScheduledReportService, opsSystemLogSink, opsService, opsIngressRejectAggregator, apiKeyService, authCacheInvalidationWorker, schedulerSnapshotService, tokenRefreshService, accountExpiryService, cnProviderBalanceCheckService, openAICodexVersionSyncService, claudeCodeVersionSyncService, proxyExpiryService, subscriptionExpiryService, usageCleanupService, idempotencyCleanupService, pricingService, emailQueueService, billingCacheService, usageRecordWorkerPool, usageBillingLaneCombiner, balanceNotifyService, digestSessionStore, subscriptionService, oAuthService, openAIOAuthService, antigravityOAuthService, grokOAuthService, openAIGatewayService, scheduledTestRunnerService, backupService, paymentOrderExpiryService, channelMonitorRunner, channelMonitorV2Aggregator, userPlatformQuotaUsageFlusher, upstreamBillingProbeService, ollamaCloudUsageService, openAIQuotaSnapshotRefreshService, openAIModelCatalogRefreshService, auditLogService, promptService, pluginManager, imageTaskSettlementService, contentModerationService, deferredService, dashboardAggregationService, timingWheelService)
+	v := provideCleanup(client, redisClient, opsMetricsCollector, opsAggregationService, opsAlertEvaluatorService, opsCleanupService, opsScheduledReportService, opsSystemLogSink, opsService, opsIngressRejectAggregator, apiKeyService, authCacheInvalidationWorker, schedulerSnapshotService, tokenRefreshService, accountExpiryService, cnProviderBalanceCheckService, openAICodexVersionSyncService, claudeCodeVersionSyncService, proxyExpiryService, subscriptionExpiryService, usageCleanupService, idempotencyCleanupService, pricingService, emailQueueService, billingCacheService, usageRecordWorkerPool, usageBillingLaneCombiner, balanceNotifyService, digestSessionStore, subscriptionService, oAuthService, openAIOAuthService, antigravityOAuthService, grokOAuthService, openAIGatewayService, scheduledTestRunnerService, backupService, paymentOrderExpiryService, channelMonitorRunner, channelMonitorV2Aggregator, userPlatformQuotaUsageFlusher, upstreamBillingProbeService, ollamaCloudUsageService, openAIQuotaSnapshotRefreshService, openAISubscriptionRefreshService, openAIModelCatalogRefreshService, auditLogService, promptService, pluginManager, imageTaskSettlementService, contentModerationService, deferredService, dashboardAggregationService, timingWheelService)
 	application := &Application{
 		Server:        httpServer,
 		PromptAudit:   promptService,
@@ -445,6 +446,7 @@ func provideCleanup(
 	upstreamBillingProbe *service.UpstreamBillingProbeService,
 	ollamaCloudUsage *service.OllamaCloudUsageService,
 	openAIQuotaSnapshotRefresh *service.OpenAIQuotaSnapshotRefreshService,
+	openAISubscriptionRefresh *service.OpenAISubscriptionRefreshService,
 	openAIModelCatalogRefresh *service.OpenAIModelCatalogRefreshService,
 	auditLog *service.AuditLogService,
 	promptAudit *securityaudit.PromptService,
@@ -487,6 +489,12 @@ func provideCleanup(
 			{"OpenAIQuotaSnapshotRefreshService", func() error {
 				if openAIQuotaSnapshotRefresh != nil {
 					openAIQuotaSnapshotRefresh.Stop()
+				}
+				return nil
+			}},
+			{"OpenAISubscriptionRefreshService", func() error {
+				if openAISubscriptionRefresh != nil {
+					openAISubscriptionRefresh.Stop()
 				}
 				return nil
 			}},

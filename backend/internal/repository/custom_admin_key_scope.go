@@ -121,7 +121,14 @@ func (r *accountRepository) ScopedAdminList(ctx context.Context, p pagination.Pa
 		}
 		err := r.client.Account.Query().Where(dbaccount.IDIn(identityIDs...)).Select(dbaccount.FieldID, dbaccount.FieldCreatedAt).
 			Aggregate(func(s *entsql.Selector) string {
-				return "jsonb_build_object('email', " + s.C(dbaccount.FieldCredentials) + "->'email', 'plan_type', " + s.C(dbaccount.FieldCredentials) + "->'plan_type', 'subscription_expires_at', " + s.C(dbaccount.FieldCredentials) + "->'subscription_expires_at') AS credentials"
+				column := s.C(dbaccount.FieldCredentials)
+				keys := service.ScopedAccountIdentityCredentialKeys()
+				fields := make([]string, 0, 2*len(keys))
+				for _, key := range keys {
+					quoted := "'" + key + "'"
+					fields = append(fields, quoted, column+"->"+quoted)
+				}
+				return "jsonb_build_object(" + strings.Join(fields, ", ") + ") AS credentials"
 			}, func(s *entsql.Selector) string {
 				return "jsonb_build_object('email', " + s.C(dbaccount.FieldExtra) + "->'email') AS extra"
 			}).Scan(ctx, &identities)

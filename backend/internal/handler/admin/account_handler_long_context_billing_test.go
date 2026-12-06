@@ -180,6 +180,61 @@ func TestApplyOAuthCredentialsPreservesExistingNonAuthCredentials(t *testing.T) 
 	}, stub.lastUpdateAccountInput.Credentials)
 }
 
+func TestOpenAISubscriptionReauthorizationDropsOmittedObservations(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, tc := range []struct {
+		name, platform, newFields, wantPlan string
+		wantRole, wantOldObservation        bool
+	}{
+		{"same subject", service.PlatformOpenAI, `,"chatgpt_account_id":"workspace","chatgpt_user_id":"user"`, "team", false, false},
+		{"different workspace", service.PlatformOpenAI, `,"chatgpt_account_id":"new-workspace"`, "", false, false},
+		{"different user", service.PlatformOpenAI, `,"chatgpt_user_id":"new-user"`, "", false, false},
+		{"explicitly cleared user", service.PlatformOpenAI, `,"chatgpt_user_id":""`, "", false, false},
+		{"new plan and role", service.PlatformOpenAI, `,"chatgpt_user_id":"new-user","plan_type":"pro","workspace_role":"account-member"`, "pro", true, false},
+		{"other platform", service.PlatformAnthropic, "", "team", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stub := newStubAdminService()
+			stub.getAccountResult = &service.Account{ID: 1, Platform: tc.platform, Type: service.AccountTypeOAuth, Credentials: map[string]any{
+				"access_token": "old", "chatgpt_account_id": "workspace", "chatgpt_user_id": "user", "plan_type": "team",
+				"subscription_expires_at": "2099-01-01T00:00:00Z", "subscription_expires_source": "active_until", "subscription_will_renew": true,
+				"subscription_checked_at": "2098-12-01T00:00:00Z", "subscription_next_check_at": "2098-12-02T00:00:00Z",
+				"subscription_check_status": "ok", "subscription_fail_count": 0, "workspace_role": "account-owner", "workspace_structure": "workspace",
+				"model_mapping": map[string]any{"alias": "mapped"},
+			}}
+			router := gin.New()
+			router.POST("/accounts/:id/apply-oauth-credentials", newTestAccountHandler(stub).ApplyOAuthCredentials)
+			recorder := httptest.NewRecorder()
+			request := httptest.NewRequest(http.MethodPost, "/accounts/1/apply-oauth-credentials", bytes.NewBufferString(
+				`{"type":"oauth","credentials":{"access_token":"new"`+tc.newFields+`}}`,
+			))
+			request.Header.Set("Content-Type", "application/json")
+			router.ServeHTTP(recorder, request)
+			require.Equal(t, http.StatusOK, recorder.Code)
+			credentials := stub.lastUpdateAccountInput.Credentials
+			require.Equal(t, "new", credentials["access_token"])
+			require.Equal(t, map[string]any{"alias": "mapped"}, credentials["model_mapping"])
+			if tc.wantPlan == "" {
+				require.NotContains(t, credentials, "plan_type")
+			} else {
+				require.Equal(t, tc.wantPlan, credentials["plan_type"])
+			}
+			for key, value := range stub.getAccountResult.Credentials {
+				if !service.IsOpenAISubscriptionCredentialKey(key) || key == "plan_type" {
+					continue
+				}
+				if tc.wantOldObservation {
+					require.Equal(t, value, credentials[key], key)
+				} else if key == "workspace_role" && tc.wantRole {
+					require.Equal(t, "account-member", credentials[key])
+				} else {
+					require.NotContains(t, credentials, key)
+				}
+			}
+		})
+	}
+}
+
 func TestOpenAIOAuthCodexPATBoundaryRejectsMalformedOpenAILongContextBillingValueBeforeTokenValidation(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	handler := NewOpenAIOAuthHandler(nil, newStubAdminService(), nil, nil)

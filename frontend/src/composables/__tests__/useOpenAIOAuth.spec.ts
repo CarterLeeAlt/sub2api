@@ -73,6 +73,36 @@ describe('useOpenAIOAuth.buildCredentials', () => {
     expect(creds.plan_type).toBe('team')
     expect(creds.subscription_expires_at).toBe('2026-07-20T19:22:48+00:00')
   })
+
+  it('preserves subscription and workspace metadata after the first OAuth exchange', async () => {
+    const tokenInfo = {
+      access_token: 'at',
+      expires_at: 1700000000,
+      subscription_expires_at: '2026-12-30T18:13:12+00:00',
+      subscription_expires_source: 'subscriptions_active_until',
+      subscription_will_renew: false,
+      subscription_checked_at: '2026-12-01T08:00:00Z',
+      subscription_next_check_at: '2026-12-02T08:00:00Z',
+      subscription_check_status: 'ok',
+      subscription_fail_count: 0,
+      subscription_post_expiry_checks: 1,
+      workspace_role: 'account-owner',
+      workspace_structure: 'workspace'
+    }
+    vi.mocked(adminAPI.accounts.exchangeCode).mockResolvedValueOnce(tokenInfo)
+    const oauth = useOpenAIOAuth()
+
+    const exchanged = await oauth.exchangeAuthCode('code', 'session-id', 'state')
+
+    expect(exchanged).not.toBeNull()
+    expect(oauth.buildCredentials(exchanged!)).toEqual(tokenInfo)
+  })
+
+  it('omits optional metadata absent from the token response', () => {
+    const tokenInfo = { access_token: 'at', expires_at: 1700000000 }
+
+    expect(useOpenAIOAuth().buildCredentials(tokenInfo)).toEqual(tokenInfo)
+  })
 })
 
 describe('useOpenAIOAuth.exchangeAuthCode', () => {

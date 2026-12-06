@@ -17,6 +17,15 @@ export interface OpenAITokenInfo {
   name?: string
   plan_type?: string
   subscription_expires_at?: string
+  subscription_expires_source?: string
+  subscription_will_renew?: boolean
+  subscription_checked_at?: string
+  subscription_next_check_at?: string
+  subscription_check_status?: string
+  subscription_fail_count?: number
+  subscription_post_expiry_checks?: number
+  workspace_role?: string
+  workspace_structure?: 'workspace' | 'personal'
   privacy_mode?: string
   // OpenAI specific IDs (extracted from ID Token)
   chatgpt_account_id?: string
@@ -200,6 +209,20 @@ export function useOpenAIOAuth() {
     }
     if (tokenInfo.subscription_expires_at) {
       creds.subscription_expires_at = tokenInfo.subscription_expires_at
+    }
+    for (const key of [
+      'subscription_expires_source',
+      'subscription_will_renew',
+      'subscription_checked_at',
+      'subscription_next_check_at',
+      'subscription_check_status',
+      'subscription_fail_count',
+      'subscription_post_expiry_checks',
+      'workspace_role',
+      'workspace_structure'
+    ] as const) {
+      const value = tokenInfo[key]
+      if (value !== undefined && value !== '') creds[key] = value
     }
     if (tokenInfo.client_id) {
       creds.client_id = tokenInfo.client_id

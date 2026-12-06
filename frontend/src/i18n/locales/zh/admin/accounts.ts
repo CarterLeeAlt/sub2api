@@ -229,6 +229,39 @@ export default {
       setPrivacy: '设置隐私',
       subscriptionAbnormal: '异常',
       subscriptionExpires: '到期',
+      subscriptionDetails: {
+        singaporeTime: '新加坡时间',
+        originalTime: '原始账单时间',
+        rawValue: '原始字段值',
+        incompleteTime: '未含完整时间或时区偏移',
+        cannotConvertTime: '无法换算',
+        accuracyLabel: '准确度 / 来源说明',
+        willRenew: '自动续费',
+        renewYes: '是',
+        renewNo: '否',
+        checkedAt: '最近核对',
+        accuracy: {
+          exact: '精准',
+          likely: '较准',
+          approximate: '约值',
+          reference: '参考',
+          needsCheck: '待核对'
+        },
+        sources: {
+          subscriptions_active_until: '来自订阅账单的有效截止时间',
+          entitlement_renews_at: '来自权益记录的续费或取消时间（通常与账单时间一致）',
+          entitlement_expires_at: '来自权益记录的到期时间，可能与账单不同',
+          id_token_active_until: '来自登录令牌的订阅有效期，仅供参考',
+          unknown: '未记录可识别的时间来源'
+        },
+        needsCheckReason: '记录的时间已过，且尚未成功核对当前订阅。'
+      },
+      workspaceRole: {
+        owner: 'Owner',
+        admin: 'Admin',
+        member: 'Member',
+        description: '工作区角色（account_user_role）：{role}'
+      },
       // 容量状态提示
       capacity: {
         windowCost: {

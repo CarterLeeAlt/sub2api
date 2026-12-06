@@ -58,18 +58,63 @@
       </span>
     </div>
     <!-- Row 3: Subscription expiration (non-free paid accounts only) -->
-    <div v-if="expiresLabel" class="text-[10px] leading-tight text-gray-400 dark:text-gray-500 pl-0.5" :title="subscriptionExpiresAt">
-      {{ expiresLabel }}
+    <div v-if="expiration" class="self-start">
+      <button
+        type="button"
+        :aria-describedby="subscriptionTooltipVisible ? subscriptionTooltipId : undefined"
+        class="inline-flex items-center gap-1 whitespace-nowrap rounded pl-0.5 text-[10px] leading-tight text-gray-600 tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500/30 dark:text-gray-400"
+        @click="keepSubscriptionTooltipOpen"
+      >
+        <span>{{ t('admin.accounts.subscriptionExpires') }} {{ singaporeExpiration || expiration.originalTime }}</span>
+        <span v-if="accuracy" class="rounded px-1 py-0.5" :class="accuracyClasses[accuracy]">{{ accuracyLabel }}</span>
+      </button>
+      <FloatingTooltip
+        :id="subscriptionTooltipId"
+        toggle-on-click
+        arrow
+        class="w-max max-w-sm rounded-lg bg-gray-900 p-3 text-xs leading-relaxed text-white shadow-xl ring-1 ring-white/10 selection:bg-primary-200 selection:text-gray-900 dark:bg-gray-800"
+        @update:open="subscriptionTooltipVisible = $event"
+      >
+        <dl>
+          <div>
+            <dt class="inline text-gray-300">{{ t('admin.accounts.subscriptionDetails.singaporeTime') }}：</dt>
+            <dd class="inline tabular-nums">{{ singaporeExpiration ? `${singaporeExpiration} (UTC+8)` : t('admin.accounts.subscriptionDetails.cannotConvertTime') }}</dd>
+          </div>
+          <div>
+            <dt class="inline text-gray-300">{{ t('admin.accounts.subscriptionDetails.originalTime') }}：</dt>
+            <dd class="inline tabular-nums">{{ expiration.originalTime }} ({{ expiration.offsetLabel ?? t('admin.accounts.subscriptionDetails.incompleteTime') }})</dd>
+          </div>
+          <div>
+            <dt class="inline text-gray-300">{{ t('admin.accounts.subscriptionDetails.rawValue') }}：</dt>
+            <dd class="inline whitespace-pre-wrap tabular-nums">{{ subscriptionExpiresAt }}</dd>
+          </div>
+          <div v-if="accuracy">
+            <dt class="inline text-gray-300">{{ t('admin.accounts.subscriptionDetails.accuracyLabel') }}：</dt>
+            <dd class="inline">{{ accuracyLabel }} · {{ t(`admin.accounts.subscriptionDetails.sources.${subscriptionSource}`) }}<template v-if="accuracy === 'needsCheck'">。{{ t('admin.accounts.subscriptionDetails.needsCheckReason') }}</template></dd>
+          </div>
+          <div v-if="typeof subscriptionWillRenew === 'boolean'">
+            <dt class="inline text-gray-300">{{ t('admin.accounts.subscriptionDetails.willRenew') }}：</dt>
+            <dd class="inline">{{ subscriptionWillRenew ? t('admin.accounts.subscriptionDetails.renewYes') : t('admin.accounts.subscriptionDetails.renewNo') }}</dd>
+          </div>
+          <div v-if="singaporeCheckedAt">
+            <dt class="inline text-gray-300">{{ t('admin.accounts.subscriptionDetails.checkedAt') }}：</dt>
+            <dd class="inline tabular-nums">{{ singaporeCheckedAt }} (UTC+8)</dd>
+          </div>
+        </dl>
+      </FloatingTooltip>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { AccountPlatform, AccountType } from '@/types'
+import { formatSingaporeDateTime, parseBillingDateTime } from '@/utils/format'
+import { getSubscriptionAccuracy, normalizeSubscriptionSource } from '@/utils/openaiSubscription'
 import { platformLabel as sharedPlatformLabel } from '@/utils/platformColors'
 import { normalizePlanType, openAIPlanTypeLabel } from '@/utils/planType'
+import FloatingTooltip from './FloatingTooltip.vue'
 import GrokFreeIcon from './GrokFreeIcon.vue'
 import PlatformIcon from './PlatformIcon.vue'
 import Icon from '@/components/icons/Icon.vue'
@@ -83,6 +128,11 @@ interface Props {
   planType?: string
   privacyMode?: string
   subscriptionExpiresAt?: string
+  subscriptionExpiresSource?: string
+  subscriptionWillRenew?: boolean
+  subscriptionCheckedAt?: string
+  subscriptionCheckStatus?: string
+  now?: number
 }
 
 const props = defineProps<Props>()
@@ -262,25 +312,44 @@ const planBadgeClass = computed(() => {
   return typeClass.value
 })
 
-// Subscription expiration label (non-free only)
-const expiresLabel = computed(() => {
-  if (!props.subscriptionExpiresAt || !props.planType) return ''
-  if (
-    normalizedPlanType.value === 'free' ||
-    normalizedPlanType.value === 'basic' ||
-    normalizedPlanType.value === 'xbasic'
-  ) return ''
-  try {
-    const d = new Date(props.subscriptionExpiresAt)
-    if (isNaN(d.getTime())) return ''
-    const yyyy = d.getFullYear()
-    const mm = String(d.getMonth() + 1).padStart(2, '0')
-    const dd = String(d.getDate()).padStart(2, '0')
-    return `${t('admin.accounts.subscriptionExpires')} ${yyyy}-${mm}-${dd}`
-  } catch {
-    return ''
-  }
+const subscriptionTooltipId = `subscription-${useId()}`
+const subscriptionTooltipVisible = ref(false)
+function keepSubscriptionTooltipOpen(event: MouseEvent) {
+  // A pointer click can focus the button first and already open the tooltip.
+  if (subscriptionTooltipVisible.value) event.stopPropagation()
+}
+const accuracyClasses = {
+  exact: 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300',
+  likely: 'bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-300',
+  approximate: 'bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300',
+  reference: 'bg-gray-100 text-gray-600 dark:bg-gray-700/60 dark:text-gray-300',
+  needsCheck: 'bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-300'
+}
+const expiration = computed(() => {
+  if (!normalizedPlanType.value || ['free', 'basic', 'xbasic'].includes(normalizedPlanType.value)) return null
+  return parseBillingDateTime(props.subscriptionExpiresAt)
 })
+watch(expiration, value => {
+  if (!value) subscriptionTooltipVisible.value = false
+})
+const checkedAt = computed(() => parseBillingDateTime(props.subscriptionCheckedAt)?.timestamp ?? null)
+const singaporeExpiration = computed(() => {
+  const timestamp = expiration.value?.timestamp
+  return timestamp == null ? '' : formatSingaporeDateTime(timestamp)
+})
+const singaporeCheckedAt = computed(() => checkedAt.value === null ? '' : formatSingaporeDateTime(checkedAt.value))
+const subscriptionSource = computed(() => normalizeSubscriptionSource(props.subscriptionExpiresSource))
+const accuracy = computed(() => {
+  if (props.platform !== 'openai' || !expiration.value) return null
+  return getSubscriptionAccuracy(
+    subscriptionSource.value,
+    expiration.value.timestamp,
+    checkedAt.value,
+    props.subscriptionCheckStatus,
+    props.now ?? Date.now()
+  )
+})
+const accuracyLabel = computed(() => accuracy.value ? t(`admin.accounts.subscriptionDetails.accuracy.${accuracy.value}`) : '')
 
 // Privacy badge — shows different states for OpenAI/Antigravity OAuth privacy setting
 const privacyBadge = computed(() => {

@@ -1875,6 +1875,10 @@ type stubAccountRepo struct {
 	bulkUpdateIDs []int64
 }
 
+func (*stubAccountRepo) UpdateOpenAISubscriptionState(context.Context, int64, *service.Account, map[string]any, []string) (bool, error) {
+	panic("unexpected subscription state update")
+}
+
 func (s *stubAccountRepo) Create(ctx context.Context, account *service.Account) error {
 	return errors.New("not implemented")
 }

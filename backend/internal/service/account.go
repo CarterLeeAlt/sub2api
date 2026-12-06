@@ -62,6 +62,14 @@ type Account struct {
 
 	ParentAccountID *int64 // non-nil → 影子账号（不持凭据，透传母账号凭据）
 	QuotaDimension  string // 用量维度："" / "global" / "spark"
+	// Parent subscription display fields are serialized by the admin DTOs.
+	ParentSubscriptionExpiresAt     string `json:"-"`
+	ParentSubscriptionExpiresSource string `json:"-"`
+	ParentSubscriptionWillRenew     *bool  `json:"-"`
+	ParentSubscriptionCheckedAt     string `json:"-"`
+	ParentSubscriptionCheckStatus   string `json:"-"`
+	ParentWorkspaceRole             string `json:"-"`
+	ParentWorkspaceStructure        string `json:"-"`
 
 	Proxy         *Proxy
 	AccountGroups []AccountGroup
@@ -356,6 +364,14 @@ func (a *Account) GetCredential(key string) string {
 	default:
 		return ""
 	}
+}
+
+// GetCredentialAsBool preserves the distinction between false and an absent credential.
+func (a *Account) GetCredentialAsBool(key string) *bool {
+	if value, ok := a.Credentials[key].(bool); ok {
+		return &value
+	}
+	return nil
 }
 
 // GetCredentialAsTime 解析凭证中的时间戳字段，支持多种格式

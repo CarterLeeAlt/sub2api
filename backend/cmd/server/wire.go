@@ -138,6 +138,7 @@ func provideCleanup(
 	upstreamBillingProbe *service.UpstreamBillingProbeService,
 	ollamaCloudUsage *service.OllamaCloudUsageService,
 	openAIQuotaSnapshotRefresh *service.OpenAIQuotaSnapshotRefreshService,
+	openAISubscriptionRefresh *service.OpenAISubscriptionRefreshService,
 	openAIModelCatalogRefresh *service.OpenAIModelCatalogRefreshService,
 	auditLog *service.AuditLogService,
 	promptAudit *securityaudit.PromptService,
@@ -182,6 +183,12 @@ func provideCleanup(
 			{"OpenAIQuotaSnapshotRefreshService", func() error {
 				if openAIQuotaSnapshotRefresh != nil {
 					openAIQuotaSnapshotRefresh.Stop()
+				}
+				return nil
+			}},
+			{"OpenAISubscriptionRefreshService", func() error {
+				if openAISubscriptionRefresh != nil {
+					openAISubscriptionRefresh.Stop()
 				}
 				return nil
 			}},

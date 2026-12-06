@@ -247,14 +247,16 @@ func TestCodexConformance_OAuthRefreshSkipsRedundantWebCallsWhenConfirmed(t *tes
 	oauthSvc.SetPrivacyClientFactory(newQuotaRedirectingFactory(srv))
 
 	futureExp := time.Now().UTC().Add(10 * 24 * time.Hour).Format(time.RFC3339)
+	nextCheck := time.Now().UTC().Add(24 * time.Hour).Format(time.RFC3339)
 	account := &Account{
 		ID:       88,
 		Platform: PlatformOpenAI,
 		Type:     AccountTypeOAuth,
 		Credentials: map[string]any{
-			"refresh_token":           "old-refresh",
-			"plan_type":               "team",
-			"subscription_expires_at": futureExp,
+			"refresh_token":              "old-refresh",
+			"plan_type":                  "team",
+			"subscription_expires_at":    futureExp,
+			"subscription_next_check_at": nextCheck,
 		},
 		Extra: map[string]any{
 			"privacy_mode": PrivacyModeTrainingOff,
@@ -1089,7 +1091,7 @@ func TestCodexConformance_UnscopedRefreshTokenAssignsEphemeralScope(t *testing.T
 	mu.Unlock()
 }
 
-func TestCodexConformance_PlanChangeSubscriptionFailureClearsOldExpiryAndRetriesNextRefresh(t *testing.T) {
+func TestCodexConformance_PlanChangeSubscriptionFailureClearsOldExpiryAndRespectsBackoff(t *testing.T) {
 	var subCalls atomic.Int32
 	var failLookup atomic.Bool
 	failLookup.Store(true)
@@ -1162,13 +1164,23 @@ func TestCodexConformance_PlanChangeSubscriptionFailureClearsOldExpiryAndRetries
 	require.Equal(t, "pro", merged1["plan_type"])
 	require.NotContains(t, merged1, "subscription_expires_at", "failed subscription re-query after plan change must clear stale expiry instead of pairing it with new plan")
 
-	// 2. Next refresh after upstream recovers MUST re-query subscription and populate new expiry.
+	// 2. A normal token refresh before the scheduled check keeps the backoff.
 	account.Credentials = merged1
 	failLookup.Store(false)
 	merged2, err := refresher.Refresh(context.Background(), account)
 	require.NoError(t, err)
-	require.Equal(t, int32(1), subCalls.Load(), "next refresh must retry subscription lookup once stale expiry was cleared")
-	require.Equal(t, "2028-01-01T00:00:00Z", merged2["subscription_expires_at"])
+	require.Zero(t, subCalls.Load())
+	require.NotContains(t, merged2, "subscription_expires_at")
+	require.Equal(t, merged1["subscription_next_check_at"], merged2["subscription_next_check_at"])
+	require.Equal(t, OpenAISubscriptionCheckStatusFailed, merged2["subscription_check_status"])
+
+	// 3. Once due, the next refresh re-queries and stores the recovered expiry.
+	account.Credentials = merged2
+	account.Credentials["subscription_next_check_at"] = time.Now().Add(-time.Second).UTC().Format(time.RFC3339)
+	merged3, err := refresher.Refresh(t.Context(), account)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, subCalls.Load())
+	require.Equal(t, "2028-01-01T00:00:00Z", merged3["subscription_expires_at"])
 }
 
 func TestCodexConformance_ShortCreditsCacheValidatesCountAndExpiryWithoutTokenRotation(t *testing.T) {

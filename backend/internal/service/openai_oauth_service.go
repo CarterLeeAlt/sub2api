@@ -5,6 +5,7 @@ import (
 	"crypto/subtle"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"strings"
 	"time"
@@ -128,22 +129,36 @@ type OpenAIExchangeCodeInput struct {
 
 // OpenAITokenInfo represents the token information for OpenAI
 type OpenAITokenInfo struct {
-	AccessToken                string `json:"access_token"`
-	RefreshToken               string `json:"refresh_token"`
-	IDToken                    string `json:"id_token,omitempty"`
-	ExpiresIn                  int64  `json:"expires_in"`
-	ExpiresAt                  int64  `json:"expires_at"`
-	ClientID                   string `json:"client_id,omitempty"`
-	AuthMode                   string `json:"auth_mode,omitempty"`
-	Email                      string `json:"email,omitempty"`
-	ChatGPTAccountID           string `json:"chatgpt_account_id,omitempty"`
-	ChatGPTUserID              string `json:"chatgpt_user_id,omitempty"`
-	ChatGPTAccountFedRAMP      bool   `json:"chatgpt_account_is_fedramp,omitempty"`
-	OrganizationID             string `json:"organization_id,omitempty"`
-	PlanType                   string `json:"plan_type,omitempty"`
-	SubscriptionExpiresAt      string `json:"subscription_expires_at,omitempty"`
-	ClearSubscriptionExpiresAt bool   `json:"-"`
-	PrivacyMode                string `json:"privacy_mode,omitempty"`
+	AccessToken                    string `json:"access_token"`
+	RefreshToken                   string `json:"refresh_token"`
+	IDToken                        string `json:"id_token,omitempty"`
+	ExpiresIn                      int64  `json:"expires_in"`
+	ExpiresAt                      int64  `json:"expires_at"`
+	ClientID                       string `json:"client_id,omitempty"`
+	AuthMode                       string `json:"auth_mode,omitempty"`
+	Email                          string `json:"email,omitempty"`
+	ChatGPTAccountID               string `json:"chatgpt_account_id,omitempty"`
+	ChatGPTUserID                  string `json:"chatgpt_user_id,omitempty"`
+	ChatGPTAccountFedRAMP          bool   `json:"chatgpt_account_is_fedramp,omitempty"`
+	OrganizationID                 string `json:"organization_id,omitempty"`
+	PlanType                       string `json:"plan_type,omitempty"`
+	SubscriptionExpiresAt          string `json:"subscription_expires_at,omitempty"`
+	SubscriptionExpiresSource      string `json:"subscription_expires_source,omitempty"`
+	SubscriptionWillRenew          *bool  `json:"subscription_will_renew,omitempty"`
+	WorkspaceRole                  string `json:"workspace_role,omitempty"`
+	WorkspaceStructure             string `json:"workspace_structure,omitempty"`
+	SubscriptionCheckedAt          string `json:"subscription_checked_at,omitempty"`
+	SubscriptionNextCheckAt        string `json:"subscription_next_check_at,omitempty"`
+	SubscriptionCheckStatus        string `json:"subscription_check_status,omitempty"`
+	SubscriptionFailCount          int    `json:"subscription_fail_count,omitempty"`
+	SubscriptionPostExpiryChecks   int    `json:"subscription_post_expiry_checks,omitempty"`
+	IDTokenSubscriptionActiveUntil string `json:"-"`
+	ClearSubscriptionExpiresAt     bool   `json:"-"`
+	ClearSubscriptionCheckedAt     bool   `json:"-"`
+	ClearSubscriptionPlan          bool   `json:"-"`
+	ClearWorkspaceRole             bool   `json:"-"`
+	PrivacyMode                    string `json:"privacy_mode,omitempty"`
+	subscriptionPlanConfirmed      bool
 }
 
 // ExchangeCode exchanges authorization code for tokens
@@ -222,6 +237,7 @@ func (s *OpenAIOAuthService) ExchangeCode(ctx context.Context, input *OpenAIExch
 		tokenInfo.ChatGPTUserID = userInfo.ChatGPTUserID
 		tokenInfo.OrganizationID = userInfo.OrganizationID
 		tokenInfo.PlanType = userInfo.PlanType
+		tokenInfo.IDTokenSubscriptionActiveUntil = userInfo.SubscriptionActiveUntil
 	}
 
 	s.enrichTokenInfoForAccount(ctx, tokenInfo, proxyURL, nil, loginScope)
@@ -274,6 +290,7 @@ func (s *OpenAIOAuthService) RefreshTokenWithClientID(ctx context.Context, refre
 		tokenInfo.ChatGPTUserID = userInfo.ChatGPTUserID
 		tokenInfo.OrganizationID = userInfo.OrganizationID
 		tokenInfo.PlanType = userInfo.PlanType
+		tokenInfo.IDTokenSubscriptionActiveUntil = userInfo.SubscriptionActiveUntil
 	}
 
 	s.enrichTokenInfoForAccount(ctx, tokenInfo, proxyURL, nil, scope)
@@ -284,8 +301,8 @@ func (s *OpenAIOAuthService) RefreshTokenWithClientID(ctx context.Context, refre
 // refreshTokenWithAccount refreshes an OAuth token for an existing account,
 // scoping upstream OAuth & privacy HTTP clients to this account and skipping
 // redundant web privacy PATCH and accounts/check/subscriptions calls when the
-// account already has confirmed privacy_mode=training_off and valid matching
-// unexpired subscription metadata.
+// account already has confirmed privacy_mode=training_off or a future
+// subscription check scheduled for the same identity, respectively.
 func (s *OpenAIOAuthService) refreshTokenWithAccount(ctx context.Context, refreshToken, proxyURL, clientID string, account *Account) (*OpenAITokenInfo, error) {
 	scope := "ephemeral:" + uuid.NewString()
 	if account != nil && account.ID > 0 {
@@ -324,11 +341,38 @@ func (s *OpenAIOAuthService) refreshTokenWithAccount(ctx context.Context, refres
 		tokenInfo.ChatGPTUserID = userInfo.ChatGPTUserID
 		tokenInfo.OrganizationID = userInfo.OrganizationID
 		tokenInfo.PlanType = userInfo.PlanType
+		tokenInfo.IDTokenSubscriptionActiveUntil = userInfo.SubscriptionActiveUntil
 	}
 
 	s.enrichTokenInfoForAccount(ctx, tokenInfo, proxyURL, account, scope)
 
 	return tokenInfo, nil
+}
+
+// OpenAIAccountSubjectChanged reports whether the workspace or user identifier changed between two credential maps.
+func OpenAIAccountSubjectChanged(previous, next map[string]any) bool {
+	if len(previous) == 0 || len(next) == 0 {
+		return false
+	}
+	prevAccount, nextAccount := &Account{Credentials: previous}, &Account{Credentials: next}
+	for _, key := range []string{"chatgpt_account_id", "chatgpt_user_id"} {
+		existing := strings.TrimSpace(prevAccount.GetCredential(key))
+		incoming := strings.TrimSpace(nextAccount.GetCredential(key))
+		if incoming != "" && existing != "" && !strings.EqualFold(incoming, existing) {
+			return true
+		}
+	}
+	return false
+}
+
+func openAIAccountSubjectChanged(tokenInfo *OpenAITokenInfo, account *Account) bool {
+	if tokenInfo == nil || account == nil {
+		return false
+	}
+	return OpenAIAccountSubjectChanged(account.Credentials, map[string]any{
+		"chatgpt_account_id": tokenInfo.ChatGPTAccountID,
+		"chatgpt_user_id":    tokenInfo.ChatGPTUserID,
+	})
 }
 
 func openAISubscriptionIdentityChanged(tokenInfo *OpenAITokenInfo, account *Account) bool {
@@ -340,55 +384,86 @@ func openAISubscriptionIdentityChanged(tokenInfo *OpenAITokenInfo, account *Acco
 	if newPlan != "" && existingPlan != "" && !strings.EqualFold(newPlan, existingPlan) {
 		return true
 	}
-	existingAcct := strings.TrimSpace(account.GetCredential("chatgpt_account_id"))
-	newAcct := strings.TrimSpace(tokenInfo.ChatGPTAccountID)
-	if newAcct != "" && existingAcct != "" && !strings.EqualFold(newAcct, existingAcct) {
-		return true
-	}
-	return false
+	return openAIAccountSubjectChanged(tokenInfo, account)
 }
 
-func hasValidUnexpiredOpenAISubscriptionMetadata(tokenInfo *OpenAITokenInfo, account *Account) bool {
-	if account == nil {
+func hasValidUnexpiredOpenAISubscriptionMetadata(ctx context.Context, tokenInfo *OpenAITokenInfo, account *Account, now time.Time) bool {
+	if account == nil || isForceOpenAISubscriptionSync(ctx) || openAIAccountSubjectChanged(tokenInfo, account) {
 		return false
 	}
-	if openAISubscriptionIdentityChanged(tokenInfo, account) {
+	if openAISubscriptionIdentityChanged(tokenInfo, account) && account.GetCredentialAsInt64("subscription_fail_count") == 0 {
 		return false
 	}
-	existingPlan := strings.TrimSpace(account.GetCredential("plan_type"))
-	newPlan := ""
-	if tokenInfo != nil {
-		newPlan = strings.TrimSpace(tokenInfo.PlanType)
+	return !isOpenAISubscriptionCheckDue(account, now)
+}
+
+func mergeOpenAIRefreshCredentials(oldCreds map[string]any, tokenInfo *OpenAITokenInfo, newCreds map[string]any) map[string]any {
+	updates, deletes := openAISubscriptionCredentialPatch(tokenInfo)
+	merged := MergeCredentials(oldCreds, newCreds)
+	for _, key := range deletes {
+		delete(merged, key)
 	}
-	effectivePlan := newPlan
-	if effectivePlan == "" {
-		effectivePlan = existingPlan
-	}
-	if effectivePlan == "" {
-		return false
-	}
-	expStr := strings.TrimSpace(account.GetCredential("subscription_expires_at"))
-	if expStr == "" {
-		return false
-	}
-	expAt, err := time.Parse(time.RFC3339, expStr)
-	if err != nil {
-		expAt, err = time.Parse(time.RFC3339Nano, expStr)
-		if err != nil {
-			return false
+	maps.Copy(merged, updates)
+	return merged
+}
+
+// MergeOpenAIReauthCredentials preserves account settings while dropping omitted subscription observations.
+func MergeOpenAIReauthCredentials(oldCreds, newCreds map[string]any) map[string]any {
+	previous, incoming := &Account{Credentials: oldCreds}, &Account{Credentials: newCreds}
+	subjectChanged := false
+	for _, key := range []string{"chatgpt_account_id", "chatgpt_user_id"} {
+		if _, provided := newCreds[key]; provided && !strings.EqualFold(strings.TrimSpace(incoming.GetCredential(key)), strings.TrimSpace(previous.GetCredential(key))) {
+			subjectChanged = true
 		}
 	}
-	return expAt.After(time.Now())
-}
-
-// mergeOpenAIRefreshCredentials merges newly refreshed credentials onto the
-// previous credentials while clearing stale subscription_expires_at when the
-// refreshed token reported a changed plan/account and fresh subscription
-// lookup did not yield a new expiry.
-func mergeOpenAIRefreshCredentials(oldCreds map[string]any, tokenInfo *OpenAITokenInfo, newCreds map[string]any) map[string]any {
-	merged := MergeCredentials(oldCreds, newCreds)
-	if tokenInfo != nil && tokenInfo.ClearSubscriptionExpiresAt && strings.TrimSpace(tokenInfo.SubscriptionExpiresAt) == "" {
-		delete(merged, "subscription_expires_at")
+	merged := MergeCredentials(oldCreds, maps.Clone(newCreds))
+	for key := range oldCreds {
+		if IsOpenAISubscriptionCredentialKey(key) && (key != "plan_type" || subjectChanged) {
+			if _, provided := newCreds[key]; !provided {
+				delete(merged, key)
+			}
+		}
+	}
+	if !subjectChanged {
+		incomingStatus := incoming.GetCredential("subscription_check_status")
+		incomingPlan := strings.TrimSpace(incoming.GetCredential("plan_type"))
+		previousPlan := strings.TrimSpace(previous.GetCredential("plan_type"))
+		samePlan := incomingPlan == "" || previousPlan == "" || strings.EqualFold(incomingPlan, previousPlan)
+		confirmedFree := strings.EqualFold(incomingPlan, "free") && incomingStatus == OpenAISubscriptionCheckStatusOK
+		if incomingStatus != "" && samePlan && !confirmedFree && incomingStatus != OpenAISubscriptionCheckStatusDeactivated {
+			existingExpiry := previous.GetCredential("subscription_expires_at")
+			existingSource := previous.GetCredential("subscription_expires_source")
+			incomingExpiry := incoming.GetCredential("subscription_expires_at")
+			incomingSource := incoming.GetCredential("subscription_expires_source")
+			keepExistingExpiry := false
+			if validOpenAISubscriptionTime(existingExpiry) {
+				if incomingExpiry == "" {
+					if incomingStatus != OpenAISubscriptionCheckStatusOK && hasWebOpenAISubscriptionTime(previous) {
+						keepExistingExpiry = true
+					}
+				} else if openAISubscriptionSourceRank(incomingSource) < openAISubscriptionSourceRank(existingSource) {
+					if incomingSource == OpenAISubscriptionSourceEntitlementRenews {
+						newTime, newErr := time.Parse(time.RFC3339, incomingExpiry)
+						existingTime, existingErr := time.Parse(time.RFC3339, existingExpiry)
+						keepExistingExpiry = newErr == nil && existingErr == nil && newTime.Equal(existingTime)
+					} else {
+						keepExistingExpiry = true
+					}
+				}
+			}
+			if keepExistingExpiry {
+				merged["subscription_expires_at"] = existingExpiry
+				if existingSource != "" {
+					merged["subscription_expires_source"] = existingSource
+				} else {
+					delete(merged, "subscription_expires_source")
+				}
+				if prevChecked := previous.GetCredential("subscription_checked_at"); prevChecked != "" &&
+					(incoming.GetCredential("subscription_checked_at") == "" || incomingSource == OpenAISubscriptionSourceEntitlementExpires) {
+					merged["subscription_checked_at"] = prevChecked
+				}
+			}
+		}
 	}
 	return merged
 }
@@ -400,59 +475,34 @@ func (s *OpenAIOAuthService) enrichTokenInfo(ctx context.Context, tokenInfo *Ope
 }
 
 func (s *OpenAIOAuthService) enrichTokenInfoForAccount(ctx context.Context, tokenInfo *OpenAITokenInfo, proxyURL string, account *Account, scope string) {
-	subscriptionChanged := openAISubscriptionIdentityChanged(tokenInfo, account)
-	privacyFactory := privacyFactoryForScope(s.scopedPrivacyClientFactory, s.privacyClientFactory, scope)
-	if tokenInfo.AccessToken == "" || privacyFactory == nil {
-		if subscriptionChanged {
-			tokenInfo.ClearSubscriptionExpiresAt = true
-		}
+	if tokenInfo.AuthMode == OpenAIAuthModePersonalAccessToken || (account != nil && !isOpenAIPrivacyEligible(account)) {
 		return
 	}
-
-	if hasValidUnexpiredOpenAISubscriptionMetadata(tokenInfo, account) {
-		if strings.TrimSpace(tokenInfo.PlanType) == "" {
-			tokenInfo.PlanType = strings.TrimSpace(account.GetCredential("plan_type"))
+	privacyFactory := privacyFactoryForScope(s.scopedPrivacyClientFactory, s.privacyClientFactory, scope)
+	now := time.Now()
+	if hasValidUnexpiredOpenAISubscriptionMetadata(ctx, tokenInfo, account, now) {
+		if hasWebOpenAISubscriptionTime(account) && strings.TrimSpace(account.GetCredential("plan_type")) != "" {
+			tokenInfo.PlanType = account.GetCredential("plan_type")
 		}
-		if strings.TrimSpace(tokenInfo.SubscriptionExpiresAt) == "" {
-			tokenInfo.SubscriptionExpiresAt = strings.TrimSpace(account.GetCredential("subscription_expires_at"))
+		tokenInfo.SubscriptionExpiresAt = account.GetCredential("subscription_expires_at")
+		tokenInfo.SubscriptionExpiresSource = account.GetCredential("subscription_expires_source")
+		tokenInfo.SubscriptionWillRenew = account.GetCredentialAsBool("subscription_will_renew")
+		tokenInfo.WorkspaceRole = account.GetCredential("workspace_role")
+		tokenInfo.WorkspaceStructure = account.GetCredential("workspace_structure")
+		tokenInfo.SubscriptionCheckedAt = account.GetCredential("subscription_checked_at")
+		tokenInfo.SubscriptionNextCheckAt = account.GetCredential("subscription_next_check_at")
+		tokenInfo.SubscriptionCheckStatus = account.GetCredential("subscription_check_status")
+		tokenInfo.SubscriptionFailCount = int(account.GetCredentialAsInt64("subscription_fail_count"))
+		tokenInfo.SubscriptionPostExpiryChecks = int(account.GetCredentialAsInt64("subscription_post_expiry_checks"))
+	} else if privacyFactory != nil || tokenInfo.IDTokenSubscriptionActiveUntil != "" || openAISubscriptionIdentityChanged(tokenInfo, account) {
+		syncOpenAISubscriptionChainA2WithClock(ctx, privacyFactory, tokenInfo, account, proxyURL, time.Now)
+	}
+	if account != nil && !openAISubscriptionIdentityChanged(tokenInfo, account) {
+		if strings.TrimSpace(tokenInfo.PlanType) == "" {
+			tokenInfo.PlanType = account.GetCredential("plan_type")
 		}
 		if strings.TrimSpace(tokenInfo.Email) == "" {
-			tokenInfo.Email = strings.TrimSpace(account.GetCredential("email"))
-		}
-	} else {
-		// 从 access_token JWT 中提取 orgID（poid），用于匹配正确的账号
-		orgID := tokenInfo.OrganizationID
-		if orgID == "" {
-			if atClaims, err := openai.DecodeIDToken(tokenInfo.AccessToken); err == nil && atClaims.OpenAIAuth != nil {
-				orgID = atClaims.OpenAIAuth.POID
-			}
-		}
-		// accounts/check 命中的记录不属于个人账号时，必须改用个人订阅端点拿到期时间，
-		// 否则会把 workspace 权益的 expires_at 当成个人订阅到期日展示。
-		forcePersonalSubscriptionLookup := false
-		if info := fetchChatGPTAccountInfo(ctx, privacyFactory, tokenInfo.AccessToken, proxyURL, orgID); info != nil {
-			appliedAccountInfoPlanType := shouldApplyChatGPTAccountInfoPlanType(tokenInfo.PlanType, info.PlanType)
-			if appliedAccountInfoPlanType {
-				tokenInfo.PlanType = info.PlanType
-			}
-			if info.SubscriptionExpiresAt != "" {
-				if appliedAccountInfoPlanType || chatGPTAccountInfoBelongsToTokenAccount(tokenInfo, info) {
-					tokenInfo.SubscriptionExpiresAt = info.SubscriptionExpiresAt
-				} else {
-					forcePersonalSubscriptionLookup = true
-				}
-			}
-			if tokenInfo.Email == "" && info.Email != "" {
-				tokenInfo.Email = info.Email
-			}
-		}
-		if forcePersonalSubscriptionLookup || strings.TrimSpace(tokenInfo.SubscriptionExpiresAt) == "" {
-			if expiresAt := fetchChatGPTSubscriptionExpiresAt(ctx, privacyFactory, tokenInfo.AccessToken, proxyURL, resolveChatGPTSubscriptionAccountID(tokenInfo, orgID)); expiresAt != "" {
-				tokenInfo.SubscriptionExpiresAt = expiresAt
-			}
-		}
-		if openAISubscriptionIdentityChanged(tokenInfo, account) && strings.TrimSpace(tokenInfo.SubscriptionExpiresAt) == "" {
-			tokenInfo.ClearSubscriptionExpiresAt = true
+			tokenInfo.Email = account.GetCredential("email")
 		}
 	}
 
@@ -463,34 +513,6 @@ func (s *OpenAIOAuthService) enrichTokenInfoForAccount(ctx context.Context, toke
 		return
 	}
 	tokenInfo.PrivacyMode = disableOpenAITraining(ctx, privacyFactory, tokenInfo.AccessToken, proxyURL)
-}
-
-func shouldApplyChatGPTAccountInfoPlanType(current, candidate string) bool {
-	return strings.TrimSpace(candidate) != "" && strings.TrimSpace(current) == ""
-}
-
-// chatGPTAccountInfoBelongsToTokenAccount 判断 accounts/check 命中的那条记录是不是
-// token 自己的个人 ChatGPT 账号。两侧任一缺 ID 时无法区分，返回 true 保持既有行为。
-func chatGPTAccountInfoBelongsToTokenAccount(tokenInfo *OpenAITokenInfo, info *ChatGPTAccountInfo) bool {
-	personalID := strings.TrimSpace(tokenInfo.ChatGPTAccountID)
-	sourceID := strings.TrimSpace(info.AccountID)
-	if personalID == "" || sourceID == "" {
-		return true
-	}
-	return strings.EqualFold(personalID, sourceID)
-}
-
-func resolveChatGPTSubscriptionAccountID(tokenInfo *OpenAITokenInfo, orgID string) string {
-	for _, candidate := range []string{
-		tokenInfo.ChatGPTAccountID,
-		tokenInfo.OrganizationID,
-		orgID,
-	} {
-		if trimmed := strings.TrimSpace(candidate); trimmed != "" {
-			return trimmed
-		}
-	}
-	return ""
 }
 
 // resolveStrictAccountProxyURL resolves the outbound proxy URL for an account.
@@ -563,16 +585,14 @@ func (s *OpenAIOAuthService) RefreshAccountToken(ctx context.Context, account *A
 	if refreshToken == "" {
 		if accessToken != "" {
 			tokenInfo := &OpenAITokenInfo{
-				AccessToken:           accessToken,
-				RefreshToken:          "",
-				IDToken:               account.GetCredential("id_token"),
-				ClientID:              account.GetCredential("client_id"),
-				Email:                 account.GetCredential("email"),
-				ChatGPTAccountID:      account.GetCredential("chatgpt_account_id"),
-				ChatGPTUserID:         account.GetCredential("chatgpt_user_id"),
-				OrganizationID:        account.GetCredential("organization_id"),
-				PlanType:              account.GetCredential("plan_type"),
-				SubscriptionExpiresAt: account.GetCredential("subscription_expires_at"),
+				AccessToken:      accessToken,
+				RefreshToken:     "",
+				IDToken:          account.GetCredential("id_token"),
+				ClientID:         account.GetCredential("client_id"),
+				Email:            account.GetCredential("email"),
+				ChatGPTAccountID: account.GetCredential("chatgpt_account_id"),
+				ChatGPTUserID:    account.GetCredential("chatgpt_user_id"),
+				OrganizationID:   account.GetCredential("organization_id"),
 			}
 			if expiresAt := account.GetCredentialAsTime("expires_at"); expiresAt != nil {
 				tokenInfo.ExpiresAt = expiresAt.Unix()
@@ -644,6 +664,7 @@ func (s *OpenAIOAuthService) HasAccountRefreshLock(ctx context.Context, account 
 // When refreshAPI is configured, it shares the same local + distributed lock and DB reread path as
 // background and request-path refreshes so rotating refresh tokens are never submitted concurrently.
 func (s *OpenAIOAuthService) RefreshAndSaveAccountToken(ctx context.Context, account *Account) (*Account, error) {
+	ctx = WithForceOpenAISubscriptionSync(ctx)
 	if s.refreshAPI != nil && account != nil && account.ID > 0 {
 		executor := NewOpenAITokenRefresher(s, s.accountRepo)
 		const maxLockRetries = 4
@@ -673,6 +694,9 @@ func (s *OpenAIOAuthService) RefreshAndSaveAccountToken(ctx context.Context, acc
 			current := account
 			if result != nil && result.Account != nil {
 				current = result.Account
+			}
+			if result != nil && !result.Refreshed && isOpenAIPrivacyEligible(current) {
+				current = s.checkSubscriptionAfterReusedRefresh(ctx, current)
 			}
 			if result != nil && result.Refreshed && s.cacheInvalidator != nil {
 				AfterAccountCommit(ctx, func(committed context.Context) {
@@ -709,6 +733,26 @@ func (s *OpenAIOAuthService) RefreshAndSaveAccountToken(ctx context.Context, acc
 	return current, nil
 }
 
+func (s *OpenAIOAuthService) checkSubscriptionAfterReusedRefresh(ctx context.Context, current *Account) *Account {
+	info, _ := observeOpenAISubscriptionForAccount(ctx, s.proxyRepo, s.scopedPrivacyClientFactory, s.privacyClientFactory, current, time.Now)
+	if ctx.Err() != nil {
+		return current
+	}
+	if repo, ok := s.accountRepo.(openAISubscriptionStateWriter); ok {
+		updates, deletes := openAISubscriptionCredentialPatch(info)
+		applied, err := repo.UpdateOpenAISubscriptionState(ctx, current.ID, current, updates, deletes)
+		if err != nil {
+			slog.Warn("openai_subscription_refresh_write_failed", "account_id", current.ID, "error", err)
+		}
+		if err != nil || !applied {
+			return current
+		}
+	}
+	updated := *current
+	updated.Credentials = mergeOpenAIRefreshCredentials(current.Credentials, info, nil)
+	return &updated
+}
+
 // BuildAccountCredentials builds credentials from a token response.
 func (s *OpenAIOAuthService) BuildAccountCredentials(tokenInfo *OpenAITokenInfo) map[string]any {
 	creds := map[string]any{
@@ -740,9 +784,8 @@ func (s *OpenAIOAuthService) BuildAccountCredentials(tokenInfo *OpenAITokenInfo)
 	if tokenInfo.PlanType != "" {
 		creds["plan_type"] = tokenInfo.PlanType
 	}
-	if tokenInfo.SubscriptionExpiresAt != "" {
-		creds["subscription_expires_at"] = tokenInfo.SubscriptionExpiresAt
-	}
+	subscriptionUpdates, _ := openAISubscriptionCredentialPatch(tokenInfo)
+	maps.Copy(creds, subscriptionUpdates)
 	if strings.TrimSpace(tokenInfo.ClientID) != "" {
 		creds["client_id"] = strings.TrimSpace(tokenInfo.ClientID)
 	}

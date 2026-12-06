@@ -400,14 +400,15 @@ func TestAccountRepository_UpdateOpenAIOAuthCredentialsIfUnchanged_UsesIdentityC
 	require.True(t, applied)
 	require.Len(t, exec.execQueries, 1, "credential update and outbox insertion must share one SQL statement")
 	normalized := normalizeSQLWhitespace(exec.execQueries[0])
-	require.Contains(t, normalized, "WITH changed AS ( UPDATE accounts SET credentials=(COALESCE(credentials,'{}'::jsonb) - $9::text[]) || $2::jsonb")
+	require.Contains(t, normalized, "WITH changed AS ( UPDATE accounts SET credentials=")
+	require.Contains(t, normalized, "END - $9::text[]) || $2::jsonb")
 	require.Contains(t, normalized, "deleted_at IS NULL AND platform=$4 AND type=$5 AND parent_account_id IS NULL")
 	require.Contains(t, normalized, "proxy_id IS NOT DISTINCT FROM $6")
 	require.Contains(t, normalized, "($8::jsonb || COALESCE(credentials,'{}'::jsonb)) @> $3::jsonb")
 	require.Contains(t, normalized, "extra=COALESCE(extra,'{}'::jsonb)-$7")
 	require.Contains(t, normalized, "temp_unschedulable_reason='OAuth 401: ' || (extra->$7->>'message')")
 	require.Contains(t, normalized, "RETURNING id ) INSERT INTO scheduler_outbox")
-	require.Len(t, exec.execArgs[0], 9)
+	require.Len(t, exec.execArgs[0], 15)
 	arg0, ok := exec.execArgs[0][1].(string)
 	require.True(t, ok)
 	require.JSONEq(t, `{"refresh_token":"rotated","_token_version":10}`, arg0)
@@ -416,6 +417,7 @@ func TestAccountRepository_UpdateOpenAIOAuthCredentialsIfUnchanged_UsesIdentityC
 	require.Equal(t, service.AccountTypeOAuth, exec.execArgs[0][4])
 	require.Equal(t, &proxyID, exec.execArgs[0][5])
 	require.Equal(t, service.OpenAIUpstreamHealthExtraKey, exec.execArgs[0][6])
+	require.Equal(t, "{}", exec.execArgs[0][9], "a token-only rotation has no subscription patch")
 }
 
 func TestAccountRepository_UpdateOpenAIOAuthCredentialsIfUnchanged_NoMatchDoesNotApply(t *testing.T) {
@@ -449,6 +451,33 @@ func TestAccountRepository_UpdateOpenAIOAuthCredentialsIfUnchanged_OutboxFailure
 	require.False(t, applied)
 	require.Len(t, exec.execQueries, 1)
 	require.Contains(t, normalizeSQLWhitespace(exec.execQueries[0]), "INSERT INTO scheduler_outbox")
+}
+
+func TestAccountRepository_UpdateOpenAISubscriptionState_UsesAtomicPlanOutbox(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+	var query string
+	var args []any
+	repo := newAccountRepositoryWithSQL(nil, captureQuerySQL{db: db, captured: &query, args: &args}, nil)
+	account := &service.Account{ID: 42, Platform: service.PlatformOpenAI, Type: service.AccountTypeOAuth}
+	for _, applied := range []bool{true, false} {
+		rows := sqlmock.NewRows([]string{"plan_changed"})
+		if applied {
+			rows.AddRow(false)
+		}
+		mock.ExpectQuery("WITH previous AS").WillReturnRows(rows)
+		got, err := repo.UpdateOpenAISubscriptionState(t.Context(), account.ID, account, map[string]any{"plan_type": "plus"}, nil)
+		require.NoError(t, err)
+		require.Equal(t, applied, got)
+	}
+	normalized := normalizeSQLWhitespace(query)
+	require.Contains(t, normalized, "FOR UPDATE")
+	require.Contains(t, normalized, "previous.old_plan IS DISTINCT FROM")
+	require.Contains(t, normalized, "INSERT INTO scheduler_outbox")
+	require.Contains(t, normalized, "FROM changed WHERE plan_changed")
+	require.Equal(t, service.SchedulerOutboxEventAccountChanged, args[7])
+	require.NoError(t, mock.ExpectationsWereMet())
 }
 
 func TestAccountRepository_ListOAuthRefreshCandidatePage_SQLFilter(t *testing.T) {

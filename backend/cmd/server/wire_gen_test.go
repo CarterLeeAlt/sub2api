@@ -115,6 +115,7 @@ func TestProvideCleanup_FlushesLastUsedBeforeClosingEnt(t *testing.T) {
 		nil, // upstreamBillingProbe
 		nil, // ollamaCloudUsage
 		nil, // openAIQuotaSnapshotRefresh
+		nil, // openAISubscriptionRefresh
 		nil, // openAIModelCatalogRefresh
 		nil, // auditLog
 		nil, // promptAudit

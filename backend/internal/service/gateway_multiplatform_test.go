@@ -27,6 +27,10 @@ type mockAccountRepoForPlatform struct {
 	getByIDCalls     int
 }
 
+func (*mockAccountRepoForPlatform) UpdateOpenAISubscriptionState(context.Context, int64, *Account, map[string]any, []string) (bool, error) {
+	panic("unexpected subscription state update")
+}
+
 func (m *mockAccountRepoForPlatform) GetByID(ctx context.Context, id int64) (*Account, error) {
 	m.getByIDCalls++
 	if acc, ok := m.accountsByID[id]; ok {

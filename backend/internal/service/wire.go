@@ -281,6 +281,12 @@ func ProvideOpenAIQuotaSnapshotRefreshService(
 	return service, nil
 }
 
+func ProvideOpenAISubscriptionRefreshService(repo AccountRepository, proxies ProxyRepository, factory ScopedPrivacyClientFactory, locks LeaderLockCache) *OpenAISubscriptionRefreshService {
+	svc := NewOpenAISubscriptionRefreshService(repo, proxies, factory, locks)
+	svc.Start()
+	return svc
+}
+
 func ProvideOpenAIModelCatalogRefreshService(repo AccountRepository, adminRepo AdminAccountRepository, reader *AccountTestService, locks LeaderLockCache) (*OpenAIModelCatalogRefreshService, error) {
 	store, ok := repo.(AccountModelCatalogRepository)
 	if !ok {
@@ -976,6 +982,7 @@ var ProviderSet = wire.NewSet(
 	ProvideOpenAITokenProvider,
 	ProvideOpenAIQuotaService,
 	ProvideOpenAIQuotaSnapshotRefreshService,
+	ProvideOpenAISubscriptionRefreshService,
 	ProvideOpenAIModelCatalogRefreshService,
 	ProvideGrokQuotaService,
 	ProvideCNProviderQuotaService,

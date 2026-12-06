@@ -1324,6 +1324,12 @@ export interface Account {
   parent_plan_type?: string
   parent_privacy_mode?: string
   parent_subscription_expires_at?: string
+  parent_subscription_expires_source?: string
+  parent_subscription_will_renew?: boolean
+  parent_subscription_checked_at?: string
+  parent_subscription_check_status?: string
+  parent_workspace_role?: string
+  parent_workspace_structure?: 'workspace' | 'personal'
   parent_chatgpt_account_id?: string
 
   grok_model_diagnostics?: GrokModelDiagnostics

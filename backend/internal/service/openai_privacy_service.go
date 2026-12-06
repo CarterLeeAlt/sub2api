@@ -4,9 +4,11 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"strings"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/httpclient"
 	"github.com/imroc/req/v3"
 )
 
@@ -112,15 +114,67 @@ func isCloudflareChallengeResponse(cfMitigated, body string) bool {
 	return strings.Contains(body, "cloudflare") || strings.Contains(body, "cf-") || strings.Contains(body, "Just a moment")
 }
 
-// ChatGPTAccountInfo 从 chatgpt.com/backend-api/accounts/check 获取的账号信息
+const (
+	OpenAISubscriptionSourceSubscriptions      = "subscriptions_active_until"
+	OpenAISubscriptionSourceEntitlementRenews  = "entitlement_renews_at"
+	OpenAISubscriptionSourceEntitlementExpires = "entitlement_expires_at"
+	OpenAISubscriptionSourceIDToken            = "id_token_active_until"
+
+	OpenAISubscriptionCheckStatusOK          = "ok"
+	OpenAISubscriptionCheckStatusFailed      = "failed"
+	OpenAISubscriptionCheckStatusCFBlocked   = "cf_blocked"
+	OpenAISubscriptionCheckStatusRateLimited = "rate_limited"
+	OpenAISubscriptionCheckStatusDeactivated = "deactivated"
+)
+
+type chatGPTWebCallStatus string
+
+const (
+	chatGPTWebOK           chatGPTWebCallStatus = "ok"
+	chatGPTWebCFBlocked    chatGPTWebCallStatus = "cf_blocked"
+	chatGPTWebRateLimited  chatGPTWebCallStatus = "rate_limited"
+	chatGPTWebUnauthorized chatGPTWebCallStatus = "unauthorized"
+	chatGPTWebForbidden    chatGPTWebCallStatus = "forbidden"
+	chatGPTWebNotFound     chatGPTWebCallStatus = "not_found"
+	chatGPTWebEmpty        chatGPTWebCallStatus = "empty"
+	chatGPTWebFailed       chatGPTWebCallStatus = "failed"
+)
+
+type chatGPTWebCallResult struct {
+	Status  chatGPTWebCallStatus
+	RetryAt time.Time
+}
+
+func (r chatGPTWebCallResult) blocksEgress() bool {
+	return r.Status == chatGPTWebCFBlocked || r.Status == chatGPTWebRateLimited
+}
+
+func (r chatGPTWebCallResult) nextAtAtLeast(base time.Time) time.Time {
+	if r.RetryAt.After(base) {
+		return r.RetryAt
+	}
+	return base
+}
+
+func maxRetryAt(a, b time.Time) time.Time {
+	if b.After(a) {
+		return b
+	}
+	return a
+}
+
+// ChatGPTAccountInfo contains the selected accounts/check record.
 type ChatGPTAccountInfo struct {
-	PlanType string
-	Email    string
-	// AccountID 是本条信息所属账号的标识（优先取 account.account_id，否则取 accounts
-	// 的 map key）。accounts/check 是多账号/工作区端点，调用方需要据此判断拿到的
-	// plan_type / expires_at 到底属于个人账号还是某个 workspace。
-	AccountID             string
-	SubscriptionExpiresAt string // entitlement.expires_at (RFC3339)
+	PlanType                  string
+	AccountID                 string
+	Structure                 string
+	WorkspaceRole             string
+	SubscriptionExpiresAt     string
+	SubscriptionExpiresSource string
+	WillRenew                 *bool
+	MatchedByAccountID        bool
+	MissingTargetAccount      bool
+	Deactivated               bool
 }
 
 var (
@@ -128,193 +182,177 @@ var (
 	chatGPTSubscriptionsURL = "https://chatgpt.com/backend-api/subscriptions"
 )
 
-// fetchChatGPTAccountInfo calls ChatGPT backend-api to get account info (plan_type, etc.).
-// Used as fallback when id_token doesn't contain these fields (e.g., Mobile RT).
-// orgID is used to match the correct account when multiple accounts exist (e.g., personal + team).
-// Returns nil on any failure (best-effort, non-blocking).
-func fetchChatGPTAccountInfo(ctx context.Context, clientFactory PrivacyClientFactory, accessToken, proxyURL, orgID string) *ChatGPTAccountInfo {
-	if accessToken == "" || clientFactory == nil {
-		return nil
+func fetchChatGPTAccountCheck(ctx context.Context, factory PrivacyClientFactory, accessToken, proxyURL, targetAccountID string, clock func() time.Time) (ChatGPTAccountInfo, chatGPTWebCallResult) {
+	var payload struct {
+		Accounts map[string]map[string]any `json:"accounts"`
 	}
-
-	ctx, cancel := context.WithTimeout(ctx, 35*time.Second)
-	defer cancel()
-
-	client, err := clientFactory(proxyURL)
-	if err != nil {
-		slog.Debug("chatgpt_account_check_client_error", "error", err.Error())
-		return nil
+	call := fetchChatGPTWebJSON(ctx, factory, accessToken, proxyURL, chatGPTAccountsCheckURL, "", &payload, clock)
+	if call.Status != chatGPTWebOK {
+		return ChatGPTAccountInfo{}, call
 	}
-
-	var result map[string]any
-	resp, err := readReqResponse(ctx, 15*time.Second, func(attemptCtx context.Context) (*req.Response, error) {
-		result = nil
-		return client.R().SetRetryCount(0).
-			SetContext(attemptCtx).
-			SetHeader("Authorization", "Bearer "+accessToken).
-			SetHeader("Origin", "https://chatgpt.com").
-			SetHeader("Referer", "https://chatgpt.com/").
-			SetHeader("Accept", "application/json").
-			SetSuccessResult(&result).
-			Get(chatGPTAccountsCheckURL)
-	})
-
-	if err != nil {
-		slog.Warn("chatgpt_account_check_request_error", "error", err.Error())
-		return nil
+	if payload.Accounts == nil {
+		call.Status = chatGPTWebFailed
+		return ChatGPTAccountInfo{}, call
 	}
-
-	if !resp.IsSuccessState() {
-		slog.Warn("chatgpt_account_check_failed", "status", resp.StatusCode, "cf_challenge", isCloudflareChallengeResponse(resp.Header.Get("cf-mitigated"), resp.String()), "body", truncate(resp.String(), 200))
-		return nil
-	}
-
-	info := &ChatGPTAccountInfo{}
-
-	accounts, ok := result["accounts"].(map[string]any)
-	if !ok {
-		slog.Debug("chatgpt_account_check_no_accounts", "body", truncate(resp.String(), 300))
-		return nil
-	}
-
-	// 优先匹配 orgID 对应的账号（access_token JWT 中的 poid）
-	if orgID != "" {
-		if acctRaw, ok := accounts[orgID]; ok {
-			if acct, ok := acctRaw.(map[string]any); ok {
-				if isUsableChatGPTAccountCandidate(acct, time.Now()) {
-					fillAccountInfo(info, acct, orgID)
+	accounts := payload.Accounts
+	if targetAccountID = strings.TrimSpace(targetAccountID); targetAccountID != "" {
+		key, acct := targetAccountID, accounts[targetAccountID]
+		if acct == nil || !strings.EqualFold(chatGPTAccountObjectID(acct, key), targetAccountID) {
+			acct = nil
+			for candidateKey, candidate := range accounts {
+				if strings.EqualFold(chatGPTAccountObjectID(candidate, ""), targetAccountID) {
+					key, acct = candidateKey, candidate
+					break
 				}
 			}
 		}
+		if acct == nil {
+			return ChatGPTAccountInfo{MissingTargetAccount: len(accounts) > 0}, call
+		}
+		info := extractChatGPTAccountInfo(acct, key)
+		info.MatchedByAccountID = true
+		return info, call
 	}
 
-	// 未匹配到时，遍历所有账号：优先 is_default，次选非 free
-	if info.PlanType == "" {
-		type candidate struct {
-			planType  string
-			expiresAt string
-			accountID string
+	// An unambiguous personal candidate can fill a missing plan for legacy tokens.
+	// Workspace and billing fields always require an exact target.
+	var fallback ChatGPTAccountInfo
+	now := time.Now()
+	for key, acct := range accounts {
+		if !isUsableChatGPTAccountCandidate(acct, now) {
+			continue
 		}
-		var defaultC, paidC, anyC candidate
-		for key, acctRaw := range accounts {
-			acct, ok := acctRaw.(map[string]any)
-			if !ok {
-				continue
-			}
-			if !isUsableChatGPTAccountCandidate(acct, time.Now()) {
-				continue
-			}
-			planType := extractPlanType(acct)
-			if planType == "" {
-				continue
-			}
-			ea := extractEntitlementExpiresAt(acct)
-			id := chatGPTAccountObjectID(acct, key)
-			if anyC.planType == "" {
-				anyC = candidate{planType, ea, id}
-			}
-			if account, ok := acct["account"].(map[string]any); ok {
-				if isDefault, _ := account["is_default"].(bool); isDefault {
-					defaultC = candidate{planType, ea, id}
-				}
-			}
-			if !strings.EqualFold(planType, "free") && paidC.planType == "" {
-				paidC = candidate{planType, ea, id}
-			}
+		info := extractChatGPTAccountInfo(acct, key)
+		if info.Structure == "workspace" {
+			continue
 		}
-		// 优先级：default > 非 free > 任意
-		switch {
-		case defaultC.planType != "":
-			info.PlanType, info.SubscriptionExpiresAt, info.AccountID = defaultC.planType, defaultC.expiresAt, defaultC.accountID
-		case paidC.planType != "":
-			info.PlanType, info.SubscriptionExpiresAt, info.AccountID = paidC.planType, paidC.expiresAt, paidC.accountID
-		default:
-			info.PlanType, info.SubscriptionExpiresAt, info.AccountID = anyC.planType, anyC.expiresAt, anyC.accountID
+		if fallback.AccountID != "" {
+			return ChatGPTAccountInfo{}, call
 		}
+		fallback = ChatGPTAccountInfo{AccountID: info.AccountID, PlanType: info.PlanType}
 	}
-
-	if info.PlanType == "" {
-		slog.Debug("chatgpt_account_check_no_plan_type", "body", truncate(resp.String(), 300))
-		return nil
-	}
-
-	slog.Info("chatgpt_account_check_success", "plan_type", info.PlanType, "subscription_expires_at", info.SubscriptionExpiresAt, "org_id", orgID)
-	return info
+	return ChatGPTAccountInfo{PlanType: fallback.PlanType}, call
 }
 
-// fetchChatGPTSubscriptionExpiresAt reads the lightweight subscription endpoint used by
-// ChatGPT/Codex clients. Some Plus accounts no longer expose entitlement.expires_at in
-// accounts/check, but this endpoint still returns active_until.
-func fetchChatGPTSubscriptionExpiresAt(ctx context.Context, clientFactory PrivacyClientFactory, accessToken, proxyURL, accountID string) string {
+type chatGPTSubscriptionDetails struct {
+	PlanType    string         `json:"plan_type"`
+	ActiveUntil string         `json:"active_until"`
+	WillRenew   *bool          `json:"will_renew"`
+	ID          string         `json:"id"`
+	Entitlement map[string]any `json:"entitlement"`
+	Source      string         `json:"-"`
+}
+
+func fetchChatGPTSubscriptionDetails(ctx context.Context, factory PrivacyClientFactory, accessToken, proxyURL, accountID string, clock func() time.Time) (chatGPTSubscriptionDetails, chatGPTWebCallResult) {
+	var details *chatGPTSubscriptionDetails
 	accountID = strings.TrimSpace(accountID)
-	if accessToken == "" || accountID == "" || clientFactory == nil {
-		return ""
+	if accountID == "" {
+		return chatGPTSubscriptionDetails{}, chatGPTWebCallResult{Status: chatGPTWebFailed}
 	}
+	call := fetchChatGPTWebJSON(ctx, factory, accessToken, proxyURL, chatGPTSubscriptionsURL, accountID, &details, clock)
+	if call.Status != chatGPTWebOK {
+		return chatGPTSubscriptionDetails{}, call
+	}
+	if details == nil || (details.ActiveUntil == "" && details.PlanType == "" && details.WillRenew == nil && details.ID == "" && len(details.Entitlement) == 0) {
+		call.Status = chatGPTWebEmpty
+		return chatGPTSubscriptionDetails{}, call
+	}
+	switch {
+	case strings.TrimSpace(details.ActiveUntil) == "":
+		details.ActiveUntil, details.Source = extractEntitlementPeriod(details.Entitlement)
+	case validOpenAISubscriptionTime(details.ActiveUntil):
+		details.Source = OpenAISubscriptionSourceSubscriptions
+	default:
+		details.ActiveUntil = ""
+	}
+	return *details, call
+}
 
-	ctx, cancel := context.WithTimeout(ctx, 35*time.Second)
-	defer cancel()
-
-	client, err := clientFactory(proxyURL)
+func fetchChatGPTWebJSON(ctx context.Context, factory PrivacyClientFactory, accessToken, proxyURL, url, accountID string, result any, clock func() time.Time) chatGPTWebCallResult {
+	call := chatGPTWebCallResult{Status: chatGPTWebFailed}
+	if accessToken == "" || factory == nil {
+		return call
+	}
+	client, err := factory(proxyURL)
 	if err != nil {
-		slog.Debug("chatgpt_subscription_client_error", "error", err.Error())
-		return ""
+		slog.Debug("chatgpt_subscription_client_error", "error", err)
+		return call
 	}
 
-	type subscriptionInfo struct {
-		PlanType    string `json:"plan_type"`
-		ActiveUntil string `json:"active_until"`
-		WillRenew   bool   `json:"will_renew"`
-		ID          string `json:"id"`
-	}
-	var result subscriptionInfo
-	resp, err := readReqResponse(ctx, 15*time.Second, func(attemptCtx context.Context) (*req.Response, error) {
-		result = subscriptionInfo{}
-		return client.R().SetRetryCount(0).
+	// The persisted schedule handles retries, including Cloudflare and Retry-After.
+	resp, err := readReqResponse(httpclient.WithSingleReadAttempt(ctx), 15*time.Second, func(attemptCtx context.Context) (*req.Response, error) {
+		request := client.R().SetRetryCount(0).
 			SetContext(attemptCtx).
 			SetHeader("Authorization", "Bearer "+accessToken).
 			SetHeader("Origin", "https://chatgpt.com").
 			SetHeader("Referer", "https://chatgpt.com/").
 			SetHeader("Accept", "application/json").
-			SetSuccessResult(&result).
-			SetQueryParam("account_id", accountID).
-			Get(chatGPTSubscriptionsURL)
+			SetSuccessResult(result)
+		if accountID != "" {
+			request.SetHeader("chatgpt-account-id", accountID).SetQueryParam("account_id", accountID)
+		}
+		return request.Get(url)
 	})
-	if err != nil {
-		slog.Warn("chatgpt_subscription_request_error", "error", err.Error())
-		return ""
+	if resp == nil || resp.Response == nil {
+		return call
 	}
-	if !resp.IsSuccessState() {
-		slog.Warn("chatgpt_subscription_failed", "status", resp.StatusCode, "cf_challenge", isCloudflareChallengeResponse(resp.Header.Get("cf-mitigated"), resp.String()), "body", truncate(resp.String(), 200))
-		return ""
+	receivedAt := time.Now()
+	if clock != nil {
+		receivedAt = clock()
 	}
-
-	activeUntil := strings.TrimSpace(result.ActiveUntil)
-	if activeUntil == "" {
-		slog.Debug("chatgpt_subscription_no_active_until", "plan_type", result.PlanType, "has_subscription_id", strings.TrimSpace(result.ID) != "", "will_renew", result.WillRenew)
-		return ""
+	if retryAt := parseRetryAfterResetTime(resp.Header, receivedAt); retryAt != nil && retryAt.After(receivedAt) {
+		call.RetryAt = retryAt.UTC()
 	}
-	if _, err := time.Parse(time.RFC3339, activeUntil); err != nil {
-		slog.Debug("chatgpt_subscription_bad_active_until", "active_until", activeUntil, "error", err.Error())
-		return ""
+	switch {
+	case (resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusServiceUnavailable) && isCloudflareChallengeResponse(resp.Header.Get("cf-mitigated"), resp.String()):
+		call.Status = chatGPTWebCFBlocked
+	case resp.StatusCode == http.StatusTooManyRequests:
+		call.Status = chatGPTWebRateLimited
+	case resp.StatusCode == http.StatusUnauthorized:
+		call.Status = chatGPTWebUnauthorized
+	case resp.StatusCode == http.StatusForbidden:
+		call.Status = chatGPTWebForbidden
+	case resp.StatusCode == http.StatusNotFound:
+		call.Status = chatGPTWebNotFound
+	case resp.IsSuccessState() && strings.TrimSpace(resp.String()) == "":
+		call.Status = chatGPTWebEmpty
+	case err == nil && resp.IsSuccessState():
+		call.Status = chatGPTWebOK
 	}
-
-	slog.Info("chatgpt_subscription_success", "plan_type", result.PlanType, "subscription_expires_at", activeUntil, "account_id", accountID)
-	return activeUntil
+	return call
 }
 
-// fillAccountInfo 从单个 account 对象中提取 plan_type 和 subscription_expires_at。
-// fallbackID 是该对象在 accounts 里的 map key，用于 account.account_id 缺失时兜底。
-func fillAccountInfo(info *ChatGPTAccountInfo, acct map[string]any, fallbackID string) {
+func extractChatGPTAccountInfo(acct map[string]any, fallbackID string) ChatGPTAccountInfo {
+	account, _ := acct["account"].(map[string]any)
+	info := ChatGPTAccountInfo{AccountID: chatGPTAccountObjectID(acct, fallbackID)}
+	if isChatGPTAccountExplicitlyDeactivated(acct) || isChatGPTAccountExplicitlyDeactivated(account) {
+		info.Deactivated = true
+		return info
+	}
 	info.PlanType = extractPlanType(acct)
-	info.SubscriptionExpiresAt = extractEntitlementExpiresAt(acct)
-	info.AccountID = chatGPTAccountObjectID(acct, fallbackID)
+	info.Structure, _ = account["structure"].(string)
+	switch info.Structure {
+	case "workspace":
+		info.WorkspaceRole, _ = account["account_user_role"].(string)
+	case "personal":
+	default:
+		info.Structure = ""
+	}
+	lastSubscription, _ := acct["last_active_subscription"].(map[string]any)
+	if willRenew, ok := lastSubscription["will_renew"].(bool); ok {
+		info.WillRenew = &willRenew
+	}
+	entitlement, _ := acct["entitlement"].(map[string]any)
+	info.SubscriptionExpiresAt, info.SubscriptionExpiresSource = extractEntitlementPeriod(entitlement)
+	return info
 }
 
 // chatGPTAccountObjectID 取单个 account 对象的账号标识。
 // accounts 的 map key 有时是 "default" 这类别名，所以优先读 account.account_id。
 func chatGPTAccountObjectID(acct map[string]any, fallbackID string) string {
 	if account, ok := acct["account"].(map[string]any); ok {
-		if id, ok := account["account_id"].(string); ok && strings.TrimSpace(id) != "" {
+		if value, exists := account["account_id"]; exists {
+			id, _ := value.(string)
 			return strings.TrimSpace(id)
 		}
 	}
@@ -355,6 +393,13 @@ func isUsableChatGPTAccountCandidate(acct map[string]any, now time.Time) bool {
 	return expiry.After(now)
 }
 
+func isChatGPTAccountExplicitlyDeactivated(obj map[string]any) bool {
+	if value, ok := obj["is_deactivated"].(bool); ok && value {
+		return true
+	}
+	return false
+}
+
 func hasChatGPTAccountDeactivatedMarker(obj map[string]any) bool {
 	for _, key := range []string{"deactivated", "is_deactivated", "disabled", "is_disabled"} {
 		if value, ok := obj[key].(bool); ok && value {
@@ -376,15 +421,28 @@ func hasChatGPTAccountDeactivatedMarker(obj map[string]any) bool {
 	return false
 }
 
-// extractEntitlementExpiresAt 从 entitlement 中提取 expires_at。
-// 预期为 RFC3339 字符串格式，如 "2026-05-02T20:32:12+00:00"。
 func extractEntitlementExpiresAt(acct map[string]any) string {
-	entitlement, ok := acct["entitlement"].(map[string]any)
-	if !ok {
-		return ""
-	}
+	entitlement, _ := acct["entitlement"].(map[string]any)
 	ea, _ := entitlement["expires_at"].(string)
 	return ea
+}
+
+func extractEntitlementPeriod(entitlement map[string]any) (string, string) {
+	for _, key := range []string{"cancels_at", "renews_at", "expires_at"} {
+		value, _ := entitlement[key].(string)
+		if validOpenAISubscriptionTime(value) {
+			if key == "expires_at" {
+				return value, OpenAISubscriptionSourceEntitlementExpires
+			}
+			return value, OpenAISubscriptionSourceEntitlementRenews
+		}
+	}
+	return "", ""
+}
+
+func validOpenAISubscriptionTime(value string) bool {
+	_, err := time.Parse(time.RFC3339, value)
+	return err == nil
 }
 
 func truncate(s string, n int) string {

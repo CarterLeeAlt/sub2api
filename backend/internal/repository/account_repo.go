@@ -15,6 +15,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"strconv"
 	"strings"
@@ -3214,6 +3215,77 @@ func (r *accountRepository) AutoPauseExpiredAccounts(ctx context.Context, now ti
 		}
 	}
 	return int64(len(accountIDs)), nil
+}
+
+// UpdateOpenAISubscriptionState applies verified subscription metadata, including
+// plan_type, for the credential owner and schedule observed before the upstream read.
+func (r *accountRepository) UpdateOpenAISubscriptionState(ctx context.Context, id int64, expected *service.Account, updates map[string]any, deleteKeys []string) (bool, error) {
+	if expected == nil || id <= 0 || id != expected.ID || !expected.IsOpenAIOAuth() || expected.IsCredentialShadow() || expected.IsOpenAIPersonalAccessToken() || expected.IsOpenAIAgentIdentity() {
+		return false, nil
+	}
+	if len(updates) == 0 && len(deleteKeys) == 0 {
+		return false, nil
+	}
+	for key := range updates {
+		if !service.IsOpenAISubscriptionCredentialKey(key) {
+			return false, fmt.Errorf("invalid subscription credential update key %q", key)
+		}
+	}
+	for _, key := range deleteKeys {
+		if !service.IsOpenAISubscriptionCredentialKey(key) {
+			return false, fmt.Errorf("invalid subscription credential delete key %q", key)
+		}
+	}
+	if updates == nil {
+		updates = map[string]any{}
+	}
+	if deleteKeys == nil {
+		deleteKeys = []string{}
+	}
+	payload, err := json.Marshal(updates)
+	if err != nil {
+		return false, err
+	}
+	schedule, err := json.Marshal(expected.Credentials["subscription_next_check_at"])
+	if err != nil {
+		return false, err
+	}
+	identity, nulls, err := marshalOAuthCredentialIdentity(expected.Credentials)
+	if err != nil {
+		return false, err
+	}
+	scoped := r.accountTransactionScope(ctx)
+	var planChanged bool
+	// Compare the old plan from the locked row, which may have changed while waiting.
+	err = scanSingleRow(ctx, scoped.sql, `WITH previous AS (
+		SELECT id, COALESCE(credentials->>'plan_type', '') AS old_plan FROM accounts
+		WHERE id = $1 AND deleted_at IS NULL AND platform = 'openai' AND type = 'oauth'
+		  AND status = 'active' AND parent_account_id IS NULL AND proxy_id IS NOT DISTINCT FROM $4
+		  AND ($5::jsonb || COALESCE(credentials, '{}'::jsonb)) @> $6::jsonb
+		  AND COALESCE(credentials->'subscription_next_check_at', 'null'::jsonb) = $7::jsonb
+		FOR UPDATE
+	), changed AS (
+		UPDATE accounts AS a
+		SET credentials = (COALESCE(a.credentials, '{}'::jsonb) - $2::text[]) || $3::jsonb, updated_at = NOW()
+		FROM previous WHERE a.id = previous.id
+		RETURNING a.id, previous.old_plan IS DISTINCT FROM COALESCE(a.credentials->>'plan_type', '') AS plan_changed
+	), enqueued AS (
+		INSERT INTO scheduler_outbox(event_type, account_id, payload)
+		SELECT $8, id, '{}'::jsonb FROM changed WHERE plan_changed
+	)
+	SELECT plan_changed FROM changed`, []any{id, pq.Array(deleteKeys), string(payload), expected.ProxyID, nulls, identity, string(schedule), service.SchedulerOutboxEventAccountChanged}, &planChanged)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if planChanged && r.schedulerCache != nil {
+		service.AfterAccountCommit(ctx, func(committed context.Context) {
+			go r.syncSchedulerAccountSnapshotDetached(committed, id)
+		})
+	}
+	return true, nil
 }
 
 // UpdateOpenAICodexWhamSnapshotIfNewer atomically rejects a WHAM write from an

@@ -141,6 +141,10 @@ func (*accountRepositoryStub) UpdateSessionWindowEnd(context.Context, int64, tim
 	return nil
 }
 func (*accountRepositoryStub) UpdateExtra(context.Context, int64, map[string]any) error { return nil }
+
+func (*accountRepositoryStub) UpdateOpenAISubscriptionState(context.Context, int64, *Account, map[string]any, []string) (bool, error) {
+	return false, nil
+}
 func (*accountRepositoryStub) BulkUpdate(context.Context, []int64, AccountBulkUpdate) (int64, error) {
 	return 0, nil
 }

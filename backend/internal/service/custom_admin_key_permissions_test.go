@@ -43,6 +43,22 @@ func TestScopedAdminPermissionRejectsUnlistedOptions(t *testing.T) {
 	}
 }
 
+func TestScopedAdminPermissionTreatsSubscriptionObservationsAsReadOnly(t *testing.T) {
+	for _, create := range []bool{true, false} {
+		for _, field := range []string{"subscription_expires_at", "subscription_expires_source", "subscription_will_renew", "subscription_checked_at", "subscription_check_status", "subscription_next_check_at", "subscription_fail_count", "workspace_role", "workspace_structure"} {
+			for _, value := range []string{`"2026-12-31T00:00:00Z"`, `null`} {
+				fields := map[string]json.RawMessage{"credentials": json.RawMessage(`{"` + field + `":` + value + `}`)}
+				_, err := scopedAccountFieldPermissions(fields, create)
+				require.Equal(t, "SCOPED_ACCOUNT_FIELD", infraerrors.Reason(err), field)
+			}
+		}
+		fields := map[string]json.RawMessage{"credentials": json.RawMessage(`{"plan_type":"plus"}`)}
+		permissions, err := scopedAccountFieldPermissions(fields, create)
+		require.NoError(t, err)
+		require.Equal(t, []string{"accounts.credentials"}, permissions)
+	}
+}
+
 type scopedPermissionsCapacityGroups struct{ groupCapacityGroupRepoStub }
 
 func (*scopedPermissionsCapacityGroups) ListScopedAdminCapacityGroupIDs(context.Context) ([]int64, error) {

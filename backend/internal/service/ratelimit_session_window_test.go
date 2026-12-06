@@ -21,6 +21,10 @@ type sessionWindowMockRepo struct {
 
 var _ AccountRepository = (*sessionWindowMockRepo)(nil)
 
+func (*sessionWindowMockRepo) UpdateOpenAISubscriptionState(context.Context, int64, *Account, map[string]any, []string) (bool, error) {
+	return false, nil
+}
+
 type swCall struct {
 	ID     int64
 	Start  *time.Time

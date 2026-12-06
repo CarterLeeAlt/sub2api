@@ -313,11 +313,17 @@ type Account struct {
 	QuotaDimension  string `json:"quota_dimension,omitempty"`
 
 	// 影子账号回填的母账号信息（仅影子非空，源自母账号 Credentials/Extra）
-	ParentEmail                 string `json:"parent_email,omitempty"`
-	ParentPlanType              string `json:"parent_plan_type,omitempty"`
-	ParentPrivacyMode           string `json:"parent_privacy_mode,omitempty"`
-	ParentSubscriptionExpiresAt string `json:"parent_subscription_expires_at,omitempty"`
-	ParentChatGPTAccountID      string `json:"parent_chatgpt_account_id,omitempty"`
+	ParentEmail                     string `json:"parent_email,omitempty"`
+	ParentPlanType                  string `json:"parent_plan_type,omitempty"`
+	ParentPrivacyMode               string `json:"parent_privacy_mode,omitempty"`
+	ParentSubscriptionExpiresAt     string `json:"parent_subscription_expires_at,omitempty"`
+	ParentSubscriptionExpiresSource string `json:"parent_subscription_expires_source,omitempty"`
+	ParentSubscriptionWillRenew     *bool  `json:"parent_subscription_will_renew,omitempty"`
+	ParentSubscriptionCheckedAt     string `json:"parent_subscription_checked_at,omitempty"`
+	ParentSubscriptionCheckStatus   string `json:"parent_subscription_check_status,omitempty"`
+	ParentWorkspaceRole             string `json:"parent_workspace_role,omitempty"`
+	ParentWorkspaceStructure        string `json:"parent_workspace_structure,omitempty"`
+	ParentChatGPTAccountID          string `json:"parent_chatgpt_account_id,omitempty"`
 
 	Proxy         *Proxy         `json:"proxy,omitempty"`
 	AccountGroups []AccountGroup `json:"account_groups,omitempty"`
@@ -413,13 +419,19 @@ type AccountListItem struct {
 	QuotaNotifyTotalEnabled    *bool    `json:"quota_notify_total_enabled,omitempty"`
 	QuotaNotifyTotalThreshold  *float64 `json:"quota_notify_total_threshold,omitempty"`
 
-	ParentAccountID             *int64 `json:"parent_account_id,omitempty"`
-	QuotaDimension              string `json:"quota_dimension,omitempty"`
-	ParentEmail                 string `json:"parent_email,omitempty"`
-	ParentPlanType              string `json:"parent_plan_type,omitempty"`
-	ParentPrivacyMode           string `json:"parent_privacy_mode,omitempty"`
-	ParentSubscriptionExpiresAt string `json:"parent_subscription_expires_at,omitempty"`
-	ParentChatGPTAccountID      string `json:"parent_chatgpt_account_id,omitempty"`
+	ParentAccountID                 *int64 `json:"parent_account_id,omitempty"`
+	QuotaDimension                  string `json:"quota_dimension,omitempty"`
+	ParentEmail                     string `json:"parent_email,omitempty"`
+	ParentPlanType                  string `json:"parent_plan_type,omitempty"`
+	ParentPrivacyMode               string `json:"parent_privacy_mode,omitempty"`
+	ParentSubscriptionExpiresAt     string `json:"parent_subscription_expires_at,omitempty"`
+	ParentSubscriptionExpiresSource string `json:"parent_subscription_expires_source,omitempty"`
+	ParentSubscriptionWillRenew     *bool  `json:"parent_subscription_will_renew,omitempty"`
+	ParentSubscriptionCheckedAt     string `json:"parent_subscription_checked_at,omitempty"`
+	ParentSubscriptionCheckStatus   string `json:"parent_subscription_check_status,omitempty"`
+	ParentWorkspaceRole             string `json:"parent_workspace_role,omitempty"`
+	ParentWorkspaceStructure        string `json:"parent_workspace_structure,omitempty"`
+	ParentChatGPTAccountID          string `json:"parent_chatgpt_account_id,omitempty"`
 
 	Proxy    *Proxy  `json:"proxy,omitempty"`
 	GroupIDs []int64 `json:"group_ids,omitempty"`

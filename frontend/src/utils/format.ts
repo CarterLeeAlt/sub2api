@@ -170,6 +170,56 @@ export function formatDateTimeToMinute(
   )
 }
 
+const singaporeDateTime = new Intl.DateTimeFormat('en-GB', {
+  timeZone: 'Asia/Singapore',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+  hourCycle: 'h23'
+})
+
+export function formatSingaporeDateTime(timestamp: number): string {
+  const parts = Object.fromEntries(singaporeDateTime.formatToParts(timestamp).map(({ type, value }) => [type, value]))
+  const hour = parts.hour === '24' ? '00' : parts.hour
+  return `${parts.year.padStart(4, '0')}-${parts.month}-${parts.day} ${hour}:${parts.minute}:${parts.second}`
+}
+
+/** Parse a billing timestamp, preserving the wall time and offset reported by the source. */
+export function parseBillingDateTime(value: string | undefined): {
+  timestamp: number | null
+  originalTime: string
+  offsetLabel: string | null
+} | null {
+  if (!value) return null
+  const match = /^(\d{4}-\d{2}-\d{2})(?:[T ](\d{2}:\d{2})(?::(\d{2})(\.\d+)?)?(Z|([+-])(\d{2}):(\d{2}))?)?$/i.exec(value.trim())
+  if (!match) return null
+
+  const [, day, hourMinute, second, fraction = '', offset, sign, offsetHour, offsetMinute] = match
+  const wallTime = `${day}T${hourMinute ?? '00:00'}:${second ?? '00'}`
+  const calendarTime = new Date(`${wallTime}Z`)
+  // Reject normalized calendar overflows, such as February 30 or 24:00:00.
+  if (!Number.isFinite(calendarTime.getTime()) || calendarTime.toISOString().slice(0, 19) !== wallTime) return null
+
+  if (sign && (Number(offsetHour) > 23 || Number(offsetMinute) > 59)) return null
+  if (!offset) {
+    return { timestamp: null, originalTime: value, offsetLabel: null }
+  }
+
+  const timestamp = second ? Date.parse(`${wallTime}${fraction}${offset}`) : null
+  if (timestamp !== null && !Number.isFinite(timestamp)) return null
+
+  return {
+    timestamp,
+    originalTime: second ? `${day} ${hourMinute}:${second}` : `${day} ${hourMinute}`,
+    offsetLabel: !sign || (Number(offsetHour) === 0 && offsetMinute === '00')
+      ? 'UTC+0'
+      : `UTC${sign}${Number(offsetHour)}${offsetMinute === '00' ? '' : `:${offsetMinute}`}`
+  }
+}
+
 /**
  * 格式化为 date 控件值（YYYY-MM-DD，使用本地时间）
  */

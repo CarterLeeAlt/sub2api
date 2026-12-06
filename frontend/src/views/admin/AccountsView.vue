@@ -218,6 +218,14 @@
               >
                 {{ accountDisplayEmail(row) }}
               </span>
+              <span
+                v-if="workspaceRoleBadges[row.id]"
+                class="mt-0.5 max-w-[200px] self-start truncate rounded px-1.5 py-0.5 text-[10px] font-medium leading-tight"
+                :class="workspaceRoleBadges[row.id].className"
+                :title="workspaceRoleBadges[row.id].title"
+              >
+                {{ workspaceRoleBadges[row.id].label }}
+              </span>
             </div>
           </template>
           <template #cell-notes="{ value }">
@@ -231,7 +239,8 @@
                   :auth-mode="getOpenAIAuthMode(row)"
                   :plan-type="getAccountPlanType(row)"
                   :privacy-mode="row.extra?.privacy_mode || row.parent_privacy_mode"
-                  :subscription-expires-at="row.credentials?.subscription_expires_at || row.parent_subscription_expires_at" />
+                  :now="accountStatusNow"
+                  v-bind="getSubscriptionBadgeProps(row)" />
                 <span
                   v-if="getAntigravityTierLabel(row)"
                   :class="['inline-block rounded px-1.5 py-0.5 text-[10px] font-medium', getAntigravityTierClass(row)]"
@@ -340,7 +349,7 @@
             <UpstreamBillingRateCell
               :account="row"
               :global-probe-enabled="upstreamBillingProbeGloballyEnabled"
-              :now="upstreamBillingNow"
+              :now="accountStatusNow"
               :probing="probingUpstreamBilling.has(row.id)"
               @probe="handleProbeUpstreamBilling(row)"
             />
@@ -500,6 +509,7 @@ import TLSFingerprintProfilesModal from '@/components/admin/TLSFingerprintProfil
 import { fetchAllAccountIds } from '@/utils/accountSelection'
 import { buildAccountUsageRefreshKey } from '@/utils/accountUsageRefresh'
 import { formatDateTime, formatRelativeTime } from '@/utils/format'
+import { normalizeWorkspaceRole } from '@/utils/openaiSubscription'
 import { proxyExpiryBadgeClass, proxyExpiryLabelKey } from '@/utils/proxyExpiry'
 import { extractApiErrorMessage } from '@/utils/apiError'
 import { sanitizeUrl } from '@/utils/url'
@@ -623,11 +633,11 @@ const exportingData = ref(false)
 const probingUpstreamBilling = reactive(new Set<number>())
 const syncingUpstreamGroup = reactive(new Set<number>())
 const upstreamBillingProbeGloballyEnabled = ref<boolean | undefined>(undefined)
-const upstreamBillingNow = ref(Date.now())
+const accountStatusNow = ref(Date.now())
 const upstreamBillingRateETag = ref<string | null>(null)
 const upstreamBillingRateRefreshing = ref(false)
 let upstreamBillingRateAbortController: AbortController | null = null
-useIntervalFn(() => { upstreamBillingNow.value = Date.now() }, 60_000)
+useIntervalFn(() => { accountStatusNow.value = Date.now() }, 60_000)
 
 // Account tools dropdown
 const showAccountToolsDropdown = ref(false)
@@ -1223,7 +1233,7 @@ const applyUpstreamBillingRateSnapshots = async (
 
   if (changed) {
     accounts.value = nextAccounts
-    upstreamBillingNow.value = Date.now()
+    accountStatusNow.value = Date.now()
   }
 }
 
@@ -1323,7 +1333,7 @@ const handleSort = (key: string, order: AccountSortOrder) => {
 
 watch(loading, (isLoading, wasLoading) => {
   if (wasLoading && !isLoading) {
-    upstreamBillingNow.value = Date.now()
+    accountStatusNow.value = Date.now()
   }
   if (wasLoading && !isLoading && pendingTodayStatsRefresh.value) {
     pendingTodayStatsRefresh.value = false
@@ -1448,7 +1458,7 @@ const refreshAccountsIncrementally = async () => {
       mergeAccountsIncrementally(result.data.items || [])
       hasPendingListSync.value = false
     }
-    upstreamBillingNow.value = Date.now()
+    accountStatusNow.value = Date.now()
 
     await refreshTodayStatsBatch()
   } catch (error) {
@@ -1645,6 +1655,52 @@ function getOpenAIAuthMode(row: any): string | undefined {
   const authMode = row.credentials?.auth_mode
   return typeof authMode === 'string' && authMode.trim() ? authMode : undefined
 }
+
+function getSubscriptionBadgeProps(row: AccountListItem) {
+  const credentials = row.credentials
+  const expiresAt = firstNonBlankString(credentials?.subscription_expires_at)
+  if (row.parent_account_id != null || (!expiresAt && row.parent_subscription_expires_at)) {
+    return {
+      subscriptionExpiresAt: row.parent_subscription_expires_at,
+      subscriptionExpiresSource: row.parent_subscription_expires_source,
+      subscriptionWillRenew: row.parent_subscription_will_renew,
+      subscriptionCheckedAt: row.parent_subscription_checked_at,
+      subscriptionCheckStatus: row.parent_subscription_check_status
+    }
+  }
+
+  return {
+    subscriptionExpiresAt: expiresAt,
+    subscriptionExpiresSource: firstNonBlankString(credentials?.subscription_expires_source),
+    subscriptionWillRenew: typeof credentials?.subscription_will_renew === 'boolean' ? credentials.subscription_will_renew : undefined,
+    subscriptionCheckedAt: firstNonBlankString(credentials?.subscription_checked_at),
+    subscriptionCheckStatus: firstNonBlankString(credentials?.subscription_check_status)
+  }
+}
+
+const workspaceRoleClasses = {
+  owner: 'bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300',
+  admin: 'bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-300',
+  member: 'bg-gray-100 text-gray-600 dark:bg-gray-700/60 dark:text-gray-300'
+}
+const workspaceRoleBadges = computed(() => {
+  const badges: Record<number, { label: string; title: string; className: string }> = {}
+  for (const row of accounts.value) {
+    if (row.platform !== 'openai' || row.type !== 'oauth') continue
+    const isShadow = row.parent_account_id != null
+    const structure = isShadow ? row.parent_workspace_structure : row.credentials?.workspace_structure
+    const rawRole = isShadow ? row.parent_workspace_role : row.credentials?.workspace_role
+    if (structure !== 'workspace' || typeof rawRole !== 'string' || !rawRole.trim()) continue
+
+    const role = normalizeWorkspaceRole(rawRole)
+    badges[row.id] = {
+      label: role === 'unknown' ? rawRole.trim() : t(`admin.accounts.workspaceRole.${role}`),
+      title: t('admin.accounts.workspaceRole.description', { role: rawRole }),
+      className: workspaceRoleClasses[role === 'unknown' ? 'member' : role]
+    }
+  }
+  return badges
+})
 
 // Antigravity 订阅等级辅助函数
 function getAntigravityTierFromRow(row: any): string | null {
@@ -2185,12 +2241,52 @@ const syncPaginationAfterLocalRemoval = () => {
   hasPendingListSync.value = nextTotal > 0
 }
 
+const syncVisibleSparkShadows = (list: AccountListItem[], parentAccount: AccountListItem): AccountListItem[] => {
+  if (
+    parentAccount.platform !== 'openai' ||
+    parentAccount.type !== 'oauth' ||
+    parentAccount.parent_account_id
+  ) {
+    return list
+  }
+  const creds = (parentAccount.credentials ?? {}) as Record<string, any>
+  const extra = (parentAccount.extra ?? {}) as Record<string, any>
+  const strOrUndef = (value: unknown): string | undefined =>
+    typeof value === 'string' && value.trim() !== '' ? value : undefined
+  const boolOrUndef = (value: unknown): boolean | undefined =>
+    typeof value === 'boolean' ? value : undefined
+  const rawStructure = strOrUndef(creds.workspace_structure)
+  const parentStructure: 'workspace' | 'personal' | undefined =
+    rawStructure === 'workspace' || rawStructure === 'personal' ? rawStructure : undefined
+  return list.map(item =>
+    item.parent_account_id !== parentAccount.id
+      ? item
+      : {
+          ...item,
+          parent_email: strOrUndef(creds.email),
+          parent_plan_type: strOrUndef(creds.plan_type),
+          parent_privacy_mode: strOrUndef(extra.privacy_mode),
+          parent_subscription_expires_at: strOrUndef(creds.subscription_expires_at),
+          parent_subscription_expires_source: strOrUndef(creds.subscription_expires_source),
+          parent_subscription_will_renew: boolOrUndef(creds.subscription_will_renew),
+          parent_subscription_checked_at: strOrUndef(creds.subscription_checked_at),
+          parent_subscription_check_status: strOrUndef(creds.subscription_check_status),
+          parent_workspace_role: strOrUndef(creds.workspace_role),
+          parent_workspace_structure: parentStructure,
+          parent_chatgpt_account_id: strOrUndef(creds.chatgpt_account_id)
+        }
+  )
+}
+
 const patchAccountInList = (updatedAccount: Account) => {
   const index = accounts.value.findIndex(account => account.id === updatedAccount.id)
   if (index === -1) return
   const mergedAccount = mergeRuntimeFields(accounts.value[index], updatedAccount)
   if (!accountMatchesCurrentFilters(mergedAccount)) {
-    accounts.value = accounts.value.filter(account => account.id !== mergedAccount.id)
+    accounts.value = syncVisibleSparkShadows(
+      accounts.value.filter(account => account.id !== mergedAccount.id),
+      mergedAccount
+    )
     syncPaginationAfterLocalRemoval()
     removeSelectedAccounts([mergedAccount.id])
     if (menu.acc?.id === mergedAccount.id) {
@@ -2201,13 +2297,13 @@ const patchAccountInList = (updatedAccount: Account) => {
   }
   const nextAccounts = [...accounts.value]
   nextAccounts[index] = mergedAccount
-  accounts.value = nextAccounts
+  accounts.value = syncVisibleSparkShadows(nextAccounts, mergedAccount)
   syncAccountRefs(mergedAccount)
 }
 const patchUpstreamBillingSnapshot = (accountID: number, snapshot: UpstreamBillingProbeSnapshot) => {
   const account = accounts.value.find(item => item.id === accountID)
   if (!account) return
-  upstreamBillingNow.value = Date.now()
+  accountStatusNow.value = Date.now()
   patchAccountInList({
     ...account,
     ...(typeof snapshot.synced_rate_multiplier === 'number'

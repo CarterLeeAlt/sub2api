@@ -93,7 +93,10 @@ func scopedAccountFieldPermissions(fields map[string]json.RawMessage, create boo
 					permissions = append(permissions, "accounts.credentials")
 					continue
 				}
-				if slices.Contains([]string{"email", "chatgpt_account_id", "chatgpt_user_id", "organization_id", "plan_type", "subscription_expires_at", "client_id"}, name) {
+				if name != "plan_type" && IsOpenAISubscriptionCredentialKey(name) {
+					return nil, infraerrors.BadRequest("SCOPED_ACCOUNT_FIELD", "订阅核对字段仅供读取")
+				}
+				if slices.Contains([]string{"email", "chatgpt_account_id", "chatgpt_user_id", "organization_id", "plan_type", "client_id"}, name) {
 					var text string
 					if json.Unmarshal(value, &text) != nil || len(text) > 4096 {
 						return nil, infraerrors.BadRequest("SCOPED_ACCOUNT_CREDENTIALS", "身份字段格式无效")
@@ -141,6 +144,12 @@ func scopedAccountFieldPermissions(fields map[string]json.RawMessage, create boo
 		}
 	}
 	return permissions, nil
+}
+
+// ScopedAccountIdentityCredentialKeys is the read projection for accounts.identity.read.
+func ScopedAccountIdentityCredentialKeys() []string {
+	return []string{"email", "plan_type", "subscription_expires_at", "subscription_expires_source",
+		"subscription_will_renew", "subscription_checked_at", "subscription_check_status", "workspace_role", "workspace_structure"}
 }
 
 func (s *adminServiceImpl) ScopedAdminList(ctx context.Context, p pagination.PaginationParams, platform, kind, status, search string, groupID int64) ([]Account, int64, error) {

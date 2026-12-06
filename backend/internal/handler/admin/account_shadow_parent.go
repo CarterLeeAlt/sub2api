@@ -21,6 +21,12 @@ func enrichShadowParentInfo(items []AccountWithConcurrency, parents map[int64]*s
 		a.ParentEmail = p.GetCredential("email")
 		a.ParentPlanType = p.GetCredential("plan_type")
 		a.ParentSubscriptionExpiresAt = p.GetCredential("subscription_expires_at")
+		a.ParentSubscriptionExpiresSource = p.GetCredential("subscription_expires_source")
+		a.ParentSubscriptionWillRenew = p.GetCredentialAsBool("subscription_will_renew")
+		a.ParentSubscriptionCheckedAt = p.GetCredential("subscription_checked_at")
+		a.ParentSubscriptionCheckStatus = p.GetCredential("subscription_check_status")
+		a.ParentWorkspaceRole = p.GetCredential("workspace_role")
+		a.ParentWorkspaceStructure = p.GetCredential("workspace_structure")
 		a.ParentChatGPTAccountID = p.GetCredential("chatgpt_account_id")
 		a.ParentPrivacyMode = p.GetExtraString("privacy_mode")
 	}

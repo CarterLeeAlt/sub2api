@@ -5,15 +5,18 @@ package admin
 import (
 	"context"
 	"encoding/json"
-	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
+	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
+	"github.com/imroc/req/v3"
 	"github.com/stretchr/testify/require"
 )
 
@@ -102,7 +105,12 @@ func TestScopedAdminPermissionPaginationContract(t *testing.T) {
 }
 
 func (s *scopedPermissionAccountService) GetAccount(context.Context, int64) (*service.Account, error) {
-	return &service.Account{ID: 1, Platform: "openai", Type: "oauth", GroupIDs: []int64{2, 3}, Credentials: map[string]any{"email": "test@example.com", "plan_type": "plus", "access_token": "SECRET"}, Extra: map[string]any{"email": "test@example.com", "codex_usage_updated_at": "2026-10-24T00:00:00Z", "codex_7d_used_percent": 100, "codex_7d_reset_at": "2026-10-30T00:00:00Z", "private": "SECRET"}}, nil
+	return &service.Account{ID: 1, Platform: "openai", Type: "oauth", GroupIDs: []int64{2, 3}, Credentials: map[string]any{
+		"email": "test@example.com", "plan_type": "team", "access_token": "SECRET",
+		"subscription_expires_source": service.OpenAISubscriptionSourceSubscriptions, "subscription_will_renew": false,
+		"subscription_checked_at": "2026-10-24T00:00:00Z", "subscription_check_status": service.OpenAISubscriptionCheckStatusOK,
+		"workspace_role": "account-member", "workspace_structure": "workspace", "subscription_fail_count": 2,
+	}, Extra: map[string]any{"email": "test@example.com", "codex_usage_updated_at": "2026-10-24T00:00:00Z", "codex_7d_used_percent": 100, "codex_7d_reset_at": "2026-10-30T00:00:00Z", "private": "SECRET"}}, nil
 }
 
 func TestScopedAdminPermissionIdentityAndUsageAreIndependent(t *testing.T) {
@@ -122,7 +130,11 @@ func TestScopedAdminPermissionIdentityAndUsageAreIndependent(t *testing.T) {
 		require.NotContains(t, w.Body.String(), "SECRET")
 		require.Contains(t, w.Body.String(), `"group_ids":[2]`)
 		a := adminaccess.Account{ID: 1, GroupIDs: []int64{2}, Type: "oauth", Platform: "openai"}
-		require.Equal(t, policy.AllowsAccount("accounts.identity.read", a), strings.Contains(w.Body.String(), "test@example.com"))
+		identityAllowed := policy.AllowsAccount("accounts.identity.read", a)
+		for _, value := range []string{"test@example.com", `"subscription_expires_source":"subscriptions_active_until"`, `"subscription_will_renew":false`, `"subscription_checked_at":"2026-10-24T00:00:00Z"`, `"subscription_check_status":"ok"`, `"workspace_role":"account-member"`, `"workspace_structure":"workspace"`} {
+			require.Equal(t, identityAllowed, strings.Contains(w.Body.String(), value), value)
+		}
+		require.NotContains(t, w.Body.String(), "subscription_fail_count")
 		require.Equal(t, policy.AllowsAccount("accounts.usage.read", a), strings.Contains(w.Body.String(), "codex_7d_used_percent"))
 		w = httptest.NewRecorder()
 		r.ServeHTTP(w, httptest.NewRequest("GET", "/api/v1/admin/accounts/1/usage?source=active&force=true", nil))
@@ -172,4 +184,88 @@ func TestScopedAdminPermissionRefreshRejectsMissingGlobalGrant(t *testing.T) {
 		require.Equal(t, 403, w.Code)
 		require.NotContains(t, w.Body.String(), "SECRET")
 	}
+}
+
+type scopedPermissionRefreshAccount struct {
+	service.AdminService
+	service.AccountRepository
+	account *service.Account
+}
+
+func (s *scopedPermissionRefreshAccount) GetAccount(context.Context, int64) (*service.Account, error) {
+	return s.account, nil
+}
+
+func (s *scopedPermissionRefreshAccount) GetByID(context.Context, int64) (*service.Account, error) {
+	return s.account, nil
+}
+
+func (s *scopedPermissionRefreshAccount) ScopedAdminList(context.Context, pagination.PaginationParams, string, string, string, string, int64) ([]service.Account, int64, error) {
+	panic("unexpected account listing")
+}
+
+func (s *scopedPermissionRefreshAccount) ScopedAdminWrite(ctx context.Context, _ int64, _ string, _ map[string]json.RawMessage, run func(context.Context, *service.Account) (*service.Account, error)) (*service.Account, error) {
+	return run(ctx, s.account)
+}
+
+func (s *scopedPermissionRefreshAccount) UpdateOpenAIOAuthCredentialsIfUnchanged(_ context.Context, _ int64, _ map[string]any, _ *int64, credentials map[string]any) (bool, error) {
+	s.account.Credentials = credentials
+	return true, nil
+}
+
+func (*scopedPermissionRefreshAccount) EnsureOpenAIPrivacy(context.Context, *service.Account) string {
+	return service.PrivacyModeTrainingOff
+}
+
+func TestScopedAdminPermissionAccountRefreshForcesSubscriptionCheck(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	now := time.Now().UTC()
+	oldExpiry := now.Add(24 * time.Hour).Format(time.RFC3339)
+	newExpiry := now.Add(48 * time.Hour).Format(time.RFC3339)
+	var requests []string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests = append(requests, r.URL.Path)
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/backend-api/accounts/check/v4-2023-04-27":
+			_, _ = w.Write([]byte(`{"accounts":{"target":{"account":{"plan_type":"plus"}}}}`))
+		case "/backend-api/subscriptions":
+			_ = json.NewEncoder(w).Encode(map[string]string{"active_until": newExpiry})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer upstream.Close()
+	upstreamURL, err := url.Parse(upstream.URL)
+	require.NoError(t, err)
+	repo := &scopedPermissionRefreshAccount{account: &service.Account{
+		ID: 1, Platform: service.PlatformOpenAI, Type: service.AccountTypeOAuth, Status: service.StatusActive, GroupIDs: []int64{2},
+		Credentials: map[string]any{
+			"access_token": "local-test-token", "chatgpt_account_id": "target", "plan_type": "plus",
+			"subscription_expires_at": oldExpiry, "subscription_next_check_at": now.Add(time.Hour).Format(time.RFC3339),
+		},
+		Extra: map[string]any{"privacy_mode": service.PrivacyModeTrainingOff},
+	}}
+	oauth := service.NewOpenAIOAuthService(nil, nil)
+	oauth.SetRefreshAPI(service.NewOAuthRefreshAPI(repo, nil))
+	oauth.SetPrivacyClientFactory(func(string) (*req.Client, error) {
+		return req.C().WrapRoundTripFunc(func(rt req.RoundTripper) req.RoundTripFunc {
+			return func(r *req.Request) (*req.Response, error) {
+				r.URL.Scheme, r.URL.Host = upstreamURL.Scheme, upstreamURL.Host
+				return rt.RoundTrip(r)
+			}
+		}), nil
+	})
+	h := &AccountHandler{adminService: repo, openaiOAuthService: oauth}
+	router := gin.New()
+	router.Use(func(c *gin.Context) {
+		policy := adminaccess.Policy{Rules: []adminaccess.Rule{{Permissions: []string{"accounts.refresh"}, GroupIDs: []int64{2}, AccountTypes: []string{"oauth"}}}}
+		c.Request = c.Request.WithContext(adminaccess.WithPrincipal(c.Request.Context(), &adminaccess.Principal{Policy: policy}))
+	}, h.ScopedAdminKeyAccounts)
+	router.POST("/api/v1/admin/accounts/:id/refresh", func(*gin.Context) { t.Fatal("unexpected full-admin route") })
+	response := httptest.NewRecorder()
+	router.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/api/v1/admin/accounts/1/refresh", nil))
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	require.Equal(t, []string{"/backend-api/accounts/check/v4-2023-04-27", "/backend-api/subscriptions"}, requests)
+	require.Equal(t, newExpiry, repo.account.GetCredential("subscription_expires_at"))
 }

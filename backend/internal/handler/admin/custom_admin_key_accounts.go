@@ -56,9 +56,16 @@ func scopedAdminAccountDTO(a *service.Account, p adminaccess.Policy) gin.H {
 		if credentials == nil {
 			credentials = gin.H{}
 		}
-		for _, key := range []string{"email", "plan_type", "subscription_expires_at"} {
-			if value, ok := a.Credentials[key].(string); ok {
-				credentials[key] = value
+		for _, key := range service.ScopedAccountIdentityCredentialKeys() {
+			switch value := a.Credentials[key].(type) {
+			case string:
+				if key != "subscription_will_renew" {
+					credentials[key] = value
+				}
+			case bool:
+				if key == "subscription_will_renew" {
+					credentials[key] = value
+				}
 			}
 		}
 		result["credentials"] = credentials

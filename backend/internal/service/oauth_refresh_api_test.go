@@ -63,6 +63,41 @@ func activeRefreshAPITestAccount(account *Account) *Account {
 	return &copy
 }
 
+func TestOpenAISubscriptionRefreshRebasePreservesNewerSchedule(t *testing.T) {
+	const checkedAt = "2026-12-06T00:00:00Z"
+	const nextCheckAt = "2026-12-07T00:00:00Z"
+	account := &Account{ID: 42, Platform: PlatformOpenAI, Type: AccountTypeOAuth, Status: StatusActive, Credentials: map[string]any{
+		"access_token": "old", "refresh_token": "old-refresh", "plan_type": "plus", "workspace_role": "account-owner",
+		"subscription_checked_at": checkedAt, "subscription_next_check_at": "2026-12-06T01:00:00Z",
+	}}
+	attempted := snapshotOAuthRefreshAccount(account)
+	rotated := shallowCopyMap(attempted.Credentials)
+	rotated["access_token"], rotated["refresh_token"] = "rotated", "rotated-refresh"
+	rotated["subscription_next_check_at"], rotated["subscription_check_status"] = "2026-12-06T06:00:00Z", OpenAISubscriptionCheckStatusFailed
+	delete(rotated, "workspace_role")
+	repo := &refreshAPIAccountRepo{account: account, beforeSuccessCAS: func(r *refreshAPIAccountRepo) {
+		if r.openAISuccessCASCalls == 1 {
+			proxy := int64(5)
+			r.account.ProxyID = &proxy
+			r.account.Credentials["plan_type"] = "pro"
+			r.account.Credentials["workspace_role"] = "account-member"
+			r.account.Credentials["subscription_checked_at"] = "2026-12-06T03:00:00Z"
+			r.account.Credentials["subscription_next_check_at"] = nextCheckAt
+			r.account.Credentials["subscription_check_status"] = OpenAISubscriptionCheckStatusOK
+		}
+	}}
+	current, applied, err := persistOpenAIRefreshCredentials(t.Context(), repo, attempted, rotated)
+	require.NoError(t, err)
+	require.True(t, applied)
+	require.Equal(t, 2, repo.openAISuccessCASCalls)
+	require.Equal(t, "rotated", current.GetCredential("access_token"))
+	require.Equal(t, "rotated-refresh", current.GetCredential("refresh_token"))
+	require.Equal(t, "pro", current.GetCredential("plan_type"))
+	require.Equal(t, "account-member", current.GetCredential("workspace_role"))
+	require.Equal(t, nextCheckAt, current.GetCredential("subscription_next_check_at"))
+	require.Equal(t, OpenAISubscriptionCheckStatusOK, current.GetCredential("subscription_check_status"))
+}
+
 func (r *refreshAPIAccountRepo) Update(_ context.Context, _ *Account) error {
 	r.updateCalls++
 	return r.updateErr

@@ -194,7 +194,7 @@ func TestScopedAdminIdentityProjectionBatchesAuthorizedPagePostgres(t *testing.T
 			identityQueries = append(identityQueries, query)
 		}
 	}))
-	_, err := db.Exec(`INSERT INTO accounts(id,credentials,extra) SELECT i,'{"email":"batch@example.com","access_token":"SECRET","model_mapping":{"alias":"target"}}'::jsonb,'{"email":"batch@example.com","codex_7d_used_percent":90,"private":"SECRET"}'::jsonb FROM generate_series(100,199) i;
+	_, err := db.Exec(`INSERT INTO accounts(id,credentials,extra) SELECT i,'{"email":"batch@example.com","access_token":"SECRET","model_mapping":{"alias":"target"},"subscription_expires_source":"subscriptions_active_until","subscription_will_renew":false,"subscription_checked_at":"2026-12-06T00:00:00Z","subscription_check_status":"ok","workspace_role":"account-member","workspace_structure":"workspace","subscription_fail_count":3}'::jsonb,'{"email":"batch@example.com","codex_7d_used_percent":90,"private":"SECRET"}'::jsonb FROM generate_series(100,199) i;
  INSERT INTO account_groups(account_id,group_id) SELECT i,CASE WHEN i%2=0 THEN 1 ELSE 2 END FROM generate_series(100,199) i;`)
 	require.NoError(t, err)
 	policy := adminaccess.Policy{Rules: []adminaccess.Rule{
@@ -221,8 +221,19 @@ func TestScopedAdminIdentityProjectionBatchesAuthorizedPagePostgres(t *testing.T
 		if row.ID >= 100 {
 			require.Equal(t, map[string]string{"alias": "target"}, row.Credentials["model_mapping"])
 			require.Equal(t, policy.AllowsAccount("accounts.usage.read", resource), row.Extra["codex_7d_used_percent"] != nil)
+			if policy.AllowsAccount("accounts.identity.read", resource) {
+				require.Equal(t, service.OpenAISubscriptionSourceSubscriptions, row.Credentials["subscription_expires_source"])
+				require.Equal(t, false, row.Credentials["subscription_will_renew"])
+				require.Equal(t, "2026-12-06T00:00:00Z", row.Credentials["subscription_checked_at"])
+				require.Equal(t, service.OpenAISubscriptionCheckStatusOK, row.Credentials["subscription_check_status"])
+				require.Equal(t, "account-member", row.Credentials["workspace_role"])
+				require.Equal(t, "workspace", row.Credentials["workspace_structure"])
+			} else {
+				require.NotContains(t, row.Credentials, "subscription_will_renew")
+			}
 		}
 		require.NotContains(t, row.Credentials, "access_token")
+		require.NotContains(t, row.Credentials, "subscription_fail_count")
 		require.NotContains(t, row.Extra, "private")
 	}
 	require.Equal(t, 1, len(identityQueries), "同一分页的身份信息必须单次批量读取")
