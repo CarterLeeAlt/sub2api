@@ -1681,9 +1681,9 @@ function getSubscriptionBadgeProps(row: AccountListItem) {
 const workspaceRoleClasses = {
   owner: 'bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300',
   admin: 'bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-300',
-  member: 'bg-sky-50 text-sky-700 ring-1 ring-inset ring-sky-200/80 dark:bg-sky-900/30 dark:text-sky-300 dark:ring-sky-700/50',
+  member: 'bg-sky-100 text-sky-700 dark:bg-sky-900/30 dark:text-sky-300',
   unknown: 'bg-gray-100 text-gray-600 dark:bg-gray-700/60 dark:text-gray-300',
-  pat: 'bg-gray-50 text-gray-500 ring-1 ring-inset ring-gray-300/80 dark:bg-gray-800/60 dark:text-gray-400 dark:ring-gray-600/60'
+  pat: 'bg-gray-100 text-gray-500 dark:bg-gray-700/60 dark:text-gray-400'
 }
 const workspaceRoleBadges = computed(() => {
   const badges: Record<number, { label: string; title: string; className: string }> = {}

@@ -408,14 +408,16 @@ describe('admin AccountsView — 账号行展示', () => {
     ])
     expect(badges[0].classes()).toEqual(expect.arrayContaining(['bg-amber-100', 'dark:text-amber-300']))
     expect(badges[1].classes()).toEqual(expect.arrayContaining(['bg-blue-100', 'dark:text-blue-300']))
-    expect(badges[2].classes()).toEqual(expect.arrayContaining(['bg-sky-50', 'text-sky-700', 'dark:text-sky-300']))
+    expect(badges[2].classes()).toEqual(expect.arrayContaining(['bg-sky-100', 'text-sky-700', 'dark:text-sky-300']))
+    expect(badges[2].classes()).not.toContain('ring-1')
     expect(badges[3].classes()).toContain('bg-gray-100')
     expect(badges[3].attributes('title')).toBe('工作区角色（account_user_role）：account-billing-manager')
 
     const patBadge = wrapper.get('span[title="PAT 个人访问令牌不支持查询 ChatGPT 工作区角色"]')
     expect(patBadge.text()).toBe('N/A')
     expect(patBadge.element.previousElementSibling?.textContent?.trim()).toBe('pat@example.com')
-    expect(patBadge.classes()).toEqual(expect.arrayContaining(['bg-gray-50', 'text-gray-500', 'dark:text-gray-400']))
+    expect(patBadge.classes()).toEqual(expect.arrayContaining(['bg-gray-100', 'text-gray-500', 'dark:text-gray-400']))
+    expect(patBadge.classes()).not.toContain('ring-1')
 
     wrapper.unmount()
   })
