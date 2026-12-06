@@ -188,4 +188,23 @@ describe('PlatformTypeBadge subscription expiration', () => {
     await hover(trigger)
     expect(tooltip().text()).not.toContain('准确度 / 来源说明')
   })
+
+  it('applies independent rounded-md corners to every badge across row 1 and row 2 without adding horizontal gaps', () => {
+    const badge = mountBadge({ privacyMode: 'training_off' })
+    const rows = badge.findAll(':scope > div')
+    expect(rows.length).toBeGreaterThanOrEqual(2)
+    expect(badge.classes()).toContain('items-start')
+    expect(badge.classes()).toContain('gap-0.5')
+
+    for (const row of rows.slice(0, 2)) {
+      expect(row.classes()).not.toContain('overflow-hidden')
+      expect(row.classes()).not.toContain('rounded-md')
+      expect(row.classes().some(cls => cls.startsWith('gap-'))).toBe(false)
+      const tags = row.findAll(':scope > span')
+      expect(tags).toHaveLength(2)
+      for (const tag of tags) {
+        expect(tag.classes()).toContain('rounded-md')
+      }
+    }
+  })
 })
