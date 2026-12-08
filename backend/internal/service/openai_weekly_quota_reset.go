@@ -32,7 +32,7 @@ const openAICreditResetWindowsUnknown = "unknown"
 // initialized period boundaries must never reach back before this moment.
 const OpenAIIdentityBoundAtKey = "codex_identity_bound_at"
 
-const openAIIdleWindowSlackSeconds = 60
+const OpenAIIdleWindowSlackSeconds = 60
 
 // WHAM may retain the scheduled end date after an intervening reset. Keep the
 // readings bracketing that change so a later audit can distinguish the observed
@@ -219,11 +219,11 @@ func isIdleSlidingWindowReading(used float64, windowSeconds, resetAfterSeconds, 
 		return false
 	}
 	if resetAfterSeconds > 0 {
-		return resetAfterSeconds >= windowSeconds-openAIIdleWindowSlackSeconds
+		return resetAfterSeconds >= windowSeconds-OpenAIIdleWindowSlackSeconds
 	}
 	if reportedResetAt > 0 {
 		nominal := resetAt.Add(-time.Duration(windowSeconds) * time.Second)
-		return absDuration(observedAt.Sub(nominal)) <= time.Duration(openAIIdleWindowSlackSeconds)*time.Second
+		return absDuration(observedAt.Sub(nominal)) <= time.Duration(OpenAIIdleWindowSlackSeconds)*time.Second
 	}
 	return false
 }
@@ -650,7 +650,7 @@ func ApplyOpenAIWeeklyReset(old, updates map[string]any) *OpenAIWeeklyReset {
 		updates[OpenAIWeeklyPeriodEndKey] = current.ResetAt.UTC().Format(time.RFC3339Nano)
 		updateOpenAIQuotaPeriodID(updates, OpenAIWeeklyPeriodIDKey, "7d", "", start, current.ObservedAt)
 		// One-time self-heal if saved period_start was stuck in an older cycle.
-		if saved == nil || previous.clampedNominalStart().After(saved.Add(time.Duration(openAIIdleWindowSlackSeconds)*time.Second)) {
+		if saved == nil || previous.clampedNominalStart().After(saved.Add(time.Duration(OpenAIIdleWindowSlackSeconds)*time.Second)) {
 			event.Start = start
 			event.Reason, event.Source = "idle_window_reset", "upstream_weekly_schedule"
 			updates[OpenAIWeeklyPeriodReasonKey] = event.Reason

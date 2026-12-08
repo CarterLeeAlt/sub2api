@@ -29,6 +29,7 @@ func BuildOpenAIQuotaObservations(identity *Account, updates map[string]any) []O
 		prefix := "codex_wham_" + window + "_"
 		present, _ := updates[prefix+"window_present"].(bool)
 		reset := parseSchedulingResetAt(updates[prefix+"reset_at"])
+		hasReportedReset := parseExtraInt(updates[prefix+"reported_reset_at"]) > 0
 		seconds := parseExtraInt(updates[prefix+"window_seconds"])
 		used, known := resolveAccountExtraNumber(updates, prefix+"used_percent")
 		reading := OpenAIQuotaObservation{MemberIdentity: member, Pool: pool, Window: window, Present: present, QueryStarted: *started, QueryEnded: *ended, Plan: strings.TrimSpace(plan), WindowSeconds: seconds, UsedPercent: used}
@@ -53,7 +54,16 @@ func BuildOpenAIQuotaObservations(identity *Account, updates map[string]any) []O
 				if periodStart := parseSchedulingResetAt(savedStartStr); periodStart != nil {
 					savedEnd := parseSchedulingResetAt(updates[periodEndKey])
 					sameWindowByEnd := savedEnd != nil && absDuration(savedEnd.Sub(reading.ResetAt)) <= OpenAIQuotaObservationResetJitter
-					if periodStart.After(reading.PeriodStart) || sameWindowByEnd {
+					if present && known && seconds > 0 && hasReportedReset && reset != nil && reset.After(*ended) &&
+						savedEnd != nil && !sameWindowByEnd && savedEnd.After(*ended) && !periodStart.After(*started) &&
+						!IsOpenAIQuotaObservationIdleSliding(reading) {
+						// 未确认的排期不改变累计边界，原始读数只用于保留观测证据。
+						rawReset := reading.ResetAt
+						reading.ObservedResetAt = &rawReset
+						reading.ScheduleDrift = true
+						reading.ResetAt = *savedEnd
+						reading.PeriodStart = *periodStart
+					} else if periodStart.After(reading.PeriodStart) || sameWindowByEnd {
 						if !periodStart.After(*started) {
 							reading.PeriodStart = *periodStart
 						} else if periodStart.After(reading.PeriodStart) || !IsOpenAIQuotaObservationIdleSliding(reading) {
@@ -83,7 +93,7 @@ func BuildOpenAIQuotaObservations(identity *Account, updates map[string]any) []O
 		if !periodCrossedQueryStart && reading.PeriodStart.After(*started) && reading.PeriodStart.Sub(*started) <= OpenAIQuotaObservationResetJitter {
 			reading.PeriodStart = *started
 		}
-		reading.Verified = !periodCrossedQueryStart && known && present && reading.Plan != "" && seconds > 0 && reset != nil && reset.After(*ended) && !reading.PeriodStart.After(*started) && parseExtraInt(updates[prefix+"reported_reset_at"]) > 0 &&
+		reading.Verified = !periodCrossedQueryStart && known && present && reading.Plan != "" && seconds > 0 && reset != nil && reset.After(*ended) && !reading.PeriodStart.After(*started) && hasReportedReset &&
 			quotaIdentityConfirmed(quotaMatchObservation(updates["codex_wham_workspace_matched"])) && quotaIdentityConfirmed(quotaMatchObservation(updates["codex_wham_member_matched"]))
 		observations = append(observations, reading)
 	}
@@ -113,7 +123,7 @@ func IsOpenAIQuotaObservationIdleSliding(obs OpenAIQuotaObservation) bool {
 	if !obs.Present || obs.UsedPercent != 0 || obs.WindowSeconds <= 0 || obs.QueryEnded.IsZero() || obs.ResetAt.IsZero() {
 		return false
 	}
-	slack := time.Duration(openAIIdleWindowSlackSeconds) * time.Second
+	slack := time.Duration(OpenAIIdleWindowSlackSeconds) * time.Second
 	fullWindow := time.Duration(obs.WindowSeconds) * time.Second
 	remaining := obs.ResetAt.Sub(obs.QueryEnded)
 	return remaining >= fullWindow-slack && remaining <= fullWindow+slack

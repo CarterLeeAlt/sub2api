@@ -139,7 +139,6 @@ func TestOpenAIQuotaEstimateRejectsLedgerDiscontinuity(t *testing.T) {
 		reason string
 		change func(*OpenAIQuotaObservation)
 	}{
-		{"incomplete count", "incomplete_usage", func(r *OpenAIQuotaObservation) { r.Incomplete++ }},
 		{"regressed cost", "incomplete_usage", func(r *OpenAIQuotaObservation) { r.CostUSD = 99 }},
 		{"regressed requests", "incomplete_usage", func(r *OpenAIQuotaObservation) { r.Requests = 0 }},
 		{"regressed workload", "incomplete_usage", func(r *OpenAIQuotaObservation) { r.Workloads = nil }},
@@ -156,6 +155,142 @@ func TestOpenAIQuotaEstimateRejectsLedgerDiscontinuity(t *testing.T) {
 			requireQuotaCollecting(t, EstimateOpenAIQuota(readings, readings[2].QueryEnded), test.reason)
 		})
 	}
+	t.Run("regressed incomplete", func(t *testing.T) {
+		for _, used := range []float64{48, 100} {
+			readings := quotaEstimateReadings([]float64{40, 44, used}, []float64{100, 102, 104})
+			readings[0].Incomplete, readings[1].Incomplete = 1, 1
+			got := EstimateOpenAIQuota(readings, readings[2].QueryEnded)
+			requireQuotaCollecting(t, got, "incomplete_usage")
+			require.Zero(t, got.IncompleteRequests)
+		}
+	})
+}
+
+func TestOpenAIQuotaEstimatePreservesEstablishedChunksAcrossIncompleteGap(t *testing.T) {
+	t.Run("pairs resume at the new baseline", func(t *testing.T) {
+		readings := quotaEstimateReadings([]float64{40, 44, 65, 69}, []float64{100, 102, 110, 114})
+		readings[2].Incomplete, readings[3].Incomplete = 1, 1
+		atGap := EstimateOpenAIQuota(readings, readings[2].QueryEnded)
+		require.Equal(t, "ready", atGap.Status)
+		require.Equal(t, "incomplete_usage", atGap.Reason)
+		require.NotNil(t, atGap.TotalUSD)
+		require.InDelta(t, 50, *atGap.TotalUSD, 1e-9)
+		require.Equal(t, 3, atGap.Samples)
+		require.Equal(t, readings[1].QueryEnded, *atGap.SampleTo)
+
+		got := EstimateOpenAIQuota(readings, readings[3].QueryEnded)
+		require.Equal(t, "ready", got.Status)
+		require.Empty(t, got.Reason)
+		require.NotNil(t, got.TotalUSD)
+		require.NotNil(t, got.LowerUSD)
+		require.NotNil(t, got.UpperUSD)
+		require.InDelta(t, 75, *got.TotalUSD, 1e-9)
+		require.InDelta(t, 60, *got.LowerUSD, 1e-9)
+		require.InDelta(t, 100, *got.UpperUSD, 1e-9)
+		require.Equal(t, 8.0, got.PercentDelta)
+		require.Equal(t, 6.0, got.CostDeltaUSD)
+		require.Equal(t, readings[0].QueryEnded, *got.SampleFrom)
+		require.Equal(t, readings[3].QueryEnded, *got.SampleTo)
+	})
+	t.Run("97 percent gap through saturation", func(t *testing.T) {
+		readings := quotaEstimateReadings([]float64{89, 93, 97, 99, 100}, []float64{100, 102, 110, 111, 112})
+		for i := 2; i < len(readings); i++ {
+			readings[i].Incomplete = 1
+			got := EstimateOpenAIQuota(readings, readings[i].QueryEnded)
+			require.Equal(t, "ready", got.Status)
+			require.NotNil(t, got.TotalUSD)
+			require.InDelta(t, 50, *got.TotalUSD, 1e-9)
+			require.Equal(t, int64(1), got.IncompleteRequests)
+			require.Equal(t, readings[1].QueryEnded, *got.SampleTo)
+		}
+	})
+	t.Run("gap before the first qualifying pair", func(t *testing.T) {
+		readings := quotaEstimateReadings([]float64{40, 42, 50}, []float64{100, 101, 105})
+		readings[2].Incomplete = 1
+		requireQuotaCollecting(t, EstimateOpenAIQuota(readings, readings[2].QueryEnded), "incomplete_usage")
+	})
+	t.Run("gap at first saturation before any qualifying pair", func(t *testing.T) {
+		readings := quotaEstimateReadings([]float64{40, 42, 100}, []float64{100, 101, 110})
+		readings[2].Incomplete = 1
+		requireQuotaCollecting(t, EstimateOpenAIQuota(readings, readings[2].QueryEnded), "incomplete_usage")
+	})
+}
+
+func TestEstimateOpenAIQuotaScheduleDriftAndIsolatedLegacyRow(t *testing.T) {
+	for _, drift := range []time.Duration{7 * time.Second, 6 * time.Second} {
+		t.Run(drift.String(), func(t *testing.T) {
+			readings := quotaEstimateReadings([]float64{30, 34, 37, 39, 43}, []float64{100, 102, 101, 105, 109})
+			at := time.Date(2026, 11, 30, 6, 59, 39, 0, time.FixedZone("SGT", 8*60*60))
+			for i, offset := range []time.Duration{-time.Minute, 0, 72 * time.Second, 135 * time.Second, 3 * time.Minute} {
+				readings[i].QueryEnded = at.Add(offset)
+				readings[i].QueryStarted = readings[i].QueryEnded.Add(-time.Second)
+			}
+			readings[2].ResetAt = readings[2].ResetAt.Add(drift)
+			readings[2].PeriodStart = readings[2].PeriodStart.Add(drift)
+			readings[2].Requests = readings[1].Requests - 1
+			got := EstimateOpenAIQuota(readings, readings[4].QueryEnded)
+			require.Equal(t, "ready", got.Status)
+			require.NotNil(t, got.TotalUSD)
+			require.InDelta(t, 75, *got.TotalUSD, 1e-9)
+			require.Equal(t, 4, got.Samples)
+			require.Equal(t, 8.0, got.PercentDelta)
+			require.Equal(t, 6.0, got.CostDeltaUSD)
+			require.Equal(t, readings[0].QueryEnded, *got.SampleFrom)
+			require.Equal(t, readings[4].QueryEnded, *got.SampleTo)
+			requireQuotaCollecting(t, EstimateOpenAIQuota(readings[:3], readings[2].QueryEnded), "window_changed")
+		})
+	}
+
+	t.Run("aligned drift never participates in pairs", func(t *testing.T) {
+		readings := quotaEstimateReadings([]float64{30, 34, 37, 41, 45}, []float64{100, 102, 108, 109, 113})
+		rawReset := readings[2].ResetAt.Add(7 * time.Second)
+		readings[2].ScheduleDrift, readings[2].ObservedResetAt = true, &rawReset
+		for n := 3; n <= len(readings); n++ {
+			got := EstimateOpenAIQuota(readings[:n], readings[n-1].QueryEnded)
+			require.Equal(t, "ready", got.Status)
+			require.NotNil(t, got.TotalUSD)
+			if n < len(readings) {
+				require.InDelta(t, 50, *got.TotalUSD, 1e-9)
+				require.Equal(t, readings[1].QueryEnded, *got.SampleTo)
+			} else {
+				require.InDelta(t, 75, *got.TotalUSD, 1e-9)
+				require.Equal(t, 8.0, got.PercentDelta)
+			}
+		}
+		readings[2].Verified = false
+		requireQuotaCollecting(t, EstimateOpenAIQuota(readings, readings[2].QueryEnded), "unverified_observation")
+		readings[2].Verified = true
+		requireQuotaCollecting(t, EstimateOpenAIQuota(readings[2:3], readings[2].QueryEnded), "boundary_overlap")
+		readings[3].CostUSD = 107
+		requireQuotaCollecting(t, EstimateOpenAIQuota(readings, readings[3].QueryEnded), "incomplete_usage")
+	})
+
+	for _, test := range []struct {
+		name   string
+		change func([]OpenAIQuotaObservation)
+	}{
+		{"consecutive drift", func(r []OpenAIQuotaObservation) { r[1].ResetAt = r[2].ResetAt }},
+		{"unverified drift", func(r []OpenAIQuotaObservation) { r[2].Verified = false }},
+		{"unverified neighbor", func(r []OpenAIQuotaObservation) { r[1].Verified = false }},
+		{"zeroed usage", func(r []OpenAIQuotaObservation) { r[2].UsedPercent = 0 }},
+		{"usage above next reading", func(r []OpenAIQuotaObservation) { r[2].UsedPercent = 40 }},
+		{"missing period ID", func(r []OpenAIQuotaObservation) { r[2].ResetMarker = "/" }},
+		{"different period ID", func(r []OpenAIQuotaObservation) { r[2].ResetMarker = "/7d:reset:2026-11-30T00:02:01Z" }},
+		{"different credit marker", func(r []OpenAIQuotaObservation) { r[2].ResetMarker = "2026-11-29T00:00:00Z" + r[2].ResetMarker }},
+		{"idle sliding", func(r []OpenAIQuotaObservation) {
+			r[0].UsedPercent, r[1].UsedPercent, r[2].UsedPercent = 0, 0, 0
+			r[2].ResetAt = r[2].QueryEnded.Add(7 * 24 * time.Hour)
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			readings := quotaEstimateReadings([]float64{30, 34, 37, 39}, []float64{100, 102, 103, 105})
+			readings[2].ResetAt = readings[2].ResetAt.Add(7 * time.Second)
+			test.change(readings)
+			got := EstimateOpenAIQuota(readings, readings[3].QueryEnded)
+			requireQuotaCollecting(t, got, "window_changed")
+			require.Equal(t, 1, got.Samples)
+		})
+	}
 }
 
 func TestOpenAIQuotaEstimateStablePeriodAndUniqueQuery(t *testing.T) {
@@ -169,6 +304,28 @@ func TestOpenAIQuotaEstimateStablePeriodAndUniqueQuery(t *testing.T) {
 	require.Equal(t, "ready", got.Status)
 	require.Equal(t, 2, got.Samples)
 	require.InDelta(t, 50, *got.TotalUSD, 1e-9)
+}
+
+func TestEstimateOpenAIQuotaDriftIsNotEvidenceForIsolatedSchedule(t *testing.T) {
+	for _, driftIndex := range []int{1, 2, 3} {
+		t.Run(fmt.Sprintf("drift at sample %d", driftIndex+1), func(t *testing.T) {
+			readings := quotaEstimateReadings([]float64{30, 34, 36, 39}, []float64{100, 102, 103, 105})
+			earlierReset := readings[2].ResetAt.Add(-7 * time.Second)
+			readings[2].ResetAt = earlierReset
+			readings[driftIndex].ScheduleDrift = true
+			readings[driftIndex].ObservedResetAt = &earlierReset
+
+			require.False(t, isIsolatedScheduleDrift(readings, 2, readings[3]))
+			got := EstimateOpenAIQuota(readings, readings[3].QueryEnded)
+			if driftIndex == 3 {
+				requireQuotaCollecting(t, got, "boundary_overlap")
+				require.Zero(t, got.Samples)
+				return
+			}
+			requireQuotaCollecting(t, got, "window_changed")
+			require.Equal(t, 1, got.Samples)
+		})
+	}
 }
 
 func TestBuildOpenAIQuotaObservationsRequiresAbsoluteReset(t *testing.T) {
@@ -196,6 +353,85 @@ func TestBuildOpenAIQuotaObservationsRequiresAbsoluteReset(t *testing.T) {
 	require.Equal(t, started, readings[0].PeriodStart)
 	updates["codex_wham_5h_reset_at"] = reset.Add(6 * time.Second).Format(time.RFC3339Nano)
 	require.False(t, BuildOpenAIQuotaObservations(account, updates)[0].Verified)
+}
+
+func TestBuildOpenAIQuotaObservationsScheduleDrift(t *testing.T) {
+	account := &Account{Platform: PlatformOpenAI, Type: AccountTypeOAuth, Credentials: map[string]any{"chatgpt_account_id": "workspace", "chatgpt_user_id": "member"}}
+	start := time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC)
+	started := start.Add(2 * time.Minute)
+	ended := started.Add(8 * time.Second)
+	for i, window := range []struct {
+		name, startKey, endKey string
+		duration, drift        time.Duration
+	}{
+		{"5h", OpenAIFiveHourPeriodStartKey, OpenAIFiveHourPeriodEndKey, 5 * time.Hour, 7 * time.Second},
+		{"7d", OpenAIWeeklyPeriodStartKey, OpenAIWeeklyPeriodEndKey, 7 * 24 * time.Hour, 6 * time.Second},
+	} {
+		for _, pool := range []string{"main", "spark"} {
+			t.Run(window.name+"/"+pool, func(t *testing.T) {
+				end := start.Add(window.duration)
+				rawReset := end.Add(window.drift)
+				prefix := "codex_wham_" + window.name + "_"
+				updates := map[string]any{
+					"codex_wham_query_started_at": started.Format(time.RFC3339Nano), "codex_wham_usage_updated_at": ended.Format(time.RFC3339Nano),
+					"codex_wham_pool": pool, "codex_wham_plan_type": "business", "codex_wham_workspace_matched": true, "codex_wham_member_matched": true,
+					prefix + "window_present": true, prefix + "window_seconds": int(window.duration.Seconds()), prefix + "used_percent": 40.0,
+					prefix + "reset_at": rawReset.Format(time.RFC3339Nano), prefix + "reported_reset_at": int(rawReset.Unix()),
+					window.startKey: start.Format(time.RFC3339Nano), window.endKey: end.Format(time.RFC3339Nano),
+				}
+				reading := BuildOpenAIQuotaObservations(account, updates)[i]
+				require.True(t, reading.Verified)
+				require.True(t, reading.ScheduleDrift)
+				require.Equal(t, &rawReset, reading.ObservedResetAt)
+				require.Equal(t, start, reading.PeriodStart)
+				require.Equal(t, end, reading.ResetAt)
+				require.Equal(t, rawReset.Format(time.RFC3339Nano), updates[prefix+"reset_at"])
+
+				updates[prefix+"reported_reset_at"] = 0
+				reading = BuildOpenAIQuotaObservations(account, updates)[i]
+				require.False(t, reading.Verified)
+				require.False(t, reading.ScheduleDrift)
+				require.Nil(t, reading.ObservedResetAt)
+				updates[prefix+"reported_reset_at"] = int(rawReset.Unix())
+
+				// The same snapshot can be within tolerance of another account's saved end.
+				updates[window.endKey] = rawReset.Add(-OpenAIQuotaObservationResetJitter).Format(time.RFC3339Nano)
+				reading = BuildOpenAIQuotaObservations(account, updates)[i]
+				require.True(t, reading.Verified)
+				require.False(t, reading.ScheduleDrift)
+				require.Nil(t, reading.ObservedResetAt)
+				require.Equal(t, rawReset, reading.ResetAt)
+				updates[window.endKey] = end.Format(time.RFC3339Nano)
+
+				floor := start.Add(time.Second)
+				updates[OpenAIIdentityBoundAtKey] = floor.Format(time.RFC3339Nano)
+				reading = BuildOpenAIQuotaObservations(account, updates)[i]
+				require.True(t, reading.ScheduleDrift)
+				require.Equal(t, floor, reading.PeriodStart)
+				delete(updates, OpenAIIdentityBoundAtKey)
+
+				updates[window.startKey] = start.Add(window.drift).Format(time.RFC3339Nano)
+				updates[window.endKey] = rawReset.Format(time.RFC3339Nano)
+				reading = BuildOpenAIQuotaObservations(account, updates)[i]
+				require.True(t, reading.Verified)
+				require.False(t, reading.ScheduleDrift)
+				require.Nil(t, reading.ObservedResetAt)
+				require.Equal(t, start.Add(window.drift), reading.PeriodStart)
+				require.Equal(t, rawReset, reading.ResetAt)
+
+				idleReset := started.Add(window.duration)
+				updates[prefix+"used_percent"] = 0.0
+				updates[prefix+"reset_at"] = idleReset.Format(time.RFC3339Nano)
+				updates[prefix+"reported_reset_at"] = int(idleReset.Unix())
+				reading = BuildOpenAIQuotaObservations(account, updates)[i]
+				require.True(t, reading.Verified)
+				require.True(t, IsOpenAIQuotaObservationIdleSliding(reading))
+				require.False(t, reading.ScheduleDrift)
+				require.Nil(t, reading.ObservedResetAt)
+				require.Equal(t, idleReset, reading.ResetAt)
+			})
+		}
+	}
 }
 
 func TestOpenAIQuotaWindowMissingPercentDoesNotRecordZero(t *testing.T) {

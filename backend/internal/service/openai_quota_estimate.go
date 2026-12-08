@@ -23,6 +23,8 @@ type OpenAIQuotaObservation struct {
 	QueryStarted        time.Time          `json:"query_started"`
 	QueryEnded          time.Time          `json:"query_ended"`
 	ResetAt             time.Time          `json:"reset_at"`
+	ScheduleDrift       bool               `json:"schedule_drift,omitempty"`
+	ObservedResetAt     *time.Time         `json:"observed_reset_at,omitempty"`
 	PeriodStart         time.Time          `json:"period_start"`
 	WindowSeconds       int                `json:"window_seconds"`
 	Plan                string             `json:"plan"`
@@ -57,9 +59,18 @@ type OpenAIQuotaEstimate struct {
 }
 
 func quotaObservationSegmentEqual(a, b OpenAIQuotaObservation) bool {
+	return quotaObservationWindowMatches(a, b) && a.ResetAt.Sub(b.ResetAt).Abs() <= OpenAIQuotaObservationResetJitter &&
+		quotaObservationPeriodMatches(a, b)
+}
+
+func quotaObservationWindowMatches(a, b OpenAIQuotaObservation) bool {
 	return a.MemberIdentity == b.MemberIdentity && a.Pool == b.Pool && a.Window == b.Window &&
-		a.Present == b.Present && a.ResetAt.Sub(b.ResetAt).Abs() <= OpenAIQuotaObservationResetJitter &&
-		a.WindowSeconds == b.WindowSeconds && a.Plan == b.Plan && quotaObservationPeriodMatches(a, b)
+		a.Present == b.Present && a.WindowSeconds == b.WindowSeconds && a.Plan == b.Plan
+}
+
+func quotaObservationMetadataMatches(a, b OpenAIQuotaObservation) bool {
+	_, periodA, hasPeriod := strings.Cut(a.ResetMarker, "/")
+	return quotaObservationWindowMatches(a, b) && hasPeriod && periodA != "" && a.ResetMarker == b.ResetMarker
 }
 
 func quotaObservationPeriodMatches(a, b OpenAIQuotaObservation) bool {
@@ -75,6 +86,18 @@ func quotaObservationPeriodMatches(a, b OpenAIQuotaObservation) bool {
 		return true
 	}
 	return a.PeriodStart.Sub(b.PeriodStart).Abs() <= OpenAIQuotaObservationResetJitter
+}
+
+func isIsolatedScheduleDrift(readings []OpenAIQuotaObservation, idx int, anchor OpenAIQuotaObservation) bool {
+	if idx <= 0 || idx >= len(readings)-1 {
+		return false
+	}
+	previous, current, next := readings[idx-1], readings[idx], readings[idx+1]
+	return !current.ScheduleDrift && !previous.ScheduleDrift && !next.ScheduleDrift &&
+		current.Verified && !IsOpenAIQuotaObservationIdleSliding(current) &&
+		!quotaObservationSegmentEqual(current, anchor) && quotaObservationMetadataMatches(current, anchor) &&
+		previous.Verified && next.Verified && quotaObservationSegmentEqual(previous, anchor) && quotaObservationSegmentEqual(next, anchor) &&
+		previous.UsedPercent <= current.UsedPercent && current.UsedPercent <= next.UsedPercent
 }
 
 func quotaWorkloadMonotonic(a, b OpenAIQuotaObservation) bool {
@@ -173,13 +196,21 @@ func EstimateOpenAIQuota(observations []OpenAIQuotaObservation, now time.Time) *
 	}
 
 	start := len(readings) - 1
+	nextIdx := start
+	skippedDrift := map[int]bool{}
 	for start > 0 {
-		previous, next := readings[start-1], readings[start]
+		if isIsolatedScheduleDrift(readings, start-1, latest) {
+			skippedDrift[start-1] = true
+			start--
+			continue
+		}
+		previous, next := readings[start-1], readings[nextIdx]
 		if !quotaObservationSegmentEqual(previous, latest) || (previous.Verified && next.Verified && previous.UsedPercent > next.UsedPercent) {
 			result.Reason = "window_changed"
 			break
 		}
 		start--
+		nextIdx = start
 	}
 
 	var base, reliable, ledger *OpenAIQuotaObservation
@@ -194,17 +225,27 @@ func EstimateOpenAIQuota(observations []OpenAIQuotaObservation, now time.Time) *
 		result.SampleFrom, result.SampleTo = nil, nil
 	}
 	for i := start; i < len(readings); i++ {
+		if skippedDrift[i] {
+			base = nil
+			continue
+		}
 		current := &readings[i]
 		if reason := quotaObservationQuality(*current); reason != "" {
 			discard(reason)
 			continue
 		}
-		if ledger != nil && (current.CostUSD < ledger.CostUSD || current.Requests < ledger.Requests || !quotaWorkloadMonotonic(*ledger, *current)) {
-			discard("incomplete_usage")
-		} else if reliable != nil && current.Incomplete != reliable.Incomplete && current.UsedPercent < 100 {
+		if ledger != nil && (current.CostUSD < ledger.CostUSD || current.Requests < ledger.Requests ||
+			current.Incomplete < ledger.Incomplete || !quotaWorkloadMonotonic(*ledger, *current)) {
 			discard("incomplete_usage")
 		}
 		ledger = current
+		if current.ScheduleDrift {
+			base = nil
+			if len(totals) == 0 {
+				result.Reason = "boundary_overlap"
+			}
+			continue
+		}
 		if current.Pending > 0 || current.BoundaryCostUnknown {
 			base = nil
 			result.Reason = "boundary_overlap"
@@ -213,11 +254,19 @@ func EstimateOpenAIQuota(observations []OpenAIQuotaObservation, now time.Time) *
 			}
 			continue
 		}
-		reliable = current
 		if current.UsedPercent >= 100 {
+			if len(totals) == 0 && reliable != nil && current.Incomplete > reliable.Incomplete {
+				result.Reason = "incomplete_usage"
+			}
+			reliable = current
 			base = nil
 			continue
 		}
+		if reliable != nil && current.Incomplete > reliable.Incomplete {
+			base = nil
+			result.Reason = "incomplete_usage"
+		}
+		reliable = current
 		result.Samples++
 		if base == nil {
 			base = current
