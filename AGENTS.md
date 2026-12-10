@@ -18,3 +18,17 @@
 1. 涉及 OpenAI 平台与上游交互的业务逻辑（请求头、`User-Agent`/`originator`/`version`、Beta 标记、请求体规范化、认证与 Token 刷新、`/wham/*` 额度与重置卡查询、WebSocket 握手与多轮帧、TLS 与连接池隔离等），一律以官方 `openai/codex`（`codex-rs`）客户端实现作为权威参考；改动前先核对官方源码或协议行为，禁止东拼西凑或凭猜测混用过期版本、废弃 Beta 头与浏览器伪装头。
 2. 出站协议规范化面向协议本身、保持客户端无关，不与特定下游客户端绑定；同一账号在 HTTP、WebSocket、额度查询与认证刷新各链路上的出站身份、会话/缓存键格式及账号连接隔离必须首尾自洽。
 3. 确因业务需要而偏离官方客户端默认行为的策略（如多用户高并发、活跃账号高频刷新、重置卡缓存复用、新账号默认关闭数据训练等），须有明确业务依据并尽量缩小偏离面；涉及上游风控或协议兼容性的关键传输改动，须先实测验证后再落地。
+
+# 工作区清理
+
+用户要求清理本项目时，默认按“只保留纯净 Git 源码（及受保护本地配置/留存日志）”执行：先确保需要提交的改动已提交，按以下步骤安全清理（遵循全局删除规范，全部移入回收站，不得改动任何 Git 追踪文件）：
+
+1. **先检查 `git worktree` 与目录联接（Junction/Symlink）**：若 `.tmp/` 等目录中挂载了已清理分支的 `git worktree`，先核对工作区无未保存改动并回收工作树目录后执行 `git worktree prune`；若存在指向仓库外的 Junction（如测试夹具 `.tmp/frontend-isolation-*/external-link`），必须先单独移走链接本身，严禁沿链接递归遍历或删除目标盘。
+2. **默认清理范围**：
+   - 临时目录与工作区工具链/缓存：`.tmp/`、`.cache/`、`.toolchains/`、`.gocache/`、`backend/.gocache/`、`.vite/`
+   - 依赖与构建产物：`node_modules/`、`frontend/node_modules/`、`frontend/dist/`、`frontend/coverage/`、`frontend/tsconfig*.tsbuildinfo`、`frontend/vite.config.{js,d.ts}`、`backend/internal/web/dist/`（若存在受追踪的 `.keep` 则保留）、`backend/bin/`、`dist/`、`build/`、`release/`、`output/`
+3. **必须保留（绝不纳入清理）**：
+   - 本地敏感配置与环境文件：`.env`、`.env.*`（`.env.example` 为追踪文件）、`backend/config.yaml`、`deploy/config.yaml`、`deploy/docker-compose.override.yml`、`backend/data/`
+   - 未提交的用户工作文件与按“云端构建”规范留存的 CI 诊断日志及文档（如 `logs/` 下留存记录），除非用户明确要求清理。
+
+清理后核对工作区无多余工具链、缓存与临时目录残留；默认不触碰仓库外路径。后续恢复本地开发时再重新准备 `.toolchains/` 与依赖。
