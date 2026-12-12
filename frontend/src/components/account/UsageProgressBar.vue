@@ -16,19 +16,19 @@
       </div>
 
       <!-- Codex-style remaining quota display -->
-      <span v-if="displayRemaining" class="shrink-0 whitespace-nowrap text-[10px] font-medium">
+      <span v-if="displayRemaining" class="shrink-0 whitespace-nowrap text-[11px] leading-4 tabular-nums font-medium">
         <span :class="textClass">{{ displayPercent }} left</span>
         <span v-if="shouldShowResetTime" class="text-gray-400"> / {{ formatResetTime }}</span>
       </span>
 
       <template v-else>
         <!-- Percentage -->
-        <span :class="['shrink-0 text-right text-[10px] font-medium', precisePercent ? 'min-w-[32px]' : 'w-[32px]', textClass]">
+        <span :class="['shrink-0 text-right text-[11px] leading-4 tabular-nums font-medium', precisePercent ? 'min-w-[32px]' : 'w-[32px]', textClass]">
           {{ displayPercent }}
         </span>
 
         <!-- Reset time -->
-        <span v-if="shouldShowResetTime" class="shrink-0 text-[10px] text-gray-400">
+        <span v-if="shouldShowResetTime" class="shrink-0 text-[11px] leading-4 tabular-nums text-gray-400">
           {{ formatResetTime }}
         </span>
       </template>
@@ -40,19 +40,19 @@
       data-test="window-stats-row"
       class="mt-0.5 flex items-center"
     >
-      <div class="flex items-center gap-1.5 text-[9px] text-gray-500 dark:text-gray-400">
-        <span class="rounded bg-gray-100 px-1.5 py-0.5 dark:bg-gray-800">
+      <div class="flex flex-wrap items-center gap-1 text-[11px] leading-4 text-gray-500 dark:text-gray-400">
+        <span class="whitespace-nowrap rounded bg-gray-100 px-1.5 py-0.5 dark:bg-gray-800">
           {{ formatRequests }} req
         </span>
-        <span class="rounded bg-gray-100 px-1.5 py-0.5 dark:bg-gray-800">
+        <span class="whitespace-nowrap rounded bg-gray-100 px-1.5 py-0.5 dark:bg-gray-800">
           {{ formatTokens }}
         </span>
-        <span class="rounded bg-gray-100 px-1.5 py-0.5 dark:bg-gray-800" :title="t('usage.accountBilled')">
+        <span class="whitespace-nowrap rounded bg-gray-100 px-1.5 py-0.5 dark:bg-gray-800" :title="t('usage.accountBilled')">
           A ${{ formatAccountCost }}
         </span>
         <span
           v-if="windowStats?.user_cost != null"
-          class="rounded bg-gray-100 px-1.5 py-0.5 dark:bg-gray-800"
+          class="whitespace-nowrap rounded bg-gray-100 px-1.5 py-0.5 dark:bg-gray-800"
           :title="t('usage.userBilled')"
         >
           U ${{ formatUserCost }}
@@ -60,7 +60,7 @@
         <span
           v-if="displayedTotalCost != null"
           data-test="estimated-total-cost"
-          class="rounded bg-slate-100 px-1.5 py-0.5 text-slate-700 ring-1 ring-inset ring-slate-200/90 dark:bg-slate-800 dark:text-slate-200 dark:ring-slate-700"
+          class="whitespace-nowrap rounded bg-slate-100 px-1.5 py-0.5 text-slate-700 ring-1 ring-inset ring-slate-200/90 dark:bg-slate-800 dark:text-slate-200 dark:ring-slate-700"
           :title="officialDetails || t('admin.accounts.usageWindow.estimatedTotalCostTooltip')"
         >
           {{ t('admin.accounts.usageWindow.estimatedTotalCost', { cost: displayedTotalCost.toFixed(2) }) }}
@@ -211,8 +211,8 @@ const usesRemainingSemantics = computed(() => {
 // Keep short labels aligned, but let longer labels reserve space before the bar.
 const labelSizeClass = computed(() =>
   props.labelWidth === 'auto'
-    ? 'max-w-[72px] shrink-0 truncate rounded px-1 text-left text-[10px] font-medium'
-    : 'min-w-[32px] shrink-0 whitespace-nowrap rounded px-1 text-center text-[10px] font-medium'
+    ? 'max-w-[72px] shrink-0 truncate rounded px-1 text-left text-[11px] leading-4 font-medium'
+    : 'min-w-[32px] shrink-0 whitespace-nowrap rounded px-1 text-center text-[11px] leading-4 font-medium'
 )
 
 // Progress bar color based on the displayed utilization

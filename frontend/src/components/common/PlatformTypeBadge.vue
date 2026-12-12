@@ -63,7 +63,7 @@
         type="button"
         :aria-describedby="subscriptionTooltipVisible ? subscriptionTooltipId : undefined"
         :class="[
-          'inline-flex items-center whitespace-nowrap rounded pl-0.5 text-[10px] leading-tight tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500/30',
+          'inline-flex items-center whitespace-nowrap rounded pl-0.5 text-[11px] leading-tight tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500/30',
           accuracy ? accuracyTextClasses[accuracy] : 'text-gray-600 dark:text-gray-400'
         ]"
         @click="keepSubscriptionTooltipOpen"

@@ -220,7 +220,7 @@
               </span>
               <span
                 v-if="workspaceRoleBadges[row.id]"
-                class="mt-0.5 max-w-[200px] self-start truncate rounded px-1.5 py-0.5 text-[10px] font-medium leading-tight"
+                class="mt-0.5 max-w-[200px] self-start truncate rounded px-1.5 py-0.5 text-xs font-medium leading-tight"
                 :class="workspaceRoleBadges[row.id].className"
                 :title="workspaceRoleBadges[row.id].title"
               >
@@ -243,7 +243,7 @@
                   v-bind="getSubscriptionBadgeProps(row)" />
                 <span
                   v-if="getAntigravityTierLabel(row)"
-                  :class="['inline-block rounded px-1.5 py-0.5 text-[10px] font-medium', getAntigravityTierClass(row)]"
+                  :class="['inline-block rounded px-1.5 py-0.5 text-xs font-medium', getAntigravityTierClass(row)]"
                 >
                   {{ getAntigravityTierLabel(row) }}
                 </span>

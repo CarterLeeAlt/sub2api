@@ -21,6 +21,7 @@ vi.mock('vue-i18n', async () => {
 })
 
 const expectedEstimatedTotalCostClasses = [
+  'whitespace-nowrap',
   'rounded',
   'bg-slate-100',
   'px-1.5',
