@@ -177,7 +177,11 @@ func syncOpenAISubscriptionChainA2WithClock(ctx context.Context, factory Privacy
 	if confirmedFree || (tokenInfo.SubscriptionExpiresAt != "" && isOpenAISubscriptionWebSource(tokenInfo.SubscriptionExpiresSource)) {
 		delay, postExpiryChecks := nextOpenAISubscriptionCheck(tokenInfo, account, now, identityChanged)
 		tokenInfo.SubscriptionPostExpiryChecks = postExpiryChecks
-		setOpenAISubscriptionSuccessAt(tokenInfo, now, upstream.nextAtAtLeast(now.Add(delay)), OpenAISubscriptionCheckStatusOK)
+		nextAt := upstream.nextAtAtLeast(now.Add(delay))
+		if upstream.blocksEgress() {
+			nextAt = maxRetryAt(nextAt, now.Add(time.Hour))
+		}
+		setOpenAISubscriptionSuccessAt(tokenInfo, now, nextAt, OpenAISubscriptionCheckStatusOK)
 	} else {
 		setOpenAISubscriptionFailure(tokenInfo, account, now, upstream, identityChanged)
 	}
@@ -200,9 +204,52 @@ func observeOpenAISubscriptionForAccount(ctx context.Context, proxyRepo ProxyRep
 	return info, syncOpenAISubscriptionChainA2WithClock(ctx, factory, info, account, proxyURL, clock)
 }
 
-func isOpenAISubscriptionCheckDue(account *Account, now time.Time) bool {
+const (
+	openAISubscriptionPostExpiryFastWindow   = 3 * time.Hour
+	openAISubscriptionPostExpiryFastInterval = 30 * time.Minute
+)
+
+func openAISubscriptionWillRenew(account *Account) bool {
+	if account == nil || account.Credentials == nil {
+		return false
+	}
+	v, _ := account.Credentials["subscription_will_renew"].(bool)
+	return v
+}
+
+// effectiveOpenAISubscriptionNextCheckAt computes the effective due time for a persisted
+// subscription check schedule. For legacy ok/fail_count=0 records whose fixed 12h
+// pre-expiry interval overshot the expiry boundary, it clamps the due time to expiry on
+// read without mutating Retry-After-extended, egress-cooldown, or failure schedules.
+func effectiveOpenAISubscriptionNextCheckAt(account *Account) (time.Time, bool) {
+	if account == nil {
+		return time.Time{}, false
+	}
 	next, err := time.Parse(time.RFC3339, account.GetCredential("subscription_next_check_at"))
-	return err != nil || !next.After(now)
+	if err != nil {
+		return time.Time{}, false
+	}
+	if account.GetCredential("subscription_check_status") != OpenAISubscriptionCheckStatusOK ||
+		account.GetCredentialAsInt64("subscription_fail_count") != 0 ||
+		strings.EqualFold(strings.TrimSpace(account.GetCredential("plan_type")), "free") ||
+		account.GetCredential("subscription_expires_source") != OpenAISubscriptionSourceSubscriptions {
+		return next, true
+	}
+	expiry, expErr := time.Parse(time.RFC3339, account.GetCredential("subscription_expires_at"))
+	checkedAt, chkErr := time.Parse(time.RFC3339, account.GetCredential("subscription_checked_at"))
+	if expErr != nil || chkErr != nil {
+		return next, true
+	}
+	// Legacy pre-expiry 12h schedule that jumped past expiry: clamp to expiry.
+	if checkedAt.Before(expiry) && expiry.Before(next) && next.Equal(checkedAt.Add(12*time.Hour)) {
+		return expiry, true
+	}
+	return next, true
+}
+
+func isOpenAISubscriptionCheckDue(account *Account, now time.Time) bool {
+	next, ok := effectiveOpenAISubscriptionNextCheckAt(account)
+	return !ok || !next.After(now)
 }
 
 func hasWebOpenAISubscriptionTime(account *Account) bool {
@@ -224,14 +271,27 @@ func isOpenAISubscriptionWebSource(source string) bool {
 }
 
 func nextOpenAISubscriptionCheck(tokenInfo *OpenAITokenInfo, account *Account, now time.Time, identityChanged bool) (time.Duration, int) {
-	expiresAt := tokenInfo.SubscriptionExpiresAt
-	plan := tokenInfo.PlanType
+	expiresAt := ""
+	plan := ""
+	willRenew := false
+	hasObservedExpiry := false
+	if tokenInfo != nil {
+		expiresAt = tokenInfo.SubscriptionExpiresAt
+		plan = tokenInfo.PlanType
+		hasObservedExpiry = expiresAt != ""
+		if tokenInfo.SubscriptionWillRenew != nil {
+			willRenew = *tokenInfo.SubscriptionWillRenew
+		}
+	}
 	if account != nil && !identityChanged {
-		if expiresAt == "" && !tokenInfo.ClearSubscriptionExpiresAt {
+		if expiresAt == "" && (tokenInfo == nil || !tokenInfo.ClearSubscriptionExpiresAt) {
 			expiresAt = account.GetCredential("subscription_expires_at")
 		}
 		if plan == "" {
 			plan = account.GetCredential("plan_type")
+		}
+		if !hasObservedExpiry && (tokenInfo == nil || tokenInfo.SubscriptionWillRenew == nil) {
+			willRenew = openAISubscriptionWillRenew(account)
 		}
 	}
 	expiry, err := time.Parse(time.RFC3339, expiresAt)
@@ -239,19 +299,30 @@ func nextOpenAISubscriptionCheck(tokenInfo *OpenAITokenInfo, account *Account, n
 		return 24 * time.Hour, 0
 	}
 	if expiry.After(now) {
+		remaining := expiry.Sub(now)
+		if remaining < 12*time.Hour {
+			return remaining, 0
+		}
 		return 12 * time.Hour, 0
+	}
+	if !willRenew {
+		return 24 * time.Hour, 0
+	}
+	if now.Before(expiry.Add(openAISubscriptionPostExpiryFastWindow)) {
+		return openAISubscriptionPostExpiryFastInterval, 0
 	}
 	previousChecks := 0
 	if account != nil && !identityChanged {
 		previousExpiry, prevErr := time.Parse(time.RFC3339, account.GetCredential("subscription_expires_at"))
-		if prevErr == nil && previousExpiry.Equal(expiry) {
+		previousChecked, chkErr := time.Parse(time.RFC3339, account.GetCredential("subscription_checked_at"))
+		if prevErr == nil && previousExpiry.Equal(expiry) && (chkErr != nil || !previousChecked.Before(expiry.Add(openAISubscriptionPostExpiryFastWindow))) {
 			previousChecks = int(account.GetCredentialAsInt64("subscription_post_expiry_checks"))
 			if previousChecks < 0 {
 				previousChecks = 0
 			}
 		}
 	}
-	delays := [...]time.Duration{time.Hour, 6 * time.Hour, 24 * time.Hour}
+	delays := [...]time.Duration{6 * time.Hour, 24 * time.Hour}
 	delay := delays[min(previousChecks, len(delays)-1)]
 	return delay, min(previousChecks+1, len(delays))
 }

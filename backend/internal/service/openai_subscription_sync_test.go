@@ -259,56 +259,100 @@ func TestOpenAISubscriptionPartialAccountCheckKeepsLastSuccessfulObservation(t *
 
 func TestOpenAISubscriptionCheckSchedule(t *testing.T) {
 	now := time.Date(2026, 12, 6, 0, 0, 0, 123456789, time.UTC)
+	renewTrue := true
+	renewFalse := false
+
+	// Pre-expiry: long steps clamp strictly at expiry so checks never overshoot E.
 	for _, tc := range []struct {
+		name      string
 		remaining time.Duration
+		willRenew *bool
 		want      time.Duration
 	}{
-		{73 * time.Hour, 24 * time.Hour}, {72 * time.Hour, 12 * time.Hour}, {time.Second, 12 * time.Hour}, {0, time.Hour},
+		{"over_72h", 73 * time.Hour, &renewTrue, 24 * time.Hour},
+		{"at_72h", 72 * time.Hour, &renewTrue, 12 * time.Hour},
+		{"at_12h", 12 * time.Hour, &renewTrue, 12 * time.Hour},
+		{"within_12h_clamped_to_expiry", 4*time.Hour + 15*time.Minute + 27*time.Second, &renewTrue, 4*time.Hour + 15*time.Minute + 27*time.Second},
+		{"within_12h_non_renew_still_clamped_to_expiry", 4 * time.Hour, &renewFalse, 4 * time.Hour},
+		{"one_second_before_expiry", time.Second, &renewTrue, time.Second},
+		{"at_expiry_auto_renew", 0, &renewTrue, 30 * time.Minute},
+		{"at_expiry_non_renew", 0, &renewFalse, 24 * time.Hour},
+		{"at_expiry_unknown_renew", 0, nil, 24 * time.Hour},
 	} {
-		info := &OpenAITokenInfo{SubscriptionExpiresAt: now.Add(tc.remaining).Format(time.RFC3339Nano)}
-		gotDelay, _ := nextOpenAISubscriptionCheck(info, nil, now, false)
-		require.Equal(t, tc.want, gotDelay)
+		t.Run(tc.name, func(t *testing.T) {
+			info := &OpenAITokenInfo{
+				SubscriptionExpiresAt: now.Add(tc.remaining).Format(time.RFC3339Nano),
+				SubscriptionWillRenew: tc.willRenew,
+			}
+			gotDelay, gotStep := nextOpenAISubscriptionCheck(info, nil, now, false)
+			require.Equal(t, tc.want, gotDelay)
+			require.Zero(t, gotStep)
+		})
 	}
 	gotDelay, gotStep := nextOpenAISubscriptionCheck(&OpenAITokenInfo{}, nil, now, false)
 	require.Equal(t, 24*time.Hour, gotDelay)
 	require.Zero(t, gotStep)
-	expired := now.Add(-time.Hour).Format(time.RFC3339)
-	account := &Account{Credentials: map[string]any{}}
-	for idx, delay := range []time.Duration{time.Hour, 6 * time.Hour, 24 * time.Hour, 24 * time.Hour} {
-		info := &OpenAITokenInfo{SubscriptionExpiresAt: expired}
-		got, step := nextOpenAISubscriptionCheck(info, account, now, false)
-		require.Equal(t, delay, got)
-		require.Equal(t, min(idx+1, 3), step)
-		info.SubscriptionPostExpiryChecks = step
-		setOpenAISubscriptionSuccess(info, now, delay, OpenAISubscriptionCheckStatusOK)
-		require.Equal(t, now.Format(time.RFC3339Nano), info.SubscriptionCheckedAt)
-		account.Credentials, _ = openAISubscriptionCredentialPatch(info)
-		now = now.Add(delay)
-	}
-	account = &Account{Credentials: map[string]any{}}
-	// Retry-After raising the first post-expiry delay from 1h to 6h+ must still advance to 6h, then 24h.
-	retryNow := time.Date(2026, 12, 6, 0, 0, 0, 0, time.UTC)
-	expiredRetry := retryNow.Add(-time.Hour).Format(time.RFC3339)
-	infoRetry := &OpenAITokenInfo{SubscriptionExpiresAt: expiredRetry}
-	got, step := nextOpenAISubscriptionCheck(infoRetry, account, retryNow, false)
-	require.Equal(t, time.Hour, got)
-	require.Equal(t, 1, step)
-	infoRetry.SubscriptionPostExpiryChecks = step
-	setOpenAISubscriptionSuccess(infoRetry, retryNow, 6*time.Hour, OpenAISubscriptionCheckStatusOK)
-	account.Credentials, _ = openAISubscriptionCredentialPatch(infoRetry)
-	retryNow = retryNow.Add(6 * time.Hour)
-	got, step = nextOpenAISubscriptionCheck(&OpenAITokenInfo{SubscriptionExpiresAt: expiredRetry}, account, retryNow, false)
-	require.Equal(t, 6*time.Hour, got)
-	require.Equal(t, 2, step)
-	// Next step after 6h advances to 24h.
-	infoRetry2 := &OpenAITokenInfo{SubscriptionExpiresAt: expiredRetry, SubscriptionPostExpiryChecks: step}
-	setOpenAISubscriptionSuccess(infoRetry2, retryNow, 6*time.Hour, OpenAISubscriptionCheckStatusOK)
-	account.Credentials, _ = openAISubscriptionCredentialPatch(infoRetry2)
-	retryNow = retryNow.Add(6 * time.Hour)
-	got, step = nextOpenAISubscriptionCheck(&OpenAITokenInfo{SubscriptionExpiresAt: expiredRetry}, account, retryNow, false)
-	require.Equal(t, 24*time.Hour, got)
-	require.Equal(t, 3, step)
 
+	// Auto-renew post-expiry lifecycle: 30m inside [E, E+3h), then 6h -> 24h after E+3h.
+	expiryBase := time.Date(2026, 12, 6, 3, 45, 20, 0, time.UTC)
+	expiredStr := expiryBase.Format(time.RFC3339)
+	account := &Account{Credentials: map[string]any{}}
+	cursor := expiryBase
+	expected := []struct {
+		delay time.Duration
+		step  int
+	}{
+		{30 * time.Minute, 0}, // E + 0m
+		{30 * time.Minute, 0}, // E + 30m
+		{30 * time.Minute, 0}, // E + 1h00m
+		{30 * time.Minute, 0}, // E + 1h30m
+		{30 * time.Minute, 0}, // E + 2h00m
+		{30 * time.Minute, 0}, // E + 2h30m
+		{6 * time.Hour, 1},    // E + 3h00m (first check at/after H)
+		{24 * time.Hour, 2},   // E + 9h00m
+		{24 * time.Hour, 2},   // E + 33h00m
+	}
+	for idx, want := range expected {
+		info := &OpenAITokenInfo{SubscriptionExpiresAt: expiredStr, SubscriptionWillRenew: &renewTrue}
+		got, step := nextOpenAISubscriptionCheck(info, account, cursor, false)
+		require.Equal(t, want.delay, got, "iteration %d at +%s", idx, cursor.Sub(expiryBase))
+		require.Equal(t, want.step, step, "iteration %d at +%s", idx, cursor.Sub(expiryBase))
+		info.SubscriptionPostExpiryChecks = step
+		setOpenAISubscriptionSuccess(info, cursor, got, OpenAISubscriptionCheckStatusOK)
+		require.Equal(t, cursor.Format(time.RFC3339Nano), info.SubscriptionCheckedAt)
+		account.Credentials, _ = openAISubscriptionCredentialPatch(info)
+		cursor = cursor.Add(got)
+	}
+
+	// Observing a renewed future expiry immediately exits the fast window and restores 24h.
+	renewedExpiry := expiryBase.AddDate(0, 1, 0).Format(time.RFC3339)
+	renewedInfo := &OpenAITokenInfo{SubscriptionExpiresAt: renewedExpiry, SubscriptionWillRenew: &renewTrue}
+	got, step := nextOpenAISubscriptionCheck(renewedInfo, account, expiryBase.Add(30*time.Minute), false)
+	require.Equal(t, 24*time.Hour, got)
+	require.Zero(t, step)
+
+	// Retry-After pushing a check from inside [E, E+3h) to after E+3h advances cleanly to 6h, then 24h.
+	account = &Account{Credentials: map[string]any{}}
+	retryNow := expiryBase.Add(30 * time.Minute)
+	infoRetry := &OpenAITokenInfo{SubscriptionExpiresAt: expiredStr, SubscriptionWillRenew: &renewTrue}
+	got, step = nextOpenAISubscriptionCheck(infoRetry, account, retryNow, false)
+	require.Equal(t, 30*time.Minute, got)
+	require.Zero(t, step)
+	setOpenAISubscriptionSuccess(infoRetry, retryNow, 4*time.Hour, OpenAISubscriptionCheckStatusOK)
+	account.Credentials, _ = openAISubscriptionCredentialPatch(infoRetry)
+	retryNow = retryNow.Add(4 * time.Hour) // E + 4h30m (>= E+3h)
+	got, step = nextOpenAISubscriptionCheck(&OpenAITokenInfo{SubscriptionExpiresAt: expiredStr, SubscriptionWillRenew: &renewTrue}, account, retryNow, false)
+	require.Equal(t, 6*time.Hour, got)
+	require.Equal(t, 1, step)
+	infoRetry2 := &OpenAITokenInfo{SubscriptionExpiresAt: expiredStr, SubscriptionWillRenew: &renewTrue, SubscriptionPostExpiryChecks: step}
+	setOpenAISubscriptionSuccess(infoRetry2, retryNow, got, OpenAISubscriptionCheckStatusOK)
+	account.Credentials, _ = openAISubscriptionCredentialPatch(infoRetry2)
+	retryNow = retryNow.Add(got)
+	got, step = nextOpenAISubscriptionCheck(&OpenAITokenInfo{SubscriptionExpiresAt: expiredStr, SubscriptionWillRenew: &renewTrue}, account, retryNow, false)
+	require.Equal(t, 24*time.Hour, got)
+	require.Equal(t, 2, step)
+
+	// Failure backoff stays 1h -> 6h -> 24h -> 24h.
 	for i, delay := range []time.Duration{time.Hour, 6 * time.Hour, 24 * time.Hour, 24 * time.Hour} {
 		account.Credentials["subscription_fail_count"] = i
 		info := &OpenAITokenInfo{}
@@ -316,6 +360,183 @@ func TestOpenAISubscriptionCheckSchedule(t *testing.T) {
 		require.Equal(t, now.Add(delay).Format(time.RFC3339Nano), info.SubscriptionNextCheckAt)
 		require.Equal(t, i+1, info.SubscriptionFailCount)
 	}
+}
+
+func TestOpenAISubscriptionLegacyScheduleReadTimeSelfHeal(t *testing.T) {
+	// Exact production #41 scenario: checked at 07:29:53 SGT (23:29:53Z), expiry 11:45:20 SGT (03:45:20Z),
+	// legacy 12h schedule overshot to 19:29:53 SGT (11:29:53Z).
+	checkedAt := time.Date(2026, 12, 12, 23, 29, 53, 403181138, time.UTC)
+	expiry := time.Date(2026, 12, 13, 3, 45, 20, 0, time.UTC)
+	legacyOvershotNext := checkedAt.Add(12 * time.Hour)
+
+	makeLegacy := func(next time.Time, status string, failCount int, willRenew bool) *Account {
+		return &Account{
+			ID:       41,
+			Platform: PlatformOpenAI,
+			Type:     AccountTypeOAuth,
+			Status:   StatusActive,
+			Credentials: map[string]any{
+				"access_token":                "bearer",
+				"chatgpt_account_id":          "workspace",
+				"plan_type":                   "team",
+				"subscription_expires_at":     expiry.Format(time.RFC3339),
+				"subscription_expires_source": OpenAISubscriptionSourceSubscriptions,
+				"subscription_will_renew":     willRenew,
+				"subscription_checked_at":     checkedAt.Format(time.RFC3339Nano),
+				"subscription_next_check_at":  next.Format(time.RFC3339Nano),
+				"subscription_check_status":   status,
+				"subscription_fail_count":     failCount,
+			},
+		}
+	}
+
+	t.Run("legacy_12h_overshoot_becomes_due_at_expiry", func(t *testing.T) {
+		acc := makeLegacy(legacyOvershotNext, OpenAISubscriptionCheckStatusOK, 0, true)
+		require.False(t, isOpenAISubscriptionCheckDue(acc, expiry.Add(-time.Second)))
+		require.True(t, isOpenAISubscriptionCheckDue(acc, expiry))
+		require.True(t, isOpenAISubscriptionCheckDue(acc, time.Date(2026, 12, 13, 6, 10, 0, 0, time.UTC)))
+	})
+
+	t.Run("retry_after_extended_schedule_is_preserved", func(t *testing.T) {
+		acc := makeLegacy(checkedAt.Add(30*time.Hour), OpenAISubscriptionCheckStatusOK, 0, true)
+		require.False(t, isOpenAISubscriptionCheckDue(acc, expiry.Add(2*time.Hour)))
+	})
+
+	t.Run("partial_entitlement_fallback_schedule_is_not_tightened", func(t *testing.T) {
+		// If /subscriptions failed with 503 + Retry-After: 7200 and accounts/check provided
+		// entitlement_renews_at, next_check_at may still equal checkedAt+12h while carrying an
+		// implicit Retry-After; do not tighten non-subscriptions_active_until legacy records.
+		acc := makeLegacy(legacyOvershotNext, OpenAISubscriptionCheckStatusOK, 0, true)
+		acc.Credentials["subscription_expires_source"] = OpenAISubscriptionSourceEntitlementRenews
+		require.False(t, isOpenAISubscriptionCheckDue(acc, expiry.Add(30*time.Minute)))
+	})
+
+	t.Run("partial_429_without_retry_after_enforces_1h_persisted_cooldown_for_oauth_refresh", func(t *testing.T) {
+		inWindowNow := expiry.Add(15 * time.Minute)
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			if strings.Contains(r.URL.Path, "accounts/check") {
+				_ = json.NewEncoder(w).Encode(map[string]any{"accounts": map[string]any{
+					"workspace": map[string]any{
+						"account":                  map[string]any{"account_id": "workspace", "plan_type": "team", "structure": "workspace", "account_user_role": "account-owner"},
+						"entitlement":              map[string]any{"renews_at": expiry.Format(time.RFC3339)},
+						"last_active_subscription": map[string]any{"will_renew": true},
+					},
+				}})
+				return
+			}
+			w.WriteHeader(http.StatusTooManyRequests)
+		}))
+		defer server.Close()
+
+		info := &OpenAITokenInfo{AccessToken: "bearer", ChatGPTAccountID: "workspace"}
+		acc := &Account{Platform: PlatformOpenAI, Type: AccountTypeOAuth, Credentials: map[string]any{"chatgpt_account_id": "workspace"}}
+		syncOpenAISubscriptionChainA2(t.Context(), newQuotaRedirectingFactory(server), info, acc, "", inWindowNow)
+		require.Equal(t, OpenAISubscriptionCheckStatusOK, info.SubscriptionCheckStatus)
+		require.Equal(t, inWindowNow.Add(time.Hour).Format(time.RFC3339Nano), info.SubscriptionNextCheckAt)
+		acc.Credentials = mergeOpenAIRefreshCredentials(acc.Credentials, info, nil)
+		require.False(t, isOpenAISubscriptionCheckDue(acc, inWindowNow.Add(30*time.Minute)))
+		require.True(t, isOpenAISubscriptionCheckDue(acc, inWindowNow.Add(time.Hour)))
+	})
+
+	t.Run("partial_429_with_preserved_subscriptions_source_keeps_1h_cooldown", func(t *testing.T) {
+		inWindowNow := expiry.Add(15 * time.Minute)
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			if strings.Contains(r.URL.Path, "accounts/check") {
+				_ = json.NewEncoder(w).Encode(map[string]any{"accounts": map[string]any{
+					"workspace": map[string]any{
+						"account":                  map[string]any{"account_id": "workspace", "plan_type": "team", "structure": "workspace", "account_user_role": "account-owner"},
+						"entitlement":              map[string]any{"renews_at": expiry.Format(time.RFC3339)},
+						"last_active_subscription": map[string]any{"will_renew": true},
+					},
+				}})
+				return
+			}
+			w.WriteHeader(http.StatusTooManyRequests)
+		}))
+		defer server.Close()
+
+		acc := makeLegacy(expiry, OpenAISubscriptionCheckStatusOK, 0, true)
+		info := &OpenAITokenInfo{AccessToken: "bearer", ChatGPTAccountID: "workspace"}
+		syncOpenAISubscriptionChainA2(t.Context(), newQuotaRedirectingFactory(server), info, acc, "", inWindowNow)
+		require.Equal(t, OpenAISubscriptionCheckStatusOK, info.SubscriptionCheckStatus)
+		require.Equal(t, OpenAISubscriptionSourceSubscriptions, info.SubscriptionExpiresSource)
+		require.Equal(t, inWindowNow.Add(time.Hour).Format(time.RFC3339Nano), info.SubscriptionNextCheckAt)
+		acc.Credentials = mergeOpenAIRefreshCredentials(acc.Credentials, info, nil)
+		require.False(t, isOpenAISubscriptionCheckDue(acc, inWindowNow.Add(30*time.Minute)))
+		require.False(t, isOpenAISubscriptionCheckDue(acc, inWindowNow.Add(59*time.Minute)))
+		require.True(t, isOpenAISubscriptionCheckDue(acc, inWindowNow.Add(time.Hour)))
+	})
+
+	t.Run("legacy_post_expiry_count_from_inside_3h_window_preserves_first_6h_backoff", func(t *testing.T) {
+		renewTrue := true
+		legacyChecked := expiry.Add(2*time.Hour + 45*time.Minute)
+		acc := makeLegacy(legacyChecked.Add(time.Hour), OpenAISubscriptionCheckStatusOK, 0, true)
+		acc.Credentials["subscription_checked_at"] = legacyChecked.Format(time.RFC3339Nano)
+		acc.Credentials["subscription_post_expiry_checks"] = 1
+
+		require.False(t, isOpenAISubscriptionCheckDue(acc, legacyChecked.Add(30*time.Minute)))
+		checkAt := legacyChecked.Add(time.Hour) // E + 3h45m (>= E+3h)
+		require.True(t, isOpenAISubscriptionCheckDue(acc, checkAt))
+		info := &OpenAITokenInfo{SubscriptionExpiresAt: expiry.Format(time.RFC3339), SubscriptionWillRenew: &renewTrue}
+		delay, step := nextOpenAISubscriptionCheck(info, acc, checkAt, false)
+		require.Equal(t, 6*time.Hour, delay)
+		require.Equal(t, 1, step)
+
+		// After the 6h post-window check is recorded, the following check advances to 24h.
+		info.SubscriptionPostExpiryChecks = step
+		setOpenAISubscriptionSuccess(info, checkAt, delay, OpenAISubscriptionCheckStatusOK)
+		acc.Credentials = mergeOpenAIRefreshCredentials(acc.Credentials, info, nil)
+		nextDelay, nextStep := nextOpenAISubscriptionCheck(&OpenAITokenInfo{SubscriptionExpiresAt: expiry.Format(time.RFC3339), SubscriptionWillRenew: &renewTrue}, acc, checkAt.Add(delay), false)
+		require.Equal(t, 24*time.Hour, nextDelay)
+		require.Equal(t, 2, nextStep)
+	})
+
+	t.Run("failed_or_rate_limited_schedule_is_preserved", func(t *testing.T) {
+		for _, status := range []string{OpenAISubscriptionCheckStatusFailed, OpenAISubscriptionCheckStatusRateLimited, OpenAISubscriptionCheckStatusCFBlocked, OpenAISubscriptionCheckStatusDeactivated} {
+			acc := makeLegacy(legacyOvershotNext, status, 0, true)
+			require.False(t, isOpenAISubscriptionCheckDue(acc, expiry.Add(time.Hour)), "status=%s", status)
+		}
+		accFailCount := makeLegacy(legacyOvershotNext, OpenAISubscriptionCheckStatusOK, 1, true)
+		require.False(t, isOpenAISubscriptionCheckDue(accFailCount, expiry.Add(time.Hour)))
+	})
+
+	t.Run("run_once_immediately_refreshes_legacy_overshot_account_and_restores_24h", func(t *testing.T) {
+		renewedUntil := "2027-01-13T03:45:20Z"
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			if strings.Contains(r.URL.Path, "accounts/check") {
+				_ = json.NewEncoder(w).Encode(map[string]any{"accounts": map[string]any{
+					"workspace": map[string]any{
+						"account": map[string]any{"account_id": "workspace", "plan_type": "team", "structure": "workspace", "account_user_role": "account-owner"},
+					},
+				}})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"active_until": renewedUntil, "will_renew": true})
+		}))
+		defer server.Close()
+
+		acc := makeLegacy(legacyOvershotNext, OpenAISubscriptionCheckStatusOK, 0, true)
+		repo := &subscriptionRefreshTestRepo{
+			t:       t,
+			pages:   [][]Account{{*acc}},
+			updates: map[int64]map[string]any{},
+		}
+		svc := NewOpenAISubscriptionRefreshService(repo, nil, func(_, proxyURL string) (*req.Client, error) {
+			return newQuotaRedirectingFactory(server)(proxyURL)
+		}, nil)
+		t.Cleanup(svc.Stop)
+		now := time.Date(2026, 12, 13, 6, 10, 0, 0, time.UTC)
+		svc.now = func() time.Time { return now }
+
+		require.NoError(t, svc.RunOnce(t.Context()))
+		updated := repo.updates[41]
+		require.NotNil(t, updated)
+		require.Equal(t, renewedUntil, updated["subscription_expires_at"])
+		require.Equal(t, now.Add(24*time.Hour).Format(time.RFC3339Nano), updated["subscription_next_check_at"])
+	})
 }
 
 func TestOpenAISubscriptionJWTPlanDifferenceWithoutWebConfirmation(t *testing.T) {
