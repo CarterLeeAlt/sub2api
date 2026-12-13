@@ -216,7 +216,7 @@ Sub2API を拡張・統合するコミュニティプロジェクト:
 
 | コンポーネント | 技術 |
 |-----------|------------|
-| バックエンド | Go 1.27.4, Gin, Ent |
+| バックエンド | Go 1.27.5, Gin, Ent |
 | フロントエンド | Vue 3.4+, Vite 5+, TailwindCSS |
 | データベース | PostgreSQL 15+ |
 | キャッシュ/キュー | Redis 7+ |
@@ -495,7 +495,7 @@ cd sub2api/deploy
 
 #### 前提条件
 
-- Go 1.27.4（`backend/go.mod` を参照）
+- Go 1.27.5（`backend/go.mod` を参照）
 - PowerShell 7、curl、tar（固定バージョンの Node.js と pnpm はリポジトリ内にセットアップ）
 - PostgreSQL 15+
 - Redis 7+

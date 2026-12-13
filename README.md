@@ -220,7 +220,7 @@ Community projects that extend or integrate with Sub2API:
 
 | Component | Technology |
 |-----------|------------|
-| Backend | Go 1.27.4, Gin, Ent |
+| Backend | Go 1.27.5, Gin, Ent |
 | Frontend | Vue 3.4+, Vite 5+, TailwindCSS |
 | Database | PostgreSQL 15+ |
 | Cache/Queue | Redis 7+ |
@@ -499,7 +499,7 @@ Build and run from source code for development or customization.
 
 #### Prerequisites
 
-- Go 1.27.4 (see `backend/go.mod`)
+- Go 1.27.5 (see `backend/go.mod`)
 - PowerShell 7, curl and tar (the frontend setup installs pinned Node.js and pnpm inside the repository)
 - PostgreSQL 15+
 - Redis 7+
