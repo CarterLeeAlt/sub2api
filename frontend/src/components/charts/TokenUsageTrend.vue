@@ -169,7 +169,7 @@ const lineOptions = computed(() => ({
       ticks: {
         color: chartColors.value.text,
         font: {
-          size: 10
+          size: 11
         }
       }
     },
@@ -180,7 +180,7 @@ const lineOptions = computed(() => ({
       ticks: {
         color: chartColors.value.text,
         font: {
-          size: 10
+          size: 11
         },
         callback: (value: string | number) => formatTokens(Number(value))
       }
@@ -195,7 +195,7 @@ const lineOptions = computed(() => ({
       ticks: {
         color: chartColors.value.cacheHitRate,
         font: {
-          size: 10
+          size: 11
         },
         callback: (value: string | number) => `${value}%`
       }

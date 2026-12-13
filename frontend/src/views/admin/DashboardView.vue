@@ -455,7 +455,7 @@ const lineOptions = computed(() => ({
         pointStyle: 'circle',
         padding: 15,
         font: {
-          size: 11
+          size: 12
         }
       }
     },
@@ -480,7 +480,7 @@ const lineOptions = computed(() => ({
       ticks: {
         color: chartColors.value.text,
         font: {
-          size: 10
+          size: 12
         }
       }
     },
@@ -491,7 +491,7 @@ const lineOptions = computed(() => ({
       ticks: {
         color: chartColors.value.text,
         font: {
-          size: 10
+          size: 12
         },
         callback: (value: string | number) => formatUserTrendValue(Number(value))
       }
