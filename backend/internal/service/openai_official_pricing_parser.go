@@ -13,7 +13,14 @@ import (
 
 var officialContextBoundary = regexp.MustCompile(`Short context: ≤([0-9]+)K input tokens\. Long context: >([0-9]+)K input tokens\.`)
 var officialPromotionBoundary = regexp.MustCompile(`Ultrafast costs [0-9]+ times the Standard rate through ([A-Za-z]+ [0-9]+, [0-9]{4}), and [0-9]+ times the Standard rate starting ([A-Za-z]+ [0-9]+, [0-9]{4}) \(Pacific time\)`)
+var officialInlineUltrafastPromotion = regexp.MustCompile(`Promotional Ultrafast pricing for ([^\n]+?) ends ([A-Za-z]+ [0-9]+, [0-9]{4}) \(Pacific time\)\. Starting ([A-Za-z]+ [0-9]+(?:, [0-9]{4})?), Ultrafast costs ([0-9]+(?:\.[0-9]+)?)(?:×|x| times) the Standard rate for (?:these models|this model)\.`)
 var officialPriceModel = regexp.MustCompile(`^([a-z0-9][a-z0-9._-]*)(?: \((<[0-9]+K context length|short context|long context)\))?$`)
+
+type officialInlinePromotionRule struct {
+	models     []string
+	end        time.Time
+	multiplier float64
+}
 
 // Parse the official chat, image and specialized token tables. Audio, tools and
 // fine-tuning have different billing units and are outside this catalog's scope.
@@ -42,11 +49,24 @@ func parseOpenAIOfficialPricing(body []byte) (map[string]PlatformModelPrice, []s
 		threshold = value * 1000
 	}
 	var promotionEnd *time.Time
-	if strings.Contains(text, "### Ultrafast promotion pricing data") {
-		match := officialPromotionBoundary.FindStringSubmatch(text)
-		if len(match) == 0 {
+	var inlinePromotions []officialInlinePromotionRule
+	hasPromoTable := strings.Contains(text, "### Ultrafast promotion pricing data")
+	promoCues := ultrafastPromotionCueLines(text)
+	if hasPromoTable {
+		if officialInlineUltrafastPromotion.MatchString(text) {
+			return nil, nil, errors.New("conflicting official Ultrafast promotion formats")
+		}
+		for _, cue := range promoCues {
+			locs := officialPromotionBoundary.FindAllStringIndex(cue, -1)
+			if len(locs) != 1 || strings.Contains(cue[:locs[0][0]], ". ") || strings.TrimSpace(strings.TrimPrefix(cue[locs[0][1]:], ".")) != "" {
+				return nil, nil, errors.New("unrecognized official Ultrafast promotion note alongside promotion table")
+			}
+		}
+		matches := officialPromotionBoundary.FindAllStringSubmatch(text, -1)
+		if len(matches) != 1 {
 			return nil, nil, errors.New("official Ultrafast promotion dates are not recognized")
 		}
+		match := matches[0]
 		zone, err := time.LoadLocation("America/Los_Angeles")
 		if err != nil {
 			return nil, nil, err
@@ -60,6 +80,12 @@ func parseOpenAIOfficialPricing(body []byte) (map[string]PlatformModelPrice, []s
 			return nil, nil, errors.New("official promotion dates are not contiguous")
 		}
 		promotionEnd = &start
+	} else if len(promoCues) > 0 {
+		var err error
+		inlinePromotions, err = parseOfficialInlineUltrafastPromotions(promoCues)
+		if err != nil {
+			return nil, nil, err
+		}
 	}
 	models := make(map[string]PlatformModelPrice)
 	notes := []string{}
@@ -72,13 +98,13 @@ func parseOpenAIOfficialPricing(body []byte) (map[string]PlatformModelPrice, []s
 		line := strings.TrimSpace(lines[i])
 		switch line {
 		case "Flagship models":
-			section, tier = "chat", ""
+			section, tier, period = "chat", "", ""
 		case "Images":
-			section, tier = "image", ""
+			section, tier, period = "image", "", ""
 		case "Specialized models":
-			section, tier = "specialized", ""
+			section, tier, period = "specialized", "", ""
 		case "Multimodal models", "Audio", "Tools", "Cloud platforms", "Fine-tuning":
-			section, tier = "", ""
+			section, tier, period = "", "", ""
 		case "Standard", "Batch", "Flex", "Fast", "Ultrafast":
 			tier, period = strings.ToLower(line), ""
 		}
@@ -86,12 +112,32 @@ func parseOpenAIOfficialPricing(body []byte) (map[string]PlatformModelPrice, []s
 			continue
 		}
 		if strings.HasPrefix(line, "### ") {
-			if strings.Contains(line, "Ultrafast promotion") {
+			switch line {
+			case "### Standard pricing data", "### Batch pricing data", "### Flex pricing data",
+				"### Fast pricing data", "### Ultrafast pricing data",
+				"### Grouped Pricing Table data", "### Pricing Table data":
+				period = ""
+			case "### Ultrafast promotion pricing data":
 				tier, period = "ultrafast", "promotion"
-			}
-			if strings.Contains(line, "Ultrafast list") {
+			case "### Ultrafast list pricing data":
 				tier, period = "ultrafast", "list"
+			default:
+				return nil, nil, fmt.Errorf("unrecognized official pricing heading %q at line %d", line, i+1)
 			}
+			continue
+		}
+		if strings.HasPrefix(line, "#### ") {
+			subtier := strings.TrimSpace(strings.TrimPrefix(line, "#### "))
+			switch subtier {
+			case "Standard", "Batch", "Flex", "Fast", "Ultrafast":
+				tier, period = strings.ToLower(subtier), ""
+			default:
+				return nil, nil, fmt.Errorf("unrecognized official pricing subheading %q at line %d", line, i+1)
+			}
+			continue
+		}
+		if strings.HasPrefix(line, "#") {
+			return nil, nil, fmt.Errorf("unrecognized official pricing heading %q at line %d", line, i+1)
 		}
 		if strings.Contains(line, "|") {
 			if tier == "" {
@@ -226,6 +272,11 @@ func parseOpenAIOfficialPricing(body []byte) (map[string]PlatformModelPrice, []s
 	if standardChat == 0 || standardImage == 0 {
 		return nil, nil, errors.New("official pricing must contain standard chat and image tables")
 	}
+	if len(inlinePromotions) > 0 {
+		if err := applyOfficialInlineUltrafastPromotions(models, inlinePromotions); err != nil {
+			return nil, nil, err
+		}
+	}
 	cacheRule := "Cached input rates for GPT Image 2 and GPT-Image-2.5 only apply to images generated with the Responses API."
 	if strings.Contains(text, cacheRule) {
 		for name, model := range models {
@@ -299,4 +350,178 @@ func parseOfficialDollarPrice(value string) (*float64, error) {
 		return nil, fmt.Errorf("invalid USD price %q", value)
 	}
 	return &price, nil
+}
+
+func ultrafastPromotionCueLines(text string) []string {
+	var cues []string
+	for _, rawLine := range strings.Split(text, "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, "|") {
+			continue
+		}
+		lower := strings.ToLower(line)
+		if !strings.Contains(lower, "ultrafast") {
+			continue
+		}
+		if strings.Contains(lower, "promotional") || strings.Contains(lower, "promotion") ||
+			(strings.Contains(lower, "starting ") && strings.Contains(lower, "standard rate")) {
+			cues = append(cues, line)
+		}
+	}
+	return cues
+}
+
+func parseOfficialInlineUltrafastPromotions(cues []string) ([]officialInlinePromotionRule, error) {
+	zone, err := time.LoadLocation("America/Los_Angeles")
+	if err != nil {
+		return nil, err
+	}
+	rules := make([]officialInlinePromotionRule, 0, len(cues))
+	for _, cue := range cues {
+		matches := officialInlineUltrafastPromotion.FindAllStringSubmatch(cue, -1)
+		if len(matches) == 0 || strings.TrimSpace(officialInlineUltrafastPromotion.ReplaceAllString(cue, "")) != "" {
+			return nil, errors.New("official Ultrafast promotion rule is not recognized")
+		}
+		for _, match := range matches {
+			modelNames, err := parseOfficialPromotionModelNames(match[1])
+			if err != nil {
+				return nil, err
+			}
+			last, err := time.ParseInLocation("January 2, 2006", match[2], zone)
+			if err != nil {
+				return nil, err
+			}
+			expectedStart := last.AddDate(0, 0, 1)
+			var start time.Time
+			if strings.Contains(match[3], ",") {
+				start, err = time.ParseInLocation("January 2, 2006", match[3], zone)
+			} else {
+				start, err = time.ParseInLocation("January 2 2006", fmt.Sprintf("%s %d", match[3], expectedStart.Year()), zone)
+			}
+			if err != nil || !expectedStart.Equal(start) {
+				return nil, errors.New("official promotion dates are not contiguous")
+			}
+			multiplier, err := strconv.ParseFloat(match[4], 64)
+			if err != nil || math.IsNaN(multiplier) || math.IsInf(multiplier, 0) || multiplier <= 0 {
+				return nil, fmt.Errorf("invalid official Ultrafast promotion multiplier %q", match[4])
+			}
+			rules = append(rules, officialInlinePromotionRule{
+				models:     modelNames,
+				end:        start,
+				multiplier: multiplier,
+			})
+		}
+	}
+	return rules, nil
+}
+
+func parseOfficialPromotionModelNames(raw string) ([]string, error) {
+	normalized := strings.ReplaceAll(strings.TrimSpace(raw), "\u2011", "-")
+	normalized = strings.ReplaceAll(normalized, ", and ", ",")
+	normalized = strings.ReplaceAll(normalized, " and ", ",")
+	parts := strings.Split(normalized, ",")
+	names := make([]string, 0, len(parts))
+	lastPrefix := ""
+	for _, part := range parts {
+		fields := strings.Fields(strings.TrimSpace(part))
+		if len(fields) == 0 {
+			return nil, fmt.Errorf("unrecognized official promotion model list %q", raw)
+		}
+		var id string
+		if len(fields) == 1 && lastPrefix != "" && !strings.HasPrefix(strings.ToLower(fields[0]), "gpt-") {
+			id = lastPrefix + "-" + strings.ToLower(fields[0])
+		} else {
+			lower := make([]string, len(fields))
+			for i, f := range fields {
+				lower[i] = strings.ToLower(f)
+			}
+			id = strings.Join(lower, "-")
+			if len(lower) >= 2 {
+				lastPrefix = strings.Join(lower[:len(lower)-1], "-")
+			}
+		}
+		if !officialPriceModel.MatchString(id) {
+			return nil, fmt.Errorf("unrecognized official promotion model %q", part)
+		}
+		names = append(names, id)
+	}
+	if len(names) == 0 {
+		return nil, fmt.Errorf("unrecognized official promotion model list %q", raw)
+	}
+	return names, nil
+}
+
+func applyOfficialInlineUltrafastPromotions(models map[string]PlatformModelPrice, rules []officialInlinePromotionRule) error {
+	for _, rule := range rules {
+		end := rule.end
+		for _, name := range rule.models {
+			model, ok := models[name]
+			if !ok {
+				return fmt.Errorf("official Ultrafast promotion references unknown model %q", name)
+			}
+			standardByKey := make(map[string]PlatformPriceRate)
+			for _, rate := range model.Rates {
+				if rate.Tier == "standard" {
+					standardByKey[rate.Context+"/"+rate.Modality] = rate
+				}
+			}
+			var regularRates []PlatformPriceRate
+			matched := 0
+			for i := range model.Rates {
+				rate := &model.Rates[i]
+				if rate.Tier != "ultrafast" {
+					continue
+				}
+				if rate.EffectiveFrom != nil || rate.EffectiveUntil != nil {
+					return fmt.Errorf("overlapping official Ultrafast promotion for %q", name)
+				}
+				base, ok := standardByKey[rate.Context+"/"+rate.Modality]
+				if !ok || base.ContextThresholdTokens != rate.ContextThresholdTokens {
+					return fmt.Errorf("official Ultrafast promotion model %q missing Standard rate for %s/%s", name, rate.Context, rate.Modality)
+				}
+				for _, cell := range []struct {
+					field      string
+					promo, std *float64
+				}{
+					{"input", rate.Input, base.Input},
+					{"output", rate.Output, base.Output},
+					{"cached input", rate.CacheRead, base.CacheRead},
+					{"30m write", rate.CacheWrite30m, base.CacheWrite30m},
+					{"12h write", rate.CacheWrite12h, base.CacheWrite12h},
+				} {
+					if cell.promo != nil && cell.std == nil {
+						return fmt.Errorf("official Ultrafast promotion model %q missing Standard %s rate for %s/%s", name, cell.field, rate.Context, rate.Modality)
+					}
+				}
+				rate.EffectiveUntil = &end
+				rate.Timezone = "America/Los_Angeles"
+				regular := base
+				regular.Tier = "ultrafast"
+				regular.EffectiveFrom = &end
+				regular.EffectiveUntil = nil
+				regular.Timezone = "America/Los_Angeles"
+				regular.Input = scaleOfficialPrice(base.Input, rule.multiplier)
+				regular.Output = scaleOfficialPrice(base.Output, rule.multiplier)
+				regular.CacheRead = scaleOfficialPrice(base.CacheRead, rule.multiplier)
+				regular.CacheWrite30m = scaleOfficialPrice(base.CacheWrite30m, rule.multiplier)
+				regular.CacheWrite12h = scaleOfficialPrice(base.CacheWrite12h, rule.multiplier)
+				regularRates = append(regularRates, regular)
+				matched++
+			}
+			if matched == 0 {
+				return fmt.Errorf("official Ultrafast promotion model %q has no Ultrafast rates", name)
+			}
+			model.Rates = append(model.Rates, regularRates...)
+			models[name] = model
+		}
+	}
+	return nil
+}
+
+func scaleOfficialPrice(value *float64, multiplier float64) *float64 {
+	if value == nil {
+		return nil
+	}
+	scaled := math.Round(*value*multiplier*1e9) / 1e9
+	return &scaled
 }

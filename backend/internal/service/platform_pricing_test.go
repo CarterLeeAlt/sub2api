@@ -311,3 +311,104 @@ func TestPlatformPricingSchedulerWithoutThirdPartySync(t *testing.T) {
 		require.Equal(t, 2, calls)
 	})
 }
+
+func TestPlatformPricingParseErrorLogDeduplicationAndHeartbeat(t *testing.T) {
+	logs, restore := captureStructuredLog(t)
+	defer restore()
+
+	now := time.Date(2026, time.December, 12, 2, 59, 0, 0, time.UTC)
+	s := newStartupPricingService(t, &pricingProbeTestRemote{})
+	s.egress.now = func() time.Time { return now }
+
+	doc := OfficialPricingDocument{Body: []byte(officialPricingFixture), ETag: `"good"`}
+	s.openAIPrices.fetcher = officialPriceFetcherFunc(func(context.Context, string) (OfficialPricingDocument, error) {
+		return doc, nil
+	})
+	countLogs := func(substr, level string) int {
+		logs.mu.Lock()
+		defer logs.mu.Unlock()
+		wantLevel := strings.ToLower(strings.TrimSpace(level))
+		n := 0
+		for _, ev := range logs.events {
+			if ev != nil && strings.ToLower(strings.TrimSpace(ev.Level)) == wantLevel && strings.Contains(ev.Message, substr) {
+				n++
+			}
+		}
+		return n
+	}
+
+	totalLogs := func() int {
+		logs.mu.Lock()
+		defer logs.mu.Unlock()
+		return len(logs.events)
+	}
+
+	// Seed a valid active snapshot first.
+	s.checkOpenAIPriceCatalog(t.Context())
+	view, err := s.PlatformPricing("openai", "gpt-6-astra")
+	require.NoError(t, err)
+	require.Equal(t, "ok", view.Status)
+	activeVersion := view.Version
+
+	// First parse failure logs immediately.
+	now = now.Add(10 * time.Minute)
+	doc = OfficialPricingDocument{Body: []byte("broken pricing doc A"), ETag: `"bad-a"`}
+	s.checkOpenAIPriceCatalog(t.Context())
+	require.Equal(t, 1, countLogs("OpenAI official update failed", "error"))
+	eventsAfterFirstFail := totalLogs()
+	view, err = s.PlatformPricing("openai", "gpt-6-astra")
+	require.NoError(t, err)
+	require.Equal(t, "error", view.Status)
+	require.Equal(t, activeVersion, view.Version)
+	firstCheckedAt := *view.CheckedAt
+
+	// Repeated identical parse failures before 6h are suppressed across all log levels while checked_at keeps advancing.
+	now = now.Add(10 * time.Minute)
+	s.checkOpenAIPriceCatalog(t.Context())
+	now = now.Add(5*time.Hour + 40*time.Minute)
+	s.checkOpenAIPriceCatalog(t.Context())
+	require.Equal(t, eventsAfterFirstFail, totalLogs(), "suppressed checks must not emit logs at any level")
+	view, err = s.PlatformPricing("openai", "gpt-6-astra")
+	require.NoError(t, err)
+	require.True(t, view.CheckedAt.After(firstCheckedAt))
+
+	// At 6h since last log, emit one heartbeat summary with rejected parse count and active snapshot age.
+	now = now.Add(10 * time.Minute)
+	s.checkOpenAIPriceCatalog(t.Context())
+	require.Equal(t, 1, countLogs("OpenAI official update still failed (4 rejected parses over 6h0m0s, active snapshot age 6h10m0s)", "error"))
+	eventsAfterHeartbeat := totalLogs()
+
+	// Further identical failures within the next 6h window are suppressed again.
+	now = now.Add(10 * time.Minute)
+	s.checkOpenAIPriceCatalog(t.Context())
+	require.Equal(t, eventsAfterHeartbeat, totalLogs(), "post-heartbeat suppressed checks must not emit logs at any level")
+
+	// A different broken candidate document logs immediately as a new failure.
+	now = now.Add(10 * time.Minute)
+	doc = OfficialPricingDocument{Body: []byte("broken pricing doc B"), ETag: `"bad-b"`}
+	s.checkOpenAIPriceCatalog(t.Context())
+	require.Equal(t, 2, countLogs("OpenAI official update failed", "error"))
+
+	// Recovery clears parse-failure state and emits one info-level recovery log.
+	now = now.Add(10 * time.Minute)
+	doc = OfficialPricingDocument{Body: readOfficialPricingDocument20261213Fixture(t), ETag: `"fixed"`}
+	s.checkOpenAIPriceCatalog(t.Context())
+	require.Equal(t, 1, countLogs("OpenAI official update recovered after 1 rejected parses over 10m0s", "info"))
+	require.Equal(t, 0, countLogs("OpenAI official update recovered", "error"))
+	view, err = s.PlatformPricing("openai", "gpt-6.3-astra")
+	require.NoError(t, err)
+	require.Equal(t, "ok", view.Status)
+	require.Equal(t, "openai_official", view.Models[0].Source)
+
+	// Heartbeat without any active snapshot explicitly notes no active snapshot.
+	noSnap := newStartupPricingService(t, &pricingProbeTestRemote{})
+	noSnapNow := time.Date(2026, time.December, 12, 3, 0, 0, 0, time.UTC)
+	noSnap.egress.now = func() time.Time { return noSnapNow }
+	noSnap.openAIPrices.fetcher = officialPriceFetcherFunc(func(context.Context, string) (OfficialPricingDocument, error) {
+		return OfficialPricingDocument{Body: []byte("still broken")}, nil
+	})
+	noSnap.checkOpenAIPriceCatalog(t.Context())
+	noSnapNow = noSnapNow.Add(6 * time.Hour)
+	noSnap.checkOpenAIPriceCatalog(t.Context())
+	require.Equal(t, 1, countLogs("no active snapshot", "error"))
+}

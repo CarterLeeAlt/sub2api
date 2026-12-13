@@ -19,6 +19,7 @@ import (
 
 const OpenAIOfficialPricingURL = "https://developers.openai.com/api/docs/pricing.md"
 const officialPriceCheckInterval = 10 * time.Minute
+const officialPriceParseErrorHeartbeatInterval = 6 * time.Hour
 
 // OfficialPricingDocument preserves HTTP validators separately from the content version.
 type OfficialPricingDocument struct {
@@ -96,17 +97,35 @@ type officialPriceSnapshot struct {
 	CheckedAt time.Time `json:"checked_at"`
 }
 
+type officialPriceParseFailureState struct {
+	candidateVersion string
+	errText          string
+	firstFailedAt    time.Time
+	lastLoggedAt     time.Time
+	failures         int
+}
+
+type officialPricingParseError struct {
+	candidateVersion string
+	err              error
+}
+
+func (e *officialPricingParseError) Error() string { return e.err.Error() }
+func (e *officialPricingParseError) Unwrap() error { return e.err }
+
 type platformPriceCatalog struct {
-	mu        sync.RWMutex
-	updating  bool
-	path      string
-	fetcher   OfficialPricingFetcher
-	snapshot  officialPriceSnapshot
-	models    map[string]PlatformModelPrice
-	builtin   map[string]PlatformModelPrice
-	notes     []string
-	checkedAt *time.Time
-	lastError string
+	mu           sync.RWMutex
+	updating     bool
+	path         string
+	fetcher      OfficialPricingFetcher
+	now          func() time.Time
+	snapshot     officialPriceSnapshot
+	models       map[string]PlatformModelPrice
+	builtin      map[string]PlatformModelPrice
+	notes        []string
+	checkedAt    *time.Time
+	lastError    string
+	parseFailure *officialPriceParseFailureState
 }
 
 func newPlatformPriceCatalog(dataDir string, fetcher OfficialPricingFetcher) *platformPriceCatalog {
@@ -175,10 +194,74 @@ func (s *PricingService) startOpenAIPriceCatalog() {
 	}()
 }
 
-func (s *PricingService) checkOpenAIPriceCatalog(ctx context.Context) {
-	if err := s.openAIPrices.refreshWithProbe(ctx, s.egress); err != nil && ctx.Err() == nil {
-		logger.LegacyPrintf("service.pricing", "[Pricing] OpenAI official update failed: %v", err)
+func (c *platformPriceCatalog) currentTime(tracker *egressProbeTracker) time.Time {
+	if tracker != nil && tracker.now != nil {
+		return tracker.now().UTC()
 	}
+	if c.now != nil {
+		return c.now().UTC()
+	}
+	return time.Now().UTC()
+}
+
+func nonNegativeDuration(d time.Duration) time.Duration {
+	if d < 0 {
+		return 0
+	}
+	return d
+}
+
+func (c *platformPriceCatalog) recordBackgroundParseFailure(now time.Time, parseErr *officialPricingParseError) (shouldLog, isHeartbeat bool, failures int, duration, snapshotAge time.Duration, hasSnapshot bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.snapshot.UpdatedAt.IsZero() {
+		hasSnapshot = true
+		snapshotAge = nonNegativeDuration(now.Sub(c.snapshot.UpdatedAt))
+	}
+	errText := parseErr.Error()
+	if c.parseFailure != nil && c.parseFailure.candidateVersion == parseErr.candidateVersion && c.parseFailure.errText == errText {
+		c.parseFailure.failures++
+		if now.Sub(c.parseFailure.lastLoggedAt) >= officialPriceParseErrorHeartbeatInterval {
+			c.parseFailure.lastLoggedAt = now
+			return true, true, c.parseFailure.failures, nonNegativeDuration(now.Sub(c.parseFailure.firstFailedAt)), snapshotAge, hasSnapshot
+		}
+		return false, false, c.parseFailure.failures, nonNegativeDuration(now.Sub(c.parseFailure.firstFailedAt)), snapshotAge, hasSnapshot
+	}
+	c.parseFailure = &officialPriceParseFailureState{
+		candidateVersion: parseErr.candidateVersion,
+		errText:          errText,
+		firstFailedAt:    now,
+		lastLoggedAt:     now,
+		failures:         1,
+	}
+	return true, false, 1, 0, snapshotAge, hasSnapshot
+}
+
+func (s *PricingService) checkOpenAIPriceCatalog(ctx context.Context) {
+	err := s.openAIPrices.refreshWithProbe(ctx, s.egress)
+	if err == nil || ctx.Err() != nil {
+		return
+	}
+	var parseErr *officialPricingParseError
+	if errors.As(err, &parseErr) {
+		now := s.openAIPrices.currentTime(s.egress)
+		shouldLog, isHeartbeat, failures, duration, snapshotAge, hasSnapshot := s.openAIPrices.recordBackgroundParseFailure(now, parseErr)
+		if !shouldLog {
+			return
+		}
+		if !isHeartbeat {
+			logger.LegacyPrintf("service.pricing", "[Pricing] OpenAI official update failed: %v", parseErr)
+			return
+		}
+		snapshotInfo := "no active snapshot"
+		if hasSnapshot {
+			snapshotInfo = fmt.Sprintf("active snapshot age %s", snapshotAge.Round(time.Second))
+		}
+		// Keep parse-failure suppression across transient network blips; report rejected parse count accurately.
+		logger.LegacyPrintf("service.pricing", "[Pricing] OpenAI official update still failed (%d rejected parses over %s, %s): %v", failures, duration.Round(time.Second), snapshotInfo, parseErr)
+		return
+	}
+	logger.LegacyPrintf("service.pricing", "[Pricing] OpenAI official update failed: %v", err)
 }
 
 var ErrOfficialPricingBusy = errors.New("official pricing update already running")
@@ -208,7 +291,7 @@ func (c *platformPriceCatalog) refreshWithProbe(ctx context.Context, tracker *eg
 	c.mu.Unlock()
 	var networkFailure bool
 	defer func() {
-		now := time.Now().UTC()
+		now := c.currentTime(tracker)
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		c.updating, c.checkedAt = false, &now
@@ -248,9 +331,10 @@ func (c *platformPriceCatalog) refreshWithProbe(ctx context.Context, tracker *eg
 	}
 	models, notes, err := parseOpenAIOfficialPricing([]byte(next.Document))
 	if err != nil {
-		return err
+		return &officialPricingParseError{candidateVersion: next.Version, err: err}
 	}
-	next.CheckedAt = time.Now().UTC()
+	now := c.currentTime(tracker)
+	next.CheckedAt = now
 	if previous.Version != next.Version {
 		next.UpdatedAt = next.CheckedAt
 	}
@@ -262,7 +346,16 @@ func (c *platformPriceCatalog) refreshWithProbe(ctx context.Context, tracker *eg
 	}
 	c.mu.Lock()
 	c.snapshot, c.models, c.notes = next, models, notes
+	recovered := c.parseFailure
+	c.parseFailure = nil
 	c.mu.Unlock()
+	if recovered != nil {
+		shortVersion := next.Version
+		if len(shortVersion) > 12 {
+			shortVersion = shortVersion[:12]
+		}
+		logger.LegacyPrintf("service.pricing", "[Pricing] OpenAI official update recovered after %d rejected parses over %s (version %s)", recovered.failures, nonNegativeDuration(now.Sub(recovered.firstFailedAt)).Round(time.Second), shortVersion)
+	}
 	return nil
 }
 

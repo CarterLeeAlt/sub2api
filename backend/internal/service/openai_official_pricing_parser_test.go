@@ -9,6 +9,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/stretchr/testify/require"
@@ -30,6 +31,269 @@ func readOfficialPricingDocumentFixture(t *testing.T) []byte {
 	require.Equal(t, "6ebbb366b72d25dbe6e77bd24ad09e5063f4872589b81b5a77b1b172d68da8d7", fmt.Sprintf("%x", sha256.Sum256(body)))
 	require.Equal(t, "https://developers.openai.com/api/docs/pricing.md", OpenAIOfficialPricingURL)
 	return body
+}
+
+// The 2026-12-13 gzip fixture preserves the live document after OpenAI merged
+// Batch/Flex under #### subheadings and collapsed Ultrafast into a single table.
+func readOfficialPricingDocument20261213Fixture(t *testing.T) []byte {
+	t.Helper()
+	f, err := os.Open("testdata/openai_pricing_20261213.md.gz")
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, f.Close()) })
+	r, err := gzip.NewReader(f)
+	require.NoError(t, err)
+	body, err := io.ReadAll(r)
+	require.NoError(t, err)
+	require.NoError(t, r.Close())
+	require.Equal(t, "2301e924118d49f37bc8260114bde9bef306e20ba1676746f84f9ac4d80bebde", fmt.Sprintf("%x", sha256.Sum256(body)))
+	return body
+}
+
+func TestOfficialPricingDocument20261213Fixture(t *testing.T) {
+	models, notes, err := parseOpenAIOfficialPricing(readOfficialPricingDocument20261213Fixture(t))
+	require.NoError(t, err)
+	require.Len(t, models, 51)
+	require.NotEmpty(t, notes)
+	rates := 0
+	tiers := map[string]bool{}
+	for _, model := range models {
+		rates += len(model.Rates)
+		for _, rate := range model.Rates {
+			tiers[rate.Tier] = true
+			if rate.Context != "all" {
+				require.Equal(t, 272000, rate.ContextThresholdTokens, model.Model)
+			}
+		}
+	}
+	require.Equal(t, 223, rates)
+	require.Equal(t, map[string]bool{"standard": true, "batch": true, "flex": true, "fast": true, "ultrafast": true}, tiers)
+
+	// Batch-only new flagship model: Standard, Fast, Batch (short+long), no Flex/Ultrafast/Audio.
+	astra63 := models["gpt-6.3-astra"]
+	require.Len(t, astra63.Rates, 6)
+	require.NotNil(t, astra63.rate("standard", "text", 1, time.Now()))
+	require.NotNil(t, astra63.rate("fast", "text", 1, time.Now()))
+	require.NotNil(t, astra63.rate("batch", "text", 1, time.Now()))
+	require.Nil(t, astra63.rate("flex", "text", 1, time.Now()))
+	require.Nil(t, astra63.rate("ultrafast", "text", 1, time.Now()))
+	require.Nil(t, astra63.rate("standard", "audio", 1, time.Now()))
+
+	// Batch and Flex subheadings both preserve separate rates for eligible models.
+	astra6 := models["gpt-6-astra"]
+	require.Len(t, astra6.Rates, 10)
+	batchShort := astra6.rate("batch", "text", 1, time.Now())
+	flexShort := astra6.rate("flex", "text", 1, time.Now())
+	require.NotNil(t, batchShort)
+	require.NotNil(t, flexShort)
+	require.Equal(t, 5.0, *batchShort.Input)
+	require.Equal(t, 5.0, *flexShort.Input)
+	require.Equal(t, 12.5, *flexShort.CacheWrite12h)
+
+	// Ultrafast single-table promotion boundary (2027-03-01 00:00 America/Los_Angeles = 08:00 UTC).
+	boundary := time.Date(2027, time.March, 1, 8, 0, 0, 0, time.UTC)
+	before := boundary.Add(-time.Second)
+	after := boundary.Add(time.Second)
+	for _, tc := range []struct {
+		model                                 string
+		promoShortIn, promoShortCache         float64
+		promoLongIn, promoLongOut             float64
+		regularShortIn, regularShortCache     float64
+		regularLongIn, regularLongOut         float64
+		regularLongCache, regularLongWrite12h float64
+	}{
+		{"gpt-6.2-astra", 24.0, 1.2, 48.0, 180.0, 48.0, 2.4, 96.0, 360.0, 4.8, 240.0},
+		{"gpt-6.2-sol", 6.0, 0.3, 12.0, 45.0, 12.0, 0.6, 24.0, 90.0, 1.2, 60.0},
+	} {
+		m := models[tc.model]
+		pShort := m.rate("ultrafast", "text", 1, before)
+		pLong := m.rate("ultrafast", "text", 300000, before)
+		rShortAt := m.rate("ultrafast", "text", 1, boundary)
+		rShort := m.rate("ultrafast", "text", 1, after)
+		rLong := m.rate("ultrafast", "text", 300000, after)
+		require.NotNil(t, pShort, tc.model)
+		require.NotNil(t, pLong, tc.model)
+		require.NotNil(t, rShortAt, tc.model)
+		require.NotNil(t, rShort, tc.model)
+		require.NotNil(t, rLong, tc.model)
+		require.Equal(t, boundary, pShort.EffectiveUntil.UTC())
+		require.Equal(t, boundary, rShortAt.EffectiveFrom.UTC())
+		require.Equal(t, "America/Los_Angeles", pShort.Timezone)
+		require.Equal(t, "America/Los_Angeles", rShortAt.Timezone)
+		require.Equal(t, tc.promoShortIn, *pShort.Input)
+		require.Equal(t, tc.promoShortCache, *pShort.CacheRead)
+		require.Equal(t, tc.promoLongIn, *pLong.Input)
+		require.Equal(t, tc.promoLongOut, *pLong.Output)
+		require.Equal(t, tc.regularShortIn, *rShort.Input)
+		require.Equal(t, tc.regularShortCache, *rShort.CacheRead)
+		require.Equal(t, tc.regularLongIn, *rLong.Input)
+		require.Equal(t, tc.regularLongOut, *rLong.Output)
+		require.Equal(t, tc.regularLongCache, *rLong.CacheRead)
+		require.Equal(t, tc.regularLongWrite12h, *rLong.CacheWrite12h)
+	}
+	// Non-promotional Ultrafast models keep open-ended rates.
+	for _, name := range []string{"gpt-6-astra", "gpt-6.1-sol"} {
+		rate := models[name].rate("ultrafast", "text", 1, before)
+		require.NotNil(t, rate)
+		require.Nil(t, rate.EffectiveFrom)
+		require.Nil(t, rate.EffectiveUntil)
+	}
+
+	// New specialized Healthcare and image models are included; excluded sections stay out.
+	for _, included := range []string{"gpt-6.3-astra-healthcare", "gpt-6.1-terra-healthcare", "gpt-6-luna-healthcare", "gpt-image-2.6-sunburst", "gpt-image-2.6-flare"} {
+		require.Contains(t, models, included)
+	}
+	for _, excluded := range []string{"gpt-live-1.1", "gpt-realtime-2.1", "tts-1", "gpt-transcribe", "gpt-4.1-2025-04-14"} {
+		require.NotContains(t, models, excluded)
+	}
+}
+
+func TestOfficialPricingSubheadingsAndInlinePromotions(t *testing.T) {
+	live := string(readOfficialPricingDocument20261213Fixture(t))
+
+	t.Run("rejects_unknown_subheading", func(t *testing.T) {
+		changed := strings.Replace(live, "#### Flex", "#### Priority", 1)
+		models, _, err := parseOpenAIOfficialPricing([]byte(changed))
+		require.ErrorContains(t, err, "unrecognized official pricing subheading")
+		require.Nil(t, models)
+	})
+	t.Run("rejects_unknown_h3_heading", func(t *testing.T) {
+		changed := strings.Replace(live, "### Batch pricing data", "### Discounted pricing data", 1)
+		models, _, err := parseOpenAIOfficialPricing([]byte(changed))
+		require.ErrorContains(t, err, "unrecognized official pricing heading")
+		require.Nil(t, models)
+	})
+	t.Run("rejects_unknown_h2_heading", func(t *testing.T) {
+		changed := strings.Replace(live, "#### Flex", "## Flex", 1)
+		models, _, err := parseOpenAIOfficialPricing([]byte(changed))
+		require.ErrorContains(t, err, "unrecognized official pricing heading")
+		require.Nil(t, models)
+	})
+	t.Run("rejects_duplicate_within_flex", func(t *testing.T) {
+		row := "| gpt-5.2 | $0.875 | $7.00 | $0.0875 |"
+		changed := strings.Replace(live, "#### Flex\n", "#### Flex\n", 1)
+		idx := strings.Index(changed, "#### Flex")
+		require.Greater(t, idx, 0)
+		tail := strings.Replace(changed[idx:], row, row+"\n"+row, 1)
+		models, _, err := parseOpenAIOfficialPricing([]byte(changed[:idx] + tail))
+		require.ErrorContains(t, err, "duplicate official price row gpt-5.2/flex/all/text/")
+		require.Nil(t, models)
+	})
+	t.Run("rejects_unrecognized_inline_promotion", func(t *testing.T) {
+		changed := strings.Replace(live, "Starting March 1, Ultrafast costs 6× the Standard rate for these models.", "Pricing changes later.", 1)
+		models, _, err := parseOpenAIOfficialPricing([]byte(changed))
+		require.ErrorContains(t, err, "promotion rule is not recognized")
+		require.Nil(t, models)
+	})
+	t.Run("rejects_rephrased_inline_promotion", func(t *testing.T) {
+		changed := strings.Replace(live, "Promotional Ultrafast pricing for", "Ultrafast promotional pricing for", 1)
+		models, _, err := parseOpenAIOfficialPricing([]byte(changed))
+		require.ErrorContains(t, err, "promotion rule is not recognized")
+		require.Nil(t, models)
+	})
+	t.Run("rejects_mixed_legacy_table_and_inline_promotion", func(t *testing.T) {
+		mixed := officialPricingFixture + "\nPromotional Ultrafast pricing for GPT-6.2 Astra ends February 28, 2027 (Pacific time). Starting March 1, Ultrafast costs 6× the Standard rate for this model.\n"
+		models, _, err := parseOpenAIOfficialPricing([]byte(mixed))
+		require.ErrorContains(t, err, "conflicting official Ultrafast promotion formats")
+		require.Nil(t, models)
+	})
+	t.Run("rejects_trailing_unrecognized_clause_in_same_inline_promotion_line", func(t *testing.T) {
+		changed := strings.Replace(live, "for these models.", "for these models. Promotional Ultrafast pricing for GPT-6.1 Sol is available through April 2027.", 1)
+		models, _, err := parseOpenAIOfficialPricing([]byte(changed))
+		require.ErrorContains(t, err, "promotion rule is not recognized")
+		require.Nil(t, models)
+	})
+	t.Run("parses_two_valid_inline_promotions_on_same_line", func(t *testing.T) {
+		orig := "Promotional Ultrafast pricing for GPT-6.2 Astra and Sol ends February 28, 2027 (Pacific time). Starting March 1, Ultrafast costs 6× the Standard rate for these models."
+		two := "Promotional Ultrafast pricing for GPT-6.2 Astra ends February 28, 2027 (Pacific time). Starting March 1, Ultrafast costs 6× the Standard rate for this model. Promotional Ultrafast pricing for GPT-6.2 Sol ends March 31, 2027 (Pacific time). Starting April 1, Ultrafast costs 6× the Standard rate for this model."
+		changed := strings.Replace(live, orig, two, 1)
+		models, _, err := parseOpenAIOfficialPricing([]byte(changed))
+		require.NoError(t, err)
+		mar1 := time.Date(2027, time.March, 1, 8, 0, 0, 0, time.UTC)
+		apr1 := time.Date(2027, time.April, 1, 7, 0, 0, 0, time.UTC) // PDT (UTC-7)
+		require.Equal(t, 48.0, *models["gpt-6.2-astra"].rate("ultrafast", "text", 1, mar1).Input)
+		require.Equal(t, 6.0, *models["gpt-6.2-sol"].rate("ultrafast", "text", 1, mar1).Input)
+		require.Equal(t, 12.0, *models["gpt-6.2-sol"].rate("ultrafast", "text", 1, apr1).Input)
+	})
+	t.Run("rejects_trailing_conflict_on_legacy_promotion_line", func(t *testing.T) {
+		changed := strings.Replace(officialPricingFixture, "(Pacific time).", "(Pacific time). GPT-6.2 Sol promotion is extended through April 2027.", 1)
+		models, _, err := parseOpenAIOfficialPricing([]byte(changed))
+		require.ErrorContains(t, err, "unrecognized official Ultrafast promotion note")
+		require.Nil(t, models)
+	})
+	t.Run("rejects_missing_standard_cell_for_inline_promotion", func(t *testing.T) {
+		doc := `# Pricing
+Flagship models
+Prices per 1M tokens.
+Standard
+### Standard pricing data
+| Model | Input | Output | Cached input |
+| --- | --- | --- | --- |
+| gpt-6.2-pro | $10.00 | $50.00 | - |
+Ultrafast
+### Ultrafast pricing data
+| Model | Input | Output | Cached input |
+| --- | --- | --- | --- |
+| gpt-6.2-pro | $30.00 | $150.00 | $1.50 |
+Promotional Ultrafast pricing for GPT-6.2 Pro ends December 31, 2027 (Pacific time). Starting January 1, 2028, Ultrafast costs 6× the Standard rate for this model.
+Images
+Standard
+### Grouped Pricing Table data
+| Model | Modality | Input | Output | Cached input |
+| --- | --- | --- | --- | --- |
+| gpt-image-2 | Image | $8.00 | $30.00 | $2.00 |
+`
+		models, _, err := parseOpenAIOfficialPricing([]byte(doc))
+		require.ErrorContains(t, err, "missing Standard cached input rate")
+		require.Nil(t, models)
+	})
+	t.Run("rejects_non_contiguous_inline_promotion_date", func(t *testing.T) {
+		changed := strings.Replace(live, "Starting March 1,", "Starting March 2,", 1)
+		models, _, err := parseOpenAIOfficialPricing([]byte(changed))
+		require.ErrorContains(t, err, "not contiguous")
+		require.Nil(t, models)
+	})
+	t.Run("rejects_unknown_inline_promotion_model", func(t *testing.T) {
+		changed := strings.Replace(live, "GPT-6.2 Astra and Sol", "GPT-9.9 Ghost", 1)
+		models, _, err := parseOpenAIOfficialPricing([]byte(changed))
+		require.ErrorContains(t, err, "unknown model")
+		require.Nil(t, models)
+	})
+	t.Run("preserves_nil_cells_and_explicit_year_single_model", func(t *testing.T) {
+		doc := `# Pricing
+Flagship models
+Prices per 1M tokens.
+Standard
+### Standard pricing data
+| Model | Input | Output | Cached input |
+| --- | --- | --- | --- |
+| gpt-6.2-pro | $10.00 | $50.00 | - |
+Ultrafast
+### Ultrafast pricing data
+| Model | Input | Output | Cached input |
+| --- | --- | --- | --- |
+| gpt-6.2-pro | $30.00 | $150.00 | - |
+Promotional Ultrafast pricing for GPT-6.2 Pro ends December 31, 2027 (Pacific time). Starting January 1, 2028, Ultrafast costs 6× the Standard rate for this model.
+Images
+Standard
+### Grouped Pricing Table data
+| Model | Modality | Input | Output | Cached input |
+| --- | --- | --- | --- | --- |
+| gpt-image-2 | Image | $8.00 | $30.00 | $2.00 |
+`
+		models, _, err := parseOpenAIOfficialPricing([]byte(doc))
+		require.NoError(t, err)
+		boundary := time.Date(2028, time.January, 1, 8, 0, 0, 0, time.UTC)
+		before := models["gpt-6.2-pro"].rate("ultrafast", "text", 1, boundary.Add(-time.Second))
+		after := models["gpt-6.2-pro"].rate("ultrafast", "text", 1, boundary)
+		require.NotNil(t, before)
+		require.NotNil(t, after)
+		require.Equal(t, 30.0, *before.Input)
+		require.Equal(t, 60.0, *after.Input)
+		require.Equal(t, 300.0, *after.Output)
+		require.Nil(t, after.CacheRead, "unavailable nil cells must stay nil after scaling")
+		require.Nil(t, after.CacheWrite30m)
+		require.Nil(t, after.CacheWrite12h)
+	})
 }
 
 func TestOfficialPricingDocumentFixture(t *testing.T) {
