@@ -280,23 +280,25 @@ func (s *OpenAIGatewayService) prepareUsage(ctx context.Context, input *OpenAIRe
 	longContextBillingGate := openAILongContextBillingGate(billingAccount)
 	modelLongContextExempt := openAISubscriptionLongContextExempt(billingAccount, result)
 	freeFast := groupBillsOpenAIFastAtStandard(apiKey, billingAccount, serviceTier)
-	priceModels := func(models []string) (*CostBreakdown, error) {
-		priceTier := func(tier string) (*CostBreakdown, error) {
-			return s.calculateOpenAIRecordUsageCost(ctx, result, apiKey, models, multiplier, imageMultiplier,
+	priceModels := func(priceCtx context.Context, models []string) (*CostBreakdown, string, bool, error) {
+		priceTier := func(tier string) (*CostBreakdown, string, bool, error) {
+			return s.calculateOpenAIRecordUsageCostWithSource(priceCtx, result, apiKey, models, multiplier, imageMultiplier,
 				videoMultiplier, baseMultiplier, tokens, tier, longContextBillingGate, modelLongContextExempt, pricingAt, billingAccount.GetOpenAIImageBillingMode())
 		}
-		priced, err := priceTier(serviceTier)
+		priced, usedModel, channelPriced, err := priceTier(serviceTier)
 		if err != nil || !freeFast {
-			return priced, err
+			return priced, usedModel, channelPriced, err
 		}
-		standard, err := priceTier("")
+		standard, _, standardChannelPriced, err := priceTier("")
 		if err != nil {
-			return nil, err
+			return nil, "", false, err
 		}
 		priced.ActualCost = standard.ActualCost
-		return priced, nil
+		return priced, usedModel, channelPriced || standardChannelPriced, nil
 	}
-	cost, err = priceModels(billingModels)
+	var baselineUsedModel string
+	var baselineChannelPriced bool
+	cost, baselineUsedModel, baselineChannelPriced, err = priceModels(ctx, billingModels)
 	if err != nil {
 		if !isUsagePricingUnavailableError(err) {
 			return nil, err
@@ -316,26 +318,39 @@ func (s *OpenAIGatewayService) prepareUsage(ctx context.Context, input *OpenAIRe
 	// 采纳条件见 responseModelBillingDeclaration + hasIdentifiedOpenAIResponsePricing
 	// + responseModelBillingAdoptable。任一条件不满足都静默回落基线，即开启本模式前的
 	// 既有行为。响应模型与基线同名时直接跳过：重算必然同价，白跑一次定价解析。
-	baselineBillingModel := firstUsageBillingModel(billingModels)
+	baselineBillingModel := baselineUsedModel
+	if baselineBillingModel == "" {
+		baselineBillingModel = firstUsageBillingModel(billingModels)
+	}
 	if responseModel := responseModelBillingDeclaration(
 		input.BillingModelSource,
 		result.UpstreamResponseModel,
 		result.UpstreamResponseModelConflict,
-		result.ImageEndpoint || result.ImageOutputObserved || result.ImageCount > 0 || result.VideoCount > 0 || result.WebSearchCalls > 0 ||
+		result.ImageEndpoint || result.ImageOutputObserved || result.ImageCount > 0 || result.Usage.ImageTool != nil || result.VideoCount > 0 || result.WebSearchCalls > 0 ||
 			result.AudioUsage != nil || result.SearchCount > 0,
 	); responseModel != "" && !strings.EqualFold(responseModel, baselineBillingModel) {
-		if identified, responseChannelPriced := s.hasIdentifiedOpenAIResponsePricing(ctx, responseModel, apiKey); identified {
-			responseModels := s.filterCNProviderBillingModelCandidates(ctx, account, apiKey, usageBillingModelCandidates(responseModel))
-			responseCost, responseErr := priceModels(responseModels)
-			// 基线定价源以 baselineBillingModel 为准：它正是 calculateOpenAIRecordUsageCost
-			// 内部做渠道定价判断时使用的模型，且"首候选有渠道价"必然意味着首候选就是实际
-			// 定价基准（有渠道价就一定能算出价，循环不会落到后续候选）。
-			baselineChannelPriced := s.resolveOpenAIChannelPricing(ctx, baselineBillingModel, apiKey) != nil
-			if responseErr == nil && responseModelBillingAdoptable(cost, responseCost, baselineChannelPriced, responseChannelPriced) {
-				logResponseModelBillingApplied("service.openai_gateway", account, result.RequestID,
-					baselineBillingModel, responseModel, cost, responseCost)
-				billingModels = responseModels
-				cost = responseCost
+		responseCtx := withStrictOpenAIPriceContext(ctx)
+		if identified, _ := s.hasIdentifiedOpenAIResponsePricing(responseCtx, responseModel, apiKey); identified {
+			responseModels := s.filterCNProviderBillingModelCandidates(responseCtx, account, apiKey, usageBillingModelCandidates(responseModel))
+			_, isOpenAI := upstreamPricingContext(responseCtx)
+			if isOpenAI {
+				filtered := make([]string, 0, len(responseModels))
+				for _, candidate := range responseModels {
+					if ok, _ := s.hasIdentifiedOpenAIResponsePricing(responseCtx, candidate, apiKey); ok {
+						filtered = append(filtered, candidate)
+					}
+				}
+				responseModels = filtered
+			}
+			if len(responseModels) > 0 {
+				responseCost, _, responseChannelPriced, responseErr := priceModels(responseCtx, responseModels)
+				modeAllowed := !isOpenAI || (responseCost != nil && responseCost.BillingMode == string(BillingModeToken))
+				if responseErr == nil && modeAllowed && responseModelBillingAdoptable(cost, responseCost, baselineChannelPriced, responseChannelPriced) {
+					logResponseModelBillingApplied("service.openai_gateway", account, result.RequestID,
+						baselineBillingModel, responseModel, cost, responseCost)
+					billingModels = responseModels
+					cost = responseCost
+				}
 			}
 		}
 	}
@@ -578,18 +593,24 @@ func (s *OpenAIGatewayService) recordPreparedUsage(ctx context.Context, prepared
 }
 
 // hasIdentifiedOpenAIResponsePricing 判断上游自报的响应模型是否可以作为计费基准，
-// 并回传它是否解析到了渠道级定价（供 responseModelBillingAdoptable 的跨定价源守卫使用，
-// 避免为此再解析一次）。
-// 只接受管理员为该模型显式配置的渠道定价，或价格表中能被确定性识别的条目；
-// 刻意不接受按子串猜出来的系列兜底价，否则上游随便编一个含 "haiku" 的名字就能把
-// 计费拉到最便宜的系列价上。详见 responseModelBillingDeclaration。
+// 并回传它是否解析到了分组/渠道级定价。
+// OpenAI 平台只接受显式 token 价卡或当前请求冻结快照中的非图片 OpenAI 模型（官方目录或内置 OpenAI 价），
+// 拒绝非 token 价卡、跨平台条目与家族猜价；共享本网关的其他平台保留既有显式价卡与全局确定性 token 识别。
 func (s *OpenAIGatewayService) hasIdentifiedOpenAIResponsePricing(ctx context.Context, model string, apiKey *APIKey) (identified bool, channelPriced bool) {
 	model = strings.TrimSpace(model)
 	if model == "" {
 		return false, false
 	}
-	if s.resolveOpenAIChannelPricing(ctx, model, apiKey) != nil {
-		return true, true
+	selection, isOpenAI := upstreamPricingContext(ctx)
+	if resolved := s.resolveOpenAIChannelPricing(ctx, model, apiKey); resolved != nil {
+		if !isOpenAI || resolved.Mode == "" || resolved.Mode == BillingModeToken {
+			return true, true
+		}
+		return false, false
+	}
+	if isOpenAI {
+		price := selection.snapshot.Model(model)
+		return price.Source != "unpriced" && price.Kind != "image" && len(price.Rates) > 0, false
 	}
 	return s.billingService.HasIdentifiedTokenPricing(model), false
 }
@@ -642,6 +663,30 @@ func (s *OpenAIGatewayService) calculateOpenAIRecordUsageCost(
 	pricingAt time.Time,
 	imageBillingModes ...OpenAIImageBillingMode,
 ) (*CostBreakdown, error) {
+	cost, _, _, err := s.calculateOpenAIRecordUsageCostWithSource(
+		ctx, result, apiKey, billingModels, multiplier, imageMultiplier,
+		videoMultiplier, webSearchMultiplier, tokens, serviceTier,
+		longContextBillingGate, modelLongContextExempt, pricingAt, imageBillingModes...,
+	)
+	return cost, err
+}
+
+func (s *OpenAIGatewayService) calculateOpenAIRecordUsageCostWithSource(
+	ctx context.Context,
+	result *OpenAIForwardResult,
+	apiKey *APIKey,
+	billingModels []string,
+	multiplier float64,
+	imageMultiplier float64,
+	videoMultiplier float64,
+	webSearchMultiplier float64,
+	tokens UsageTokens,
+	serviceTier string,
+	longContextBillingGate *bool,
+	modelLongContextExempt bool,
+	pricingAt time.Time,
+	imageBillingModes ...OpenAIImageBillingMode,
+) (*CostBreakdown, string, bool, error) {
 	billingModel := firstUsageBillingModel(billingModels)
 	imageMode := OpenAIImageBillingModeInherit
 	if len(imageBillingModes) > 0 {
@@ -652,26 +697,27 @@ func (s *OpenAIGatewayService) calculateOpenAIRecordUsageCost(
 		// 分组覆盖价（nil 时默认 0.01 = 官方 $10/1000 次），不参与渠道级模型定价。
 		// 倍率与 image/video 按次口径一致：使用不含高峰因子的基础倍率
 		//（用户专属 > 分组 rate_multiplier > 系统默认），与分组表单的价格预览承诺一致。
-		return s.billingService.CalculateWebSearchCost(result.WebSearchCalls, webSearchPricePerCallFromAPIKey(apiKey), webSearchMultiplier), nil
+		return s.billingService.CalculateWebSearchCost(result.WebSearchCalls, webSearchPricePerCallFromAPIKey(apiKey), webSearchMultiplier), billingModel, false, nil
 	}
 	if isGrokVideoUsageResult(result, billingModels) {
 		if resolved := s.resolveOpenAIChannelPricing(ctx, billingModel, apiKey); resolved == nil || resolved.Mode != BillingModeToken {
-			return s.calculateOpenAIVideoCost(ctx, billingModel, apiKey, result, videoMultiplier), nil
+			return s.calculateOpenAIVideoCost(ctx, billingModel, apiKey, result, videoMultiplier), billingModel, false, nil
 		}
 	}
 	if result != nil && result.AudioUsage != nil {
 		if resolved := s.resolveOpenAIChannelPricing(ctx, billingModel, apiKey); resolved != nil &&
 			(resolved.Mode == BillingModePerRequest) {
 			gid := apiKey.Group.ID
-			return s.billingService.CalculateCostUnified(CostInput{
+			cost, err := s.billingService.CalculateCostUnified(CostInput{
 				Ctx: ctx, Model: billingModel, GroupID: &gid, Group: apiKey.Group,
 				UsageUnits: result.AudioUsage.DurationOrUnits, SizeTier: result.AudioUsage.Mode,
 				RateMultiplier: webSearchMultiplier, Resolver: s.resolver, Resolved: resolved,
 				ReasoningEffort: optionalStringValue(result.ReasoningEffort),
 			})
+			return cost, billingModel, true, err
 		}
 		cfg := groupAudioPriceConfigFromAPIKey(apiKey)
-		return s.billingService.CalculateAudioCost(result.AudioUsage.Mode, result.AudioUsage.DurationOrUnits, cfg, webSearchMultiplier), nil
+		return s.billingService.CalculateAudioCost(result.AudioUsage.Mode, result.AudioUsage.DurationOrUnits, cfg, webSearchMultiplier), billingModel, false, nil
 	}
 
 	if result != nil && result.Usage.ImageTool != nil {
@@ -682,19 +728,19 @@ func (s *OpenAIGatewayService) calculateOpenAIRecordUsageCost(
 			requestPricing := s.resolveOpenAIChannelPricing(ctx, billingModel, apiKey)
 			if imageMode == OpenAIImageBillingModeInherit && requestPricing != nil &&
 				(requestPricing.Mode == BillingModeImage || (requestPricing.Mode != BillingModeToken && (result.ImageEndpoint || result.ImageOutputObserved || result.ImageCount > 0))) {
-				return s.calculateOpenAIImageCost(ctx, billingModel, apiKey, result, imageMultiplier), nil
+				return s.calculateOpenAIImageCost(ctx, billingModel, apiKey, result, imageMultiplier), billingModel, true, nil
 			}
 			if result.ImageEndpoint && openAIImageUsesPerImage(requestPricing, imageMode, apiKey, true) {
-				return s.calculateOpenAIImageCost(ctx, billingModel, apiKey, result, imageMultiplier), nil
+				return s.calculateOpenAIImageCost(ctx, billingModel, apiKey, result, imageMultiplier), billingModel, requestPricing != nil, nil
 			}
 			mainModel := upstreamSentModel(result.Model, result.UpstreamModel)
 			if result.UsageModel != "" {
 				mainModel = result.UsageModel
 			}
 			toolModel := openAIImageToolModel(result)
-			main, err := s.calculateOpenAIRecordUsageTokenCost(ctx, apiKey, mainModel, multiplier, pricingAt, tokens, serviceTier, optionalStringValue(result.ReasoningEffort), longContextBillingGate, modelLongContextExempt, false)
+			main, _, err := s.calculateOpenAIRecordUsageTokenCostWithSource(ctx, apiKey, mainModel, multiplier, pricingAt, tokens, serviceTier, optionalStringValue(result.ReasoningEffort), longContextBillingGate, modelLongContextExempt, false)
 			if err != nil {
-				return nil, err
+				return nil, "", false, err
 			}
 			var tool *CostBreakdown
 			resolved := s.resolveOpenAIChannelPricing(ctx, toolModel, apiKey)
@@ -706,7 +752,7 @@ func (s *OpenAIGatewayService) calculateOpenAIRecordUsageCost(
 				tool = s.calculateOpenAIImageCost(ctx, toolModel, apiKey, result, imageMultiplier)
 			} else {
 				if resolved == nil && !strings.HasPrefix(toolModel, "gpt-image-") {
-					return main, nil
+					return main, mainModel, false, nil
 				}
 				input := CostInput{Ctx: ctx, Model: toolModel, RateMultiplier: multiplier, PricingAt: pricingAt, ServiceTier: "standard"}
 				if resolved != nil && resolved.Mode == BillingModeToken {
@@ -717,22 +763,25 @@ func (s *OpenAIGatewayService) calculateOpenAIRecordUsageCost(
 				}
 				tool, _, err = s.billingService.calculateOpenAIImageToolCost(input, result.Usage.ImageTool)
 				if err != nil {
-					return nil, err
+					return nil, "", false, err
 				}
 			}
 			addOpenAICost(main, tool)
-			return main, nil
+			return main, mainModel, false, nil
 		}
 	}
 
 	if result != nil && (result.ImageEndpoint || result.ImageOutputObserved || result.ImageCount > 0) {
-		if openAIImageUsesPerImage(s.resolveOpenAIChannelPricing(ctx, billingModel, apiKey), imageMode, apiKey, result.ImageEndpoint) {
-			return s.calculateOpenAIImageCost(ctx, billingModel, apiKey, result, imageMultiplier), nil
+		resolved := s.resolveOpenAIChannelPricing(ctx, billingModel, apiKey)
+		if openAIImageUsesPerImage(resolved, imageMode, apiKey, result.ImageEndpoint) {
+			return s.calculateOpenAIImageCost(ctx, billingModel, apiKey, result, imageMultiplier), billingModel, resolved != nil, nil
 		}
 	}
 
 	// Token path (optional search surcharge is additive — never replaces token cost).
 	var tokenCost *CostBreakdown
+	var usedModel string
+	var usedChannelPriced bool
 	var lastErr error
 	if len(billingModels) > 0 && billingModel != "" {
 		for _, candidate := range billingModels {
@@ -744,11 +793,11 @@ func (s *OpenAIGatewayService) calculateOpenAIRecordUsageCost(
 			// upstream image was observed, unless the account explicitly forces token billing.
 			if imageMode != OpenAIImageBillingModeToken {
 				if resolved := s.resolveOpenAIChannelPricing(ctx, candidate, apiKey); result != nil && resolved != nil && resolved.Mode == BillingModeImage {
-					return s.calculateOpenAIImageCost(ctx, candidate, apiKey, result, imageMultiplier), nil
+					return s.calculateOpenAIImageCost(ctx, candidate, apiKey, result, imageMultiplier), candidate, true, nil
 				}
 			}
 			ignoreNonTokenCard := imageMode == OpenAIImageBillingModeToken && result != nil && (result.ImageEndpoint || result.ImageOutputObserved || result.ImageCount > 0)
-			cost, err := s.calculateOpenAIRecordUsageTokenCost(
+			cost, candidateChannelPriced, err := s.calculateOpenAIRecordUsageTokenCostWithSource(
 				ctx,
 				apiKey,
 				candidate,
@@ -763,6 +812,8 @@ func (s *OpenAIGatewayService) calculateOpenAIRecordUsageCost(
 			)
 			if err == nil {
 				tokenCost = cost
+				usedModel = candidate
+				usedChannelPriced = candidateChannelPriced
 				break
 			}
 			lastErr = err
@@ -790,11 +841,11 @@ func (s *OpenAIGatewayService) calculateOpenAIRecordUsageCost(
 			if lastErr == nil {
 				lastErr = fmt.Errorf("%w: no non-empty billing model candidates", ErrModelPricingUnavailable)
 			}
-			return nil, fmt.Errorf("calculate OpenAI usage cost failed for billing models %s: %w", strings.Join(billingModels, ","), lastErr)
+			return nil, "", false, fmt.Errorf("calculate OpenAI usage cost failed for billing models %s: %w", strings.Join(billingModels, ","), lastErr)
 		}
 		// Search-only (no model / pure tool path): allow search billing alone.
 		if searchCost != nil {
-			return searchCost, nil
+			return searchCost, "", false, nil
 		}
 		// 空候选按「无价可循」处理并携带 ErrModelPricingUnavailable：上层据此走
 		// 零成本+告警落账，而不是丢弃整条 usage 记录。CN 账号的 claude-* 候选被
@@ -802,15 +853,15 @@ func (s *OpenAIGatewayService) calculateOpenAIRecordUsageCost(
 		if lastErr == nil {
 			lastErr = fmt.Errorf("%w: openai usage billing model is empty", ErrModelPricingUnavailable)
 		}
-		return nil, fmt.Errorf("calculate OpenAI usage cost failed for billing models %s: %w", strings.Join(billingModels, ","), lastErr)
+		return nil, "", false, fmt.Errorf("calculate OpenAI usage cost failed for billing models %s: %w", strings.Join(billingModels, ","), lastErr)
 	}
 	if searchCost == nil || (searchCost.TotalCost == 0 && searchCost.ActualCost == 0) {
-		return tokenCost, nil
+		return tokenCost, usedModel, usedChannelPriced, nil
 	}
 	// Additive: tokens + search surcharge.
 	tokenCost.TotalCost += searchCost.TotalCost
 	tokenCost.ActualCost += searchCost.ActualCost
-	return tokenCost, nil
+	return tokenCost, usedModel, usedChannelPriced, nil
 }
 
 // Account explicit choice (per_image / token) takes precedence over group/channel
@@ -864,7 +915,7 @@ func isUsagePricingUnavailableError(err error) bool {
 	return strings.Contains(msg, "no pricing available") || strings.Contains(msg, "pricing not found")
 }
 
-func (s *OpenAIGatewayService) calculateOpenAIRecordUsageTokenCost(
+func (s *OpenAIGatewayService) calculateOpenAIRecordUsageTokenCostWithSource(
 	ctx context.Context,
 	apiKey *APIKey,
 	billingModel string,
@@ -876,27 +927,29 @@ func (s *OpenAIGatewayService) calculateOpenAIRecordUsageTokenCost(
 	longContextBillingGate *bool,
 	modelLongContextExempt bool,
 	ignoreNonTokenCard bool,
-) (*CostBreakdown, error) {
+) (*CostBreakdown, bool, error) {
 	input := CostInput{
 		Ctx: ctx, Model: billingModel, Tokens: tokens, RequestCount: 1, RateMultiplier: multiplier,
 		PricingAt: pricingAt, ServiceTier: serviceTier, LongContextBillingEnabled: longContextBillingGate,
 		DisableModelLongContextPricing: modelLongContextExempt,
 	}
+	usedChannelPriced := false
 	if s.resolver != nil && apiKey.Group != nil {
-		skipGroupResolver := false
-		if ignoreNonTokenCard {
-			if resolved := s.resolveOpenAIChannelPricing(ctx, billingModel, apiKey); resolved != nil && resolved.Mode != BillingModeToken {
-				skipGroupResolver = true
-			}
-		}
+		resolved := s.resolveOpenAIChannelPricing(ctx, billingModel, apiKey)
+		skipGroupResolver := ignoreNonTokenCard && resolved != nil && resolved.Mode != BillingModeToken
 		if !skipGroupResolver {
 			input.GroupID = &apiKey.Group.ID
 			input.Group = apiKey.Group
 			input.ReasoningEffort = reasoningEffort
 			input.Resolver = s.resolver
+			usedChannelPriced = resolved != nil
 		}
 	}
-	return s.billingService.CalculateCostUnified(input)
+	cost, err := s.billingService.CalculateCostUnified(input)
+	if err != nil {
+		return nil, false, err
+	}
+	return cost, usedChannelPriced, nil
 }
 
 func (s *OpenAIGatewayService) calculateOpenAIImageCost(

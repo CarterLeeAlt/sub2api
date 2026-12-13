@@ -28,7 +28,7 @@ func (s *BillingService) OpenAIPriceSnapshot() *OpenAIPriceSnapshot {
 }
 
 func (snapshot *OpenAIPriceSnapshot) Model(model string) PlatformModelPrice {
-	model = strings.TrimSpace(model)
+	model = strings.ToLower(strings.TrimSpace(model))
 	if price, ok := snapshot.models[model]; ok {
 		price.Version = snapshot.version
 		return price
@@ -78,14 +78,24 @@ func (s *BillingService) OpenAIDefaultPricing(model string) map[string]any {
 type upstreamPriceContextKey struct{}
 
 type upstreamPriceContext struct {
-	platform string
-	endpoint string
-	at       time.Time
-	snapshot *OpenAIPriceSnapshot
+	platform                     string
+	endpoint                     string
+	at                           time.Time
+	snapshot                     *OpenAIPriceSnapshot
+	disableOtherPlatformFallback bool
 }
 
 func withUpstreamPriceContext(ctx context.Context, platform, endpoint string, at time.Time, snapshot *OpenAIPriceSnapshot) context.Context {
 	return context.WithValue(ctx, upstreamPriceContextKey{}, upstreamPriceContext{platform: platform, endpoint: endpoint, at: at, snapshot: snapshot})
+}
+
+func withStrictOpenAIPriceContext(ctx context.Context) context.Context {
+	selection, ok := upstreamPricingContext(ctx)
+	if !ok {
+		return ctx
+	}
+	selection.disableOtherPlatformFallback = true
+	return context.WithValue(ctx, upstreamPriceContextKey{}, selection)
 }
 
 func upstreamPricingContext(ctx context.Context) (upstreamPriceContext, bool) {

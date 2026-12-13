@@ -6,8 +6,10 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
@@ -118,4 +120,249 @@ func TestSummarizeOpenAIImagesNoOutputBodyTruncatesOnRuneBoundary(t *testing.T) 
 
 	require.Contains(t, summary, "...(truncated)")
 	require.True(t, utf8.ValidString(summary), "ops summary must not end with a partial rune")
+}
+
+func TestOAuthImagesPrecheckUsesOfficialSnapshotAndAccountBillingMode(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	const officialOnlyImage = "gpt-image-2.7-nova"
+	const unpricedImage = "gpt-image-99-unpriced"
+
+	textIn, imgIn, imgOut := 5.0, 8.0, 30.0
+	snapshot := &OpenAIPriceSnapshot{
+		models: map[string]PlatformModelPrice{
+			officialOnlyImage: {
+				Model:  officialOnlyImage,
+				Kind:   "image",
+				Source: "openai_official",
+				Rates: []PlatformPriceRate{
+					{Tier: "standard", Context: "all", Modality: "image", Input: &imgIn, Output: &imgOut},
+					{Tier: "standard", Context: "all", Modality: "text", Input: &textIn},
+				},
+			},
+		},
+		builtin: builtinOpenAIPrices(),
+		version: "test-official-image",
+	}
+
+	makeService := func(upstream HTTPUpstream) *OpenAIGatewayService {
+		svc := newOpenAIImagesTestService(upstream)
+		cfg := &config.Config{}
+		pricingSvc := NewPricingService(&config.Config{Pricing: config.PricingConfig{DataDir: t.TempDir()}}, nil)
+		pricingSvc.openAIPrices.models = snapshot.models
+		pricingSvc.openAIPrices.snapshot.Version = snapshot.version
+		svc.billingService = NewBillingService(cfg, pricingSvc)
+		svc.resolver = NewModelPricingResolver(nil, svc.billingService)
+		return svc
+	}
+
+	makeAccount := func(billingMode OpenAIImageBillingMode, models ...string) *Account {
+		nativeImages := map[string]any{}
+		for _, m := range models {
+			nativeImages[m] = true
+		}
+		extra := map[string]any{}
+		if billingMode != "" {
+			extra["openai_image_billing_mode"] = string(billingMode)
+		}
+		account := &Account{
+			ID:       771099,
+			Platform: PlatformOpenAI,
+			Type:     AccountTypeOAuth,
+			Credentials: map[string]any{
+				"access_token":       "oauth-access-token",
+				"chatgpt_account_id": "acc-771099",
+			},
+			Extra: extra,
+		}
+		SetAccountModelCatalog(account, AccountModelCatalog{
+			Source:       "upstream",
+			Ready:        true,
+			NativeImages: nativeImages,
+		})
+		return account
+	}
+
+	forward := func(t *testing.T, ctx context.Context, svc *OpenAIGatewayService, account *Account, key *APIKey, model, channelMappedModel string) (*OpenAIForwardResult, error) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/generations", nil)
+		if key != nil {
+			c.Set("api_key", key)
+		}
+		return svc.forwardOpenAIImagesOAuth(ctx, c, account, &OpenAIImagesRequest{
+			Endpoint: "/v1/images/generations",
+			Model:    model,
+			Prompt:   "draw",
+			SizeTier: "1K",
+			N:        1,
+		}, channelMappedModel)
+	}
+
+	t.Run("allows_official_snapshot_only_image_model_without_group_override", func(t *testing.T) {
+		for _, mode := range []OpenAIImageBillingMode{OpenAIImageBillingModeInherit, OpenAIImageBillingModeToken} {
+			upstream := &httpUpstreamRecorder{resp: openAIImagesJSONResponse()}
+			svc := makeService(upstream)
+			require.False(t, svc.billingService.HasIdentifiedTokenPricing(officialOnlyImage))
+			account := makeAccount(mode, officialOnlyImage)
+			key := &APIKey{ID: 1, Group: &Group{ID: 1, RateMultiplier: 1.0}}
+			res, err := forward(t, context.Background(), svc, account, key, officialOnlyImage, "")
+			require.NoError(t, err, "mode=%s", mode)
+			require.NotNil(t, upstream.lastReq, "request should have been forwarded for mode=%s", mode)
+			if mode == OpenAIImageBillingModeToken {
+				ctx := withUpstreamPriceContext(context.Background(), PlatformOpenAI, res.UpstreamEndpoint, time.Now(), snapshot)
+				cost, usedModel, _, costErr := svc.calculateOpenAIRecordUsageCostWithSource(ctx, res, key, []string{officialOnlyImage}, 1, 1, 1, 1, res.Usage.billingUsageTokens(), "", nil, false, time.Now(), mode)
+				require.NoError(t, costErr)
+				require.Equal(t, officialOnlyImage, usedModel)
+				require.Equal(t, string(BillingModeToken), cost.BillingMode)
+				require.Greater(t, cost.ActualCost, 0.0, "forwarded token-mode image response must settle to a positive cost")
+			}
+		}
+	})
+
+	t.Run("blocks_unpriced_upstream_image_model_when_unconfigured", func(t *testing.T) {
+		upstream := &httpUpstreamRecorder{resp: openAIImagesJSONResponse()}
+		svc := makeService(upstream)
+		account := makeAccount(OpenAIImageBillingModeInherit, unpricedImage)
+		key := &APIKey{ID: 1, Group: &Group{ID: 1}}
+		_, err := forward(t, context.Background(), svc, account, key, unpricedImage, "")
+		require.ErrorContains(t, err, `configure image pricing for "gpt-image-99-unpriced"`)
+		require.Nil(t, upstream.lastReq)
+	})
+
+	t.Run("token_mode_account_does_not_pass_via_group_per_image_price", func(t *testing.T) {
+		upstream := &httpUpstreamRecorder{resp: openAIImagesJSONResponse()}
+		svc := makeService(upstream)
+		price1K := 0.05
+		group := &Group{ID: 2, ImageCountBilling: true, ImagePrice1K: &price1K}
+		gid := group.ID
+		key := &APIKey{ID: 2, GroupID: &gid, Group: group}
+		account := makeAccount(OpenAIImageBillingModeToken, unpricedImage)
+		_, err := forward(t, context.Background(), svc, account, key, unpricedImage, "")
+		require.ErrorContains(t, err, `configure image pricing for "gpt-image-99-unpriced"`)
+		require.Nil(t, upstream.lastReq)
+	})
+
+	t.Run("token_mode_account_passes_with_explicit_group_token_image_price", func(t *testing.T) {
+		upstream := &httpUpstreamRecorder{resp: openAIImagesJSONResponse()}
+		svc := makeService(upstream)
+		inPrice := 5.0 / 1e6
+		outPrice := 30.0 / 1e6
+		group := &Group{
+			ID:             3,
+			RateMultiplier: 1.0,
+			ModelPricing: []ChannelModelPricing{
+				{
+					Platform:         PlatformOpenAI,
+					Models:           []string{unpricedImage},
+					BillingMode:      BillingModeToken,
+					InputPrice:       &inPrice,
+					ImageOutputPrice: &outPrice,
+				},
+			},
+		}
+		gid := group.ID
+		key := &APIKey{ID: 3, GroupID: &gid, Group: group}
+		account := makeAccount(OpenAIImageBillingModeToken, unpricedImage)
+		res, err := forward(t, context.Background(), svc, account, key, unpricedImage, "")
+		require.NoError(t, err)
+		require.NotNil(t, upstream.lastReq)
+		ctx := withUpstreamPriceContext(context.Background(), PlatformOpenAI, res.UpstreamEndpoint, time.Now(), snapshot)
+		cost, usedModel, _, costErr := svc.calculateOpenAIRecordUsageCostWithSource(ctx, res, key, []string{unpricedImage}, 1, 1, 1, 1, res.Usage.billingUsageTokens(), "", nil, false, time.Now(), OpenAIImageBillingModeToken)
+		require.NoError(t, costErr)
+		require.Equal(t, unpricedImage, usedModel)
+		require.Equal(t, string(BillingModeToken), cost.BillingMode)
+		require.Greater(t, cost.ActualCost, 0.0, "explicit token image card must settle to a positive cost")
+	})
+
+	t.Run("token_mode_account_passes_when_channel_mapped_model_is_priced", func(t *testing.T) {
+		upstream := &httpUpstreamRecorder{resp: openAIImagesJSONResponse()}
+		svc := makeService(upstream)
+		group := &Group{ID: 5, RateMultiplier: 1.0}
+		gid := group.ID
+		key := &APIKey{ID: 5, GroupID: &gid, Group: group}
+		account := makeAccount(OpenAIImageBillingModeToken, unpricedImage)
+		res, err := forward(t, context.Background(), svc, account, key, unpricedImage, officialOnlyImage)
+		require.NoError(t, err)
+		require.NotNil(t, upstream.lastReq)
+		require.Equal(t, unpricedImage, res.UpstreamModel, "OAuth must still forward the native model ID")
+		ctx := withUpstreamPriceContext(context.Background(), PlatformOpenAI, res.UpstreamEndpoint, time.Now(), snapshot)
+		cost, usedModel, _, costErr := svc.calculateOpenAIRecordUsageCostWithSource(ctx, res, key, []string{unpricedImage, officialOnlyImage}, 1, 1, 1, 1, res.Usage.billingUsageTokens(), "", nil, false, time.Now(), OpenAIImageBillingModeToken)
+		require.NoError(t, costErr)
+		require.Equal(t, officialOnlyImage, usedModel)
+		require.Equal(t, string(BillingModeToken), cost.BillingMode)
+		require.Greater(t, cost.ActualCost, 0.0, "token mode must settle via mapped model candidate")
+	})
+
+	t.Run("inherit_mode_with_channel_mapped_source_passes_via_mapped_per_image_card", func(t *testing.T) {
+		upstream := &httpUpstreamRecorder{resp: openAIImagesJSONResponse()}
+		svc := makeService(upstream)
+		perImage := 0.09
+		group := &Group{
+			ID:             6,
+			RateMultiplier: 1.0,
+			ModelPricing: []ChannelModelPricing{
+				{
+					Platform:        PlatformOpenAI,
+					Models:          []string{officialOnlyImage},
+					BillingMode:     BillingModeImage,
+					PerRequestPrice: &perImage,
+				},
+			},
+		}
+		gid := group.ID
+		key := &APIKey{ID: 6, GroupID: &gid, Group: group}
+		account := makeAccount(OpenAIImageBillingModeInherit, unpricedImage)
+		ctx := WithOpenAIImagesBillingModelSource(context.Background(), BillingModelSourceChannelMapped)
+		res, err := forward(t, ctx, svc, account, key, unpricedImage, officialOnlyImage)
+		require.NoError(t, err)
+		require.NotNil(t, upstream.lastReq)
+		settleCtx := withUpstreamPriceContext(ctx, PlatformOpenAI, res.UpstreamEndpoint, time.Now(), snapshot)
+		cost, usedModel, _, costErr := svc.calculateOpenAIRecordUsageCostWithSource(settleCtx, res, key, []string{officialOnlyImage, unpricedImage}, 1, 1, 1, 1, res.Usage.billingUsageTokens(), "", nil, false, time.Now(), OpenAIImageBillingModeInherit)
+		require.NoError(t, costErr)
+		require.Equal(t, officialOnlyImage, usedModel)
+		require.Equal(t, string(BillingModeImage), cost.BillingMode)
+		require.InDelta(t, perImage, cost.ActualCost, 1e-12)
+	})
+
+	t.Run("inherit_mode_with_response_model_source_does_not_pass_via_channel_mapped_card", func(t *testing.T) {
+		upstream := &httpUpstreamRecorder{resp: openAIImagesJSONResponse()}
+		svc := makeService(upstream)
+		inPrice := 5.0 / 1e6
+		outPrice := 30.0 / 1e6
+		group := &Group{
+			ID:             7,
+			RateMultiplier: 1.0,
+			ModelPricing: []ChannelModelPricing{
+				{
+					Platform:         PlatformOpenAI,
+					Models:           []string{officialOnlyImage},
+					BillingMode:      BillingModeToken,
+					InputPrice:       &inPrice,
+					ImageOutputPrice: &outPrice,
+				},
+			},
+		}
+		gid := group.ID
+		key := &APIKey{ID: 7, GroupID: &gid, Group: group}
+		account := makeAccount(OpenAIImageBillingModeInherit, unpricedImage)
+		ctx := WithOpenAIImagesBillingModelSource(context.Background(), BillingModelSourceResponse)
+		_, err := forward(t, ctx, svc, account, key, unpricedImage, officialOnlyImage)
+		require.ErrorContains(t, err, `configure image pricing for "gpt-image-99-unpriced"`)
+		require.Nil(t, upstream.lastReq)
+	})
+
+	t.Run("per_image_mode_account_passes_with_group_size_price", func(t *testing.T) {
+		upstream := &httpUpstreamRecorder{resp: openAIImagesJSONResponse()}
+		svc := makeService(upstream)
+		price1K := 0.05
+		group := &Group{ID: 4, ImagePrice1K: &price1K}
+		gid := group.ID
+		key := &APIKey{ID: 4, GroupID: &gid, Group: group}
+		account := makeAccount(OpenAIImageBillingModePerImage, unpricedImage)
+		_, err := forward(t, context.Background(), svc, account, key, unpricedImage, "")
+		require.NoError(t, err)
+		require.NotNil(t, upstream.lastReq)
+	})
 }

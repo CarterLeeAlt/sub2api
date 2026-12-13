@@ -721,3 +721,273 @@ func TestToUsageFields_ResponseModelSourcePassesThrough(t *testing.T) {
 	require.Equal(t, int64(4), fields.ChannelID)
 	require.Equal(t, BillingModelSourceResponse, fields.BillingModelSource)
 }
+
+func newOpenAIOfficialSnapshotForResponseModelTest(t *testing.T) *OpenAIPriceSnapshot {
+	t.Helper()
+	models, _, err := parseOpenAIOfficialPricing(readOfficialPricingDocument20261213Fixture(t))
+	require.NoError(t, err)
+	return &OpenAIPriceSnapshot{
+		models:  models,
+		builtin: builtinOpenAIPrices(),
+		version: "20261213-test",
+	}
+}
+
+func TestOpenAIGatewayServiceRecordUsage_ResponseModelUsesFrozenOfficialSnapshot(t *testing.T) {
+	snapshot := newOpenAIOfficialSnapshotForResponseModelTest(t)
+	tokens := UsageTokens{InputTokens: 1000, OutputTokens: 500}
+	now := time.Date(2026, time.December, 13, 12, 0, 0, 0, time.UTC)
+
+	expectedCost := func(t *testing.T, model string) float64 {
+		t.Helper()
+		svc := newOpenAIRecordUsageServiceForTest(&openAIRecordUsageLogRepoStub{}, &openAIRecordUsageUserRepoStub{}, &openAIRecordUsageSubRepoStub{}, nil)
+		ctx := withUpstreamPriceContext(context.Background(), PlatformOpenAI, "/v1/responses", now, snapshot)
+		cost, err := svc.billingService.CalculateCostUnified(CostInput{
+			Ctx:            ctx,
+			Model:          model,
+			Tokens:         tokens,
+			RequestCount:   1,
+			RateMultiplier: 1.1,
+			PricingAt:      now,
+		})
+		require.NoError(t, err)
+		return cost.ActualCost
+	}
+
+	astra6Cost := expectedCost(t, "gpt-6-astra")
+	astra63Cost := expectedCost(t, "gpt-6.3-astra")
+	require.Less(t, astra63Cost, astra6Cost, "gpt-6.3-astra ($8/$40) must be cheaper than gpt-6-astra ($10/$50)")
+
+	record := func(t *testing.T, group *Group, resultModel, upstreamModel, responseModel string, usage OpenAIUsage, toolModel string) float64 {
+		t.Helper()
+		usageRepo := &openAIRecordUsageLogRepoStub{inserted: true}
+		userRepo := &openAIRecordUsageUserRepoStub{}
+		svc := newOpenAIRecordUsageServiceForTest(usageRepo, userRepo, &openAIRecordUsageSubRepoStub{}, nil)
+		svc.resolver = NewModelPricingResolver(nil, svc.billingService)
+		apiKey := &APIKey{ID: 10}
+		if group != nil {
+			gid := group.ID
+			apiKey.GroupID = &gid
+			apiKey.Group = group
+		}
+		err := svc.RecordUsage(context.Background(), &OpenAIRecordUsageInput{
+			Result: &OpenAIForwardResult{
+				RequestID:             "openai_official_resp_" + responseModel,
+				Model:                 resultModel,
+				UpstreamModel:         upstreamModel,
+				UpstreamResponseModel: responseModel,
+				ImageToolModel:        toolModel,
+				Usage:                 usage,
+				Duration:              time.Second,
+				PriceSnapshot:         snapshot,
+				PriceCapturedAt:       now,
+				UpstreamEndpoint:      "/v1/responses",
+			},
+			APIKey:  apiKey,
+			User:    &User{ID: 20},
+			Account: &Account{ID: 30, Platform: PlatformOpenAI},
+			ChannelUsageFields: ChannelUsageFields{
+				ChannelID:          9,
+				OriginalModel:      resultModel,
+				ChannelMappedModel: resultModel,
+				BillingModelSource: BillingModelSourceResponse,
+			},
+		})
+		require.NoError(t, err)
+		require.NotNil(t, usageRepo.lastLog)
+		require.InDelta(t, usageRepo.lastLog.ActualCost, userRepo.lastAmount, 1e-12)
+		return usageRepo.lastLog.ActualCost
+	}
+
+	baseUsage := OpenAIUsage{InputTokens: tokens.InputTokens, OutputTokens: tokens.OutputTokens}
+
+	t.Run("adopts_official_catalog_only_model", func(t *testing.T) {
+		svc := newOpenAIRecordUsageServiceForTest(&openAIRecordUsageLogRepoStub{}, &openAIRecordUsageUserRepoStub{}, &openAIRecordUsageSubRepoStub{}, nil)
+		require.False(t, svc.billingService.HasIdentifiedTokenPricing("gpt-6.3-astra"),
+			"precondition: gpt-6.3-astra exists only in the official snapshot, not global fallback")
+		got := record(t, nil, "gpt-6-astra", "gpt-6-astra", "gpt-6.3-astra", baseUsage, "")
+		require.InDelta(t, astra63Cost, got, 1e-12)
+	})
+
+	t.Run("adopts_uppercase_and_trimmed_official_model", func(t *testing.T) {
+		got := record(t, nil, "gpt-6-astra", "gpt-6-astra", "  GPT-6.3-ASTRA  ", baseUsage, "")
+		require.InDelta(t, astra63Cost, got, 1e-12)
+	})
+
+	t.Run("rejects_other_platform_models_even_if_cheaper", func(t *testing.T) {
+		svc := newOpenAIRecordUsageServiceForTest(&openAIRecordUsageLogRepoStub{}, &openAIRecordUsageUserRepoStub{}, &openAIRecordUsageSubRepoStub{}, nil)
+		require.True(t, svc.billingService.HasIdentifiedTokenPricing("grok-4.7"))
+		require.True(t, svc.billingService.HasIdentifiedTokenPricing("claude-sonnet-4"))
+		for _, other := range []string{"grok-4.7", "claude-sonnet-4"} {
+			got := record(t, nil, "gpt-6-astra", "gpt-6-astra", other, baseUsage, "")
+			require.InDelta(t, astra6Cost, got, 1e-12, "OpenAI response_model must never adopt %s", other)
+		}
+	})
+
+	t.Run("rejects_image_only_model_for_text_response", func(t *testing.T) {
+		// Input-only usage so gpt-image-2.6-sunburst's Text input ($5/1M) would otherwise
+		// succeed and undercut gpt-6-astra ($10/1M) if Kind != "image" were omitted.
+		inputOnly := OpenAIUsage{InputTokens: 1000, OutputTokens: 0}
+		baselineInputOnly := record(t, nil, "gpt-6-astra", "gpt-6-astra", "", inputOnly, "")
+		got := record(t, nil, "gpt-6-astra", "gpt-6-astra", "gpt-image-2.6-sunburst", inputOnly, "")
+		require.Greater(t, baselineInputOnly, 0.0)
+		require.InDelta(t, baselineInputOnly, got, 1e-12)
+	})
+
+	t.Run("rejects_non_token_group_card_for_response_model", func(t *testing.T) {
+		perReq := 0.0001
+		group := &Group{
+			ID:             77,
+			RateMultiplier: 1.1,
+			ModelPricing: []ChannelModelPricing{
+				{
+					Platform:        PlatformOpenAI,
+					Models:          []string{"gpt-6.3-astra"},
+					BillingMode:     BillingModePerRequest,
+					PerRequestPrice: &perReq,
+				},
+			},
+		}
+		got := record(t, group, "gpt-6-astra", "gpt-6-astra", "gpt-6.3-astra", baseUsage, "")
+		require.InDelta(t, astra6Cost, got, 1e-12)
+	})
+
+	t.Run("rejects_normalized_fallback_candidate_with_non_token_card", func(t *testing.T) {
+		// gpt-5.4-pro lacks a cached-input rate, so cached usage fails on gpt-5.4-pro and
+		// falls back to normalized candidate gpt-5.4. A cheap per_request card on gpt-5.4
+		// must not convert a token request into a per-request bill.
+		perReq := 0.0001
+		group := &Group{
+			ID:             78,
+			RateMultiplier: 1.1,
+			ModelPricing: []ChannelModelPricing{
+				{
+					Platform:        PlatformOpenAI,
+					Models:          []string{"gpt-5.4"},
+					BillingMode:     BillingModePerRequest,
+					PerRequestPrice: &perReq,
+				},
+			},
+		}
+		cachedUsage := OpenAIUsage{InputTokens: 1000, OutputTokens: 500, CacheReadInputTokens: 200}
+		baselineCached := record(t, group, "gpt-6-astra", "gpt-6-astra", "", cachedUsage, "")
+		got := record(t, group, "gpt-6-astra", "gpt-6-astra", "gpt-5.4-pro", cachedUsage, "")
+		require.Greater(t, baselineCached, perReq*1.1)
+		require.InDelta(t, baselineCached, got, 1e-12)
+	})
+
+	t.Run("skips_response_model_when_image_tool_usage_present", func(t *testing.T) {
+		// Group token card on gpt-6-astra makes baseline bill the image tool by tokens (> 0).
+		// Without the ImageTool != nil guard in mediaBilled, response_model=gpt-6.3-astra
+		// (no group card) would switch toolMode back to per-image ($0 for ImageCount=0) and
+		// get adopted as strictly cheaper.
+		inPrice := 10.0 / 1e6
+		outPrice := 50.0 / 1e6
+		group := &Group{
+			ID:             79,
+			RateMultiplier: 1.1,
+			ModelPricing: []ChannelModelPricing{
+				{
+					Platform:    PlatformOpenAI,
+					Models:      []string{"gpt-6-astra"},
+					BillingMode: BillingModeToken,
+					InputPrice:  &inPrice,
+					OutputPrice: &outPrice,
+				},
+			},
+		}
+		usageWithTool, ok := extractOpenAIUsageFromJSONBytes([]byte(`{"usage":{"input_tokens":1000,"output_tokens":500},"tool_usage":{"image_gen":{"input_tokens":100,"input_tokens_details":{"text_tokens":100,"image_tokens":0},"output_tokens":1000,"output_tokens_details":{"text_tokens":0,"image_tokens":1000}}}}`))
+		require.True(t, ok)
+		withoutResp := record(t, group, "gpt-6-astra", "gpt-6-astra", "", usageWithTool, "gpt-image-2.6-sunburst")
+		withResp := record(t, group, "gpt-6-astra", "gpt-6-astra", "gpt-6.3-astra", usageWithTool, "gpt-image-2.6-sunburst")
+		require.Greater(t, withoutResp, astra6Cost, "precondition: baseline must include non-zero image tool token cost")
+		require.InDelta(t, withoutResp, withResp, 1e-12)
+	})
+
+	t.Run("uses_actual_winning_baseline_source_not_first_candidate", func(t *testing.T) {
+		// Case 1: first candidate (resultModel) has an incomplete group card that fails, so
+		// baseline actually falls through to official gpt-6-astra (not channel-priced).
+		// Cheaper official gpt-6.3-astra must therefore be adopted.
+		partialIn := 99.0 / 1e6
+		groupFallbackToOfficial := &Group{
+			ID:             88,
+			RateMultiplier: 1.1,
+			ModelPricing: []ChannelModelPricing{
+				{
+					Platform:    PlatformOpenAI,
+					Models:      []string{"gpt-custom-partial"},
+					BillingMode: BillingModeToken,
+					InputPrice:  &partialIn, // missing OutputPrice -> fails for non-zero OutputTokens
+				},
+			},
+		}
+		got := record(t, groupFallbackToOfficial, "gpt-custom-partial", "gpt-6-astra", "gpt-6.3-astra", baseUsage, "")
+		require.InDelta(t, astra63Cost, got, 1e-12)
+
+		// Case 2: first candidate (resultModel) is unpriced (no group card), so baseline falls
+		// through to second candidate gpt-6-astra which HAS an explicit group token card.
+		// Cross-source guard must block switching from group-priced baseline to official-only gpt-6.3-astra.
+		customIn := 12.0 / 1e6
+		customOut := 60.0 / 1e6
+		groupFallbackToCard := &Group{
+			ID:             89,
+			RateMultiplier: 1.1,
+			ModelPricing: []ChannelModelPricing{
+				{
+					Platform:    PlatformOpenAI,
+					Models:      []string{"gpt-6-astra"},
+					BillingMode: BillingModeToken,
+					InputPrice:  &customIn,
+					OutputPrice: &customOut,
+				},
+			},
+		}
+		baselineWithCard := record(t, groupFallbackToCard, "gpt-unpriced-first", "gpt-6-astra", "", baseUsage, "")
+		gotBlocked := record(t, groupFallbackToCard, "gpt-unpriced-first", "gpt-6-astra", "gpt-6.3-astra", baseUsage, "")
+		require.Greater(t, baselineWithCard, astra63Cost)
+		require.InDelta(t, baselineWithCard, gotBlocked, 1e-12)
+	})
+
+	t.Run("preserves_shared_non_openai_platform_explicit_per_request_card", func(t *testing.T) {
+		usageRepo := &openAIRecordUsageLogRepoStub{inserted: true}
+		userRepo := &openAIRecordUsageUserRepoStub{}
+		svc := newOpenAIRecordUsageServiceForTest(usageRepo, userRepo, &openAIRecordUsageSubRepoStub{}, nil)
+		svc.resolver = NewModelPricingResolver(nil, svc.billingService)
+		perReq := 0.0001
+		group := &Group{
+			ID:             90,
+			RateMultiplier: 1.0,
+			ModelPricing: []ChannelModelPricing{
+				{
+					Platform:        PlatformGrok,
+					Models:          []string{"grok-4.3"},
+					BillingMode:     BillingModePerRequest,
+					PerRequestPrice: &perReq,
+				},
+			},
+		}
+		gid := group.ID
+		err := svc.RecordUsage(context.Background(), &OpenAIRecordUsageInput{
+			Result: &OpenAIForwardResult{
+				RequestID:             "grok_resp_explicit_per_request",
+				Model:                 "grok-4.7",
+				UpstreamModel:         "grok-4.7",
+				UpstreamResponseModel: "grok-4.3",
+				Usage:                 OpenAIUsage{InputTokens: 1000, OutputTokens: 500},
+				Duration:              time.Second,
+			},
+			APIKey:  &APIKey{ID: 10, GroupID: &gid, Group: group},
+			User:    &User{ID: 20},
+			Account: &Account{ID: 30, Platform: PlatformGrok},
+			ChannelUsageFields: ChannelUsageFields{
+				ChannelID:          9,
+				OriginalModel:      "grok-4.7",
+				ChannelMappedModel: "grok-4.7",
+				BillingModelSource: BillingModelSourceResponse,
+			},
+		})
+		require.NoError(t, err)
+		require.NotNil(t, usageRepo.lastLog)
+		require.InDelta(t, perReq, usageRepo.lastLog.ActualCost, 1e-12)
+	})
+}

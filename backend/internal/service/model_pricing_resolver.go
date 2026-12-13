@@ -147,7 +147,7 @@ func (r *ModelPricingResolver) resolveConfiguredPricing(ctx context.Context, con
 func (r *ModelPricingResolver) resolveBasePricingForContext(ctx context.Context, model string) (*ModelPricing, string) {
 	if selection, ok := upstreamPricingContext(ctx); ok {
 		price := selection.snapshot.Model(model)
-		if price.Source == "unpriced" && isBuiltinOtherPlatformModel(model) {
+		if price.Source == "unpriced" && !selection.disableOtherPlatformFallback && isBuiltinOtherPlatformModel(model) {
 			return r.resolveBasePricing(model)
 		}
 		return &ModelPricing{platformPrice: &price}, price.Source

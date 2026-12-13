@@ -1876,6 +1876,68 @@ func (s *OpenAIGatewayService) handleOpenAIImagesOAuthStreamingResponse(
 	}
 }
 
+type openAIImagesBillingModelSourceKey struct{}
+
+// WithOpenAIImagesBillingModelSource propagates the channel's billing_model_source into
+// ForwardImages so OAuth image precheck resolves the same primary billing model as settlement.
+func WithOpenAIImagesBillingModelSource(ctx context.Context, source string) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	source = strings.TrimSpace(source)
+	if source == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, openAIImagesBillingModelSourceKey{}, source)
+}
+
+func openAIImagesBillingModelSourceFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	source, _ := ctx.Value(openAIImagesBillingModelSourceKey{}).(string)
+	return strings.TrimSpace(source)
+}
+
+// hasIdentifiedOpenAIImagePricing checks before forwarding an upstream-catalog OAuth image
+// request whether the effective billing mode (respecting account/group/channel precedence)
+// has an explicit price or an active OpenAI official/built-in image rate.
+func (s *OpenAIGatewayService) hasIdentifiedOpenAIImagePricing(
+	ctx context.Context,
+	account *Account,
+	model string,
+	apiKey *APIKey,
+	sizeTier string,
+	at time.Time,
+) bool {
+	model = strings.TrimSpace(model)
+	if model == "" || s == nil || s.billingService == nil {
+		return false
+	}
+	apiKey = s.apiKeyWithFreshGroupMediaPricing(ctx, apiKey)
+	resolved := s.resolveOpenAIChannelPricing(ctx, model, apiKey)
+	snapshot := s.billingService.OpenAIPriceSnapshot()
+	if selection, ok := upstreamPricingContext(ctx); ok {
+		snapshot = selection.snapshot
+	}
+	if openAIImageUsesPerImage(resolved, account.GetOpenAIImageBillingMode(), apiKey, true) {
+		if imageCountBillingEnabled(apiKey) || apiKeyHasConfiguredImagePrice(apiKey, sizeTier) {
+			return true
+		}
+		if resolved != nil && (resolved.Mode == BillingModeImage || resolved.Mode == BillingModePerRequest) {
+			return true
+		}
+		price := snapshot.Model(model)
+		return price.Source != "unpriced" && price.Kind == "image" && price.rate("standard", "image", 1, at) != nil
+	}
+	if resolved != nil && resolved.Mode == BillingModeToken && resolved.channelPricing != nil &&
+		(resolved.channelPricing.ImageOutputPrice != nil || resolved.channelPricing.ImageInputPrice != nil) {
+		return true
+	}
+	price := snapshot.Model(model)
+	return price.Source != "unpriced" && price.Kind == "image" && price.rate("standard", "image", 1, at) != nil
+}
+
 func (s *OpenAIGatewayService) forwardOpenAIImagesOAuth(
 	ctx context.Context,
 	c *gin.Context,
@@ -1907,8 +1969,33 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesOAuth(
 			return nil, fmt.Errorf("image model %q is not in the account's model list", upstreamModel)
 		}
 		key := getAPIKeyFromContext(c)
-		if state.Source == "upstream" && key != nil && s.billingService != nil && !imageCountBillingEnabled(key) && !apiKeyHasConfiguredImagePrice(key, parsed.SizeTier) {
-			if identified, _ := s.hasIdentifiedOpenAIResponsePricing(ctx, upstreamModel, key); !identified {
+		if state.Source == "upstream" && key != nil && s.billingService != nil {
+			billingSource := openAIImagesBillingModelSourceFromContext(ctx)
+			originalModel := requestModel
+			if public, ok := RequestedPublicModelFromContext(ctx); ok && strings.TrimSpace(public) != "" {
+				originalModel = strings.TrimSpace(public)
+			}
+			mappedBillingModel := strings.TrimSpace(channelMappedModel)
+			primaryBillingModel := upstreamModel
+			if billingSource == BillingModelSourceChannelMapped && mappedBillingModel != "" && mappedBillingModel != originalModel {
+				primaryBillingModel = mappedBillingModel
+			}
+			if billingSource == BillingModelSourceRequested && originalModel != "" {
+				primaryBillingModel = originalModel
+			}
+			hasPrice := s.hasIdentifiedOpenAIImagePricing(ctx, account, primaryBillingModel, key, parsed.SizeTier, startTime)
+			if !hasPrice && account.GetOpenAIImageBillingMode() == OpenAIImageBillingModeToken {
+				for _, candidate := range usageBillingModelCandidates(primaryBillingModel, mappedBillingModel, originalModel, upstreamModel) {
+					if strings.EqualFold(candidate, primaryBillingModel) {
+						continue
+					}
+					if s.hasIdentifiedOpenAIImagePricing(ctx, account, candidate, key, parsed.SizeTier, startTime) {
+						hasPrice = true
+						break
+					}
+				}
+			}
+			if !hasPrice {
 				return nil, fmt.Errorf("configure image pricing for %q before forwarding requests", upstreamModel)
 			}
 		}
