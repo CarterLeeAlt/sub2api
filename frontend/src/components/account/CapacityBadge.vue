@@ -20,6 +20,6 @@ defineProps<{
     <span class="font-mono">{{ current }}</span>
     <span class="text-gray-400 dark:text-gray-500">/</span>
     <span class="font-mono">{{ max }}</span>
-    <span v-if="suffix" class="text-[11px] opacity-60">{{ suffix }}</span>
+    <span v-if="suffix" class="text-xs opacity-60">{{ suffix }}</span>
   </span>
 </template>

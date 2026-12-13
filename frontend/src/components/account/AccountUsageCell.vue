@@ -95,13 +95,13 @@
         <template v-if="usageInfo" #pre-actions>
           <span
             v-if="usageInfo.source === 'passive'"
-            class="text-[11px] leading-4 text-gray-400 dark:text-gray-500 italic"
+            class="text-xs text-gray-400 dark:text-gray-500 italic"
           >
             {{ t('admin.accounts.usageWindow.passiveSampled') }}
           </span>
           <button
             type="button"
-            class="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[11px] leading-4 font-medium text-blue-600 hover:bg-blue-50 dark:text-blue-400 dark:hover:bg-blue-900/30 transition-colors disabled:cursor-not-allowed disabled:opacity-50"
+            class="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-xs font-medium text-blue-600 hover:bg-blue-50 dark:text-blue-400 dark:hover:bg-blue-900/30 transition-colors disabled:cursor-not-allowed disabled:opacity-50"
             :disabled="activeQueryLoading || loading"
             @click="loadActiveUsage"
           >
@@ -127,7 +127,7 @@
 
     <!-- OpenAI OAuth accounts: single source from /usage API -->
     <template v-else-if="account.platform === 'openai' && account.type === 'oauth'">
-      <p v-if="openAIQuotaHealthFailure" class="max-w-[250px] text-[11px] text-amber-700 dark:text-amber-400" :title="openAIQuotaHealthFailure.message || usageInfo?.error || error || ''">{{ t('admin.accounts.openaiHealth.historical') }}</p>
+      <p v-if="openAIQuotaHealthFailure" class="max-w-[250px] text-xs text-amber-700 dark:text-amber-400" :title="openAIQuotaHealthFailure.message || usageInfo?.error || error || ''">{{ t('admin.accounts.openaiHealth.historical') }}</p>
       <div
         v-else-if="error || usageInfo?.error || usageInfo?.error_code"
         role="alert"
@@ -163,7 +163,7 @@
           :display-remaining="true"
           color="emerald"
         />
-        <div v-if="hasOpenAIQuotaObservation" class="text-[11px] leading-4 text-gray-500 dark:text-gray-400">
+        <div v-if="hasOpenAIQuotaObservation" class="text-xs text-gray-500 dark:text-gray-400">
           {{ t('admin.accounts.usageWindow.quotaObservedAt') }}
           <time v-if="usageInfo?.updated_at" :datetime="usageInfo.updated_at">
             {{ formatDateTime(usageInfo.updated_at) }}
@@ -179,7 +179,7 @@
           <template #pre-actions>
             <button
               type="button"
-              class="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[11px] leading-4 font-medium text-blue-600 hover:bg-blue-50 dark:text-blue-400 dark:hover:bg-blue-900/30 transition-colors disabled:cursor-not-allowed disabled:opacity-50"
+              class="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-xs font-medium text-blue-600 hover:bg-blue-50 dark:text-blue-400 dark:hover:bg-blue-900/30 transition-colors disabled:cursor-not-allowed disabled:opacity-50"
               :disabled="activeQueryLoading || loading"
               @click="loadActiveUsage"
             >
@@ -227,7 +227,7 @@
 
     <!-- Antigravity OAuth accounts: fetch usage from API -->
     <template v-else-if="account.platform === 'antigravity' && account.type === 'oauth'">
-      <div v-if="todayStats" class="mb-1 text-[11px] leading-4 text-gray-500 dark:text-gray-400">
+      <div v-if="todayStats" class="mb-1 text-xs text-gray-500 dark:text-gray-400">
         {{ formatKeyRequests }} req · {{ formatKeyTokens }} ·
         <span :title="t('usage.accountBilled')">A ${{ formatKeyCost }}</span>
         <span v-if="todayStats.user_cost != null" :title="t('usage.userBilled')"> · U ${{ formatKeyUserCost }}</span>
@@ -289,7 +289,7 @@
           </a>
           <button
             type="button"
-            class="text-[11px] leading-4 text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200"
+            class="text-xs text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200"
             :title="t('admin.accounts.copyLink')"
             @click="copyValidationURL"
           >
@@ -339,7 +339,7 @@
           :color="bar.color"
         />
 
-        <div v-if="aiCreditsDisplay" class="mt-1 text-[11px] leading-4 text-gray-500 dark:text-gray-400">
+        <div v-if="aiCreditsDisplay" class="mt-1 text-xs text-gray-500 dark:text-gray-400">
           💳 {{ t('admin.accounts.aiCreditsBalance') }}: {{ aiCreditsDisplay }}
         </div>
       </div>
@@ -386,11 +386,11 @@
           color="amber"
         />
 
-        <div v-if="aiCreditsDisplay" class="mt-1 text-[11px] leading-4 text-gray-500 dark:text-gray-400">
+        <div v-if="aiCreditsDisplay" class="mt-1 text-xs text-gray-500 dark:text-gray-400">
           💳 {{ t('admin.accounts.aiCreditsBalance') }}: {{ aiCreditsDisplay }}
         </div>
       </div>
-      <div v-else-if="aiCreditsDisplay" class="text-[11px] leading-4 text-gray-500 dark:text-gray-400">
+      <div v-else-if="aiCreditsDisplay" class="text-xs text-gray-500 dark:text-gray-400">
         💳 {{ t('admin.accounts.aiCreditsBalance') }}: {{ aiCreditsDisplay }}
       </div>
       <div v-else class="text-xs text-gray-400">-</div>
@@ -403,7 +403,7 @@
       <div v-if="!loading" class="mt-1">
         <button
           type="button"
-          class="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[11px] leading-4 font-medium text-blue-600 hover:bg-blue-50 dark:text-blue-400 dark:hover:bg-blue-900/30 transition-colors disabled:cursor-not-allowed disabled:opacity-50"
+          class="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-xs font-medium text-blue-600 hover:bg-blue-50 dark:text-blue-400 dark:hover:bg-blue-900/30 transition-colors disabled:cursor-not-allowed disabled:opacity-50"
           data-testid="antigravity-active-query"
           :disabled="activeQueryLoading"
           @click="loadActiveUsage"
@@ -461,7 +461,7 @@
             :show-now-when-idle="true"
             color="emerald"
           />
-          <div v-else-if="grokQuotaUnknown" class="text-[11px] leading-4 text-gray-500 dark:text-gray-400">
+          <div v-else-if="grokQuotaUnknown" class="text-xs text-gray-500 dark:text-gray-400">
             {{ grokQuotaUnknownLabel }}
           </div>
         </template>
@@ -486,7 +486,7 @@
           />
           <div
             v-if="grokPrepaidMoneyLine"
-            class="flex flex-wrap items-center gap-1 text-[11px] leading-4 text-gray-500 dark:text-gray-400"
+            class="flex flex-wrap items-center gap-1 text-xs text-gray-500 dark:text-gray-400"
           >
             <span
               v-if="grokPrepaidMoneyLine.showPrepaid"
@@ -503,14 +503,14 @@
               {{ grokPrepaidMoneyLine.used }}/{{ grokPrepaidMoneyLine.limit }}
             </span>
           </div>
-          <div v-if="grokQuotaUnknown" class="text-[11px] leading-4 text-gray-500 dark:text-gray-400">
+          <div v-if="grokQuotaUnknown" class="text-xs text-gray-500 dark:text-gray-400">
             {{ grokQuotaUnknownLabel }}
           </div>
         </template>
         <div v-if="usageInfo.error" class="truncate text-xs text-amber-600 dark:text-amber-400 max-w-[200px]" :title="usageInfo.error">
           {{ usageErrorLabel }}
         </div>
-        <div v-if="grokRetryAfterLabel" class="text-[11px] leading-4 text-amber-600 dark:text-amber-400">
+        <div v-if="grokRetryAfterLabel" class="text-xs text-amber-600 dark:text-amber-400">
           {{ t('admin.accounts.usageWindow.grokRetryAfter', { time: grokRetryAfterLabel }) }}
         </div>
         <GrokQuotaProbeCell :account="account" compact @probed="handleGrokProbed" />
@@ -566,7 +566,7 @@
         v-if="todayStats"
         class="mb-0.5 flex items-center"
       >
-        <div class="flex flex-wrap items-center gap-1 text-[11px] leading-4 text-gray-500 dark:text-gray-400">
+        <div class="flex flex-wrap items-center gap-1 text-xs text-gray-500 dark:text-gray-400">
           <span class="whitespace-nowrap rounded bg-gray-100 px-1.5 py-0.5 dark:bg-gray-800">
             {{ formatKeyRequests }} req
           </span>

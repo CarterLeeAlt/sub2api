@@ -515,7 +515,7 @@ describe('UsageProgressBar', () => {
     expect(label.classes()).toContain('min-w-[32px]')
     expect(label.classes()).toContain('whitespace-nowrap')
     expect(label.classes()).toContain('text-center')
-    expect(label.classes()).not.toContain('max-w-[72px]')
+    expect(label.classes()).not.toContain('max-w-[84px]')
 
     const percent = wrapper.get('.h-1\\.5 + span')
     expect(percent.classes()).toContain('w-[32px]')
@@ -534,7 +534,7 @@ describe('UsageProgressBar', () => {
 
     const label = wrapper.get('.gap-1 > span')
     expect(label.text()).toBe('Pro/7 天')
-    expect(label.classes()).toContain('max-w-[72px]')
+    expect(label.classes()).toContain('max-w-[84px]')
     expect(label.classes()).toContain('truncate')
     expect(label.classes()).toContain('text-left')
     expect(label.classes()).not.toContain('w-[32px]')

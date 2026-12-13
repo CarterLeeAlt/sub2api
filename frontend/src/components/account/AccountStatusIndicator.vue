@@ -73,7 +73,7 @@
         >
           <Icon name="exclamationTriangle" size="xs" :stroke-width="2" />
           {{ t('admin.accounts.status.creditsExhausted') }}
-          <span class="text-[11px] opacity-70">{{ formatCountdown(item.reset_at) }}</span>
+          <span class="text-xs opacity-70">{{ formatCountdown(item.reset_at) }}</span>
         </span>
         <!-- 正在走积分（模型限流但积分可用）-->
         <span
@@ -82,7 +82,7 @@
         >
           <span>⚡</span>
           {{ formatScopeName(item.model) }}
-          <span class="text-[11px] opacity-70">{{ formatCountdown(item.reset_at) }}</span>
+          <span class="text-xs opacity-70">{{ formatCountdown(item.reset_at) }}</span>
         </span>
         <!-- 普通模型限流 -->
         <span
@@ -91,7 +91,7 @@
         >
           <Icon name="exclamationTriangle" size="xs" :stroke-width="2" />
           {{ formatScopeName(item.model) }}
-          <span class="text-[11px] opacity-70">{{ formatCountdown(item.reset_at) }}</span>
+          <span class="text-xs opacity-70">{{ formatCountdown(item.reset_at) }}</span>
         </span>
         <!-- Tooltip -->
         <FloatingTooltip
@@ -110,17 +110,17 @@
 
     <div v-if="(modelCatalogPending || modelCatalogFailed) && !hasError && health?.kind !== 'auth_refresh_required'" class="flex flex-col items-start gap-1" :title="modelCatalog.error || t('admin.accounts.modelCatalog.pending')">
       <span class="badge text-xs badge-warning">{{ t(modelCatalogPending ? 'admin.accounts.modelCatalog.pendingStatus' : 'admin.accounts.modelCatalog.failedStatus') }}</span>
-      <span v-if="modelCatalog.synced_at" class="text-[11px] text-gray-400">{{ t('admin.accounts.modelCatalog.lastSuccess') }}: {{ formatDateTimeToMinute(modelCatalog.synced_at) }}</span>
+      <span v-if="modelCatalog.synced_at" class="text-xs text-gray-400">{{ t('admin.accounts.modelCatalog.lastSuccess') }}: {{ formatDateTimeToMinute(modelCatalog.synced_at) }}</span>
     </div>
 
     <template v-if="showMainStatusDetails">
       <div v-if="isRateLimited" class="flex flex-col items-start gap-1">
         <span class="badge text-xs badge-warning">{{ t('admin.accounts.status.rateLimited') }}</span>
-        <span class="text-[11px] text-gray-400 dark:text-gray-500">{{ rateLimitResumeText }}</span>
+        <span class="text-xs text-gray-400 dark:text-gray-500">{{ rateLimitResumeText }}</span>
       </div>
       <div v-else-if="isOverloaded" class="flex flex-col items-start gap-1">
         <span class="badge text-xs badge-danger">{{ t('admin.accounts.status.overloaded') }}</span>
-        <span class="text-[11px] text-gray-400 dark:text-gray-500">{{ overloadCountdown }}</span>
+        <span class="text-xs text-gray-400 dark:text-gray-500">{{ overloadCountdown }}</span>
       </div>
       <div v-else class="flex flex-col items-start gap-1">
         <button
@@ -131,7 +131,7 @@
         >
           {{ statusText }}
         </button>
-        <span class="max-w-[180px] text-left text-[11px] leading-4 text-gray-500 dark:text-gray-400">
+        <span class="max-w-[180px] text-left text-xs text-gray-500 dark:text-gray-400">
           {{ tempUnschedRecoveryText }}
         </span>
       </div>

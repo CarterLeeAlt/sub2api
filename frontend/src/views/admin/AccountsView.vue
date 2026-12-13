@@ -251,7 +251,7 @@
               <div
                 v-if="getOpenAICompactMeta(row)"
                 :class="[
-                  'inline-flex items-center gap-1.5 pl-0.5 text-[11px] font-medium leading-4',
+                  'inline-flex items-center gap-1.5 pl-0.5 text-xs font-medium',
                   getOpenAICompactMeta(row)?.className
                 ]"
                 :title="getOpenAICompactTitle(row)"
@@ -368,7 +368,7 @@
             </div>
           </template>
           <template #cell-scheduler_score="{ row }">
-            <div v-if="getSchedulerScoreRows(row).length" class="flex min-w-[7rem] flex-col gap-0.5 font-mono text-[11px] leading-4">
+            <div v-if="getSchedulerScoreRows(row).length" class="flex min-w-[7rem] flex-col gap-0.5 font-mono text-xs">
               <div
                 v-for="score in getSchedulerScoreRows(row)"
                 :key="String(score.group_id)"

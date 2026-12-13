@@ -16,19 +16,19 @@
       </div>
 
       <!-- Codex-style remaining quota display -->
-      <span v-if="displayRemaining" class="shrink-0 whitespace-nowrap text-[11px] leading-4 tabular-nums font-medium">
+      <span v-if="displayRemaining" class="shrink-0 whitespace-nowrap text-xs tabular-nums font-medium">
         <span :class="textClass">{{ displayPercent }} left</span>
         <span v-if="shouldShowResetTime" class="text-gray-400"> / {{ formatResetTime }}</span>
       </span>
 
       <template v-else>
         <!-- Percentage -->
-        <span :class="['shrink-0 text-right text-[11px] leading-4 tabular-nums font-medium', precisePercent ? 'min-w-[32px]' : 'w-[32px]', textClass]">
+        <span :class="['shrink-0 text-right text-xs tabular-nums font-medium', precisePercent ? 'min-w-[32px]' : 'w-[32px]', textClass]">
           {{ displayPercent }}
         </span>
 
         <!-- Reset time -->
-        <span v-if="shouldShowResetTime" class="shrink-0 text-[11px] leading-4 tabular-nums text-gray-400">
+        <span v-if="shouldShowResetTime" class="shrink-0 text-xs tabular-nums text-gray-400">
           {{ formatResetTime }}
         </span>
       </template>
@@ -40,7 +40,7 @@
       data-test="window-stats-row"
       class="mt-0.5 flex items-center"
     >
-      <div class="flex flex-wrap items-center gap-1 text-[11px] leading-4 text-gray-500 dark:text-gray-400">
+      <div class="flex flex-wrap items-center gap-1 text-xs text-gray-500 dark:text-gray-400">
         <span class="whitespace-nowrap rounded bg-gray-100 px-1.5 py-0.5 dark:bg-gray-800">
           {{ formatRequests }} req
         </span>
@@ -211,8 +211,8 @@ const usesRemainingSemantics = computed(() => {
 // Keep short labels aligned, but let longer labels reserve space before the bar.
 const labelSizeClass = computed(() =>
   props.labelWidth === 'auto'
-    ? 'max-w-[72px] shrink-0 truncate rounded px-1 text-left text-[11px] leading-4 font-medium'
-    : 'min-w-[32px] shrink-0 whitespace-nowrap rounded px-1 text-center text-[11px] leading-4 font-medium'
+    ? 'max-w-[84px] shrink-0 truncate rounded px-1 text-left text-xs font-medium'
+    : 'min-w-[32px] shrink-0 whitespace-nowrap rounded px-1 text-center text-xs font-medium'
 )
 
 // Progress bar color based on the displayed utilization
