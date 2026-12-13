@@ -16,10 +16,10 @@
       </div>
       <div class="flex w-full min-w-0 flex-wrap items-center justify-end gap-2 text-xs text-gray-500 dark:text-gray-400 sm:w-auto">
         <span class="badge badge-gray shrink-0">{{ bucketLabel }}</span>
-        <span class="hidden text-[11px] text-gray-400 dark:text-dark-400 sm:inline">{{ t('channelMonitorV2.matrix.wheelZoomX') }}</span>
+        <span class="hidden text-xs text-gray-400 dark:text-dark-400 sm:inline">{{ t('channelMonitorV2.matrix.wheelZoomX') }}</span>
         <button
           type="button"
-          class="inline-flex shrink-0 items-center rounded-lg border border-gray-200 bg-white px-2 py-1 text-[11px] font-semibold text-gray-600 hover:bg-gray-50 disabled:opacity-50 dark:border-dark-700 dark:bg-dark-900 dark:text-gray-300 dark:hover:bg-dark-800"
+          class="inline-flex shrink-0 items-center rounded-lg border border-gray-200 bg-white px-2 py-1 text-xs font-semibold text-gray-600 hover:bg-gray-50 disabled:opacity-50 dark:border-dark-700 dark:bg-dark-900 dark:text-gray-300 dark:hover:bg-dark-800"
           :disabled="!zoomed"
           @click="resetMatrixZoom"
         >
@@ -37,7 +37,7 @@
       >
         <div class="matrix-table w-full" :style="tableStyle">
           <div
-            class="matrix-header matrix-row sticky top-0 z-[3] bg-gray-50 text-[10px] font-semibold uppercase tracking-wide text-gray-500 dark:bg-dark-900 dark:text-gray-400"
+            class="matrix-header matrix-row sticky top-0 z-[3] bg-gray-50 text-xs font-semibold uppercase tracking-wide text-gray-500 dark:bg-dark-900 dark:text-gray-400"
             :class="showThroughput ? 'matrix-row--with-tps' : ''"
           >
             <span>{{ t('channelMonitorV2.matrix.dimension') }}</span>
@@ -128,12 +128,12 @@
       </div>
 
       <div class="mt-4 flex flex-col gap-2" :aria-label="t('channelMonitorV2.matrix.legendAria')">
-        <div class="flex items-center gap-2 text-[11px] text-gray-500 dark:text-gray-400">
+        <div class="flex items-center gap-2 text-xs text-gray-500 dark:text-gray-400">
           <span class="shrink-0">{{ t('channelMonitorV2.matrix.bad') }}</span>
           <div class="score-legend h-2.5 flex-1 overflow-hidden rounded-full"></div>
           <span class="shrink-0">{{ t('channelMonitorV2.matrix.good') }}</span>
         </div>
-        <div class="flex flex-wrap gap-4 text-[11px] text-gray-500 dark:text-gray-400">
+        <div class="flex flex-wrap gap-4 text-xs text-gray-500 dark:text-gray-400">
           <span class="inline-flex items-center gap-1.5"><i class="status-dot health-score10"></i>{{ t('channelMonitorV2.matrix.healthyLegend') }}</span>
           <span class="inline-flex items-center gap-1.5"><i class="status-dot health-score6"></i>{{ t('channelMonitorV2.matrix.warningLegend') }}</span>
           <span class="inline-flex items-center gap-1.5"><i class="status-dot health-score2"></i>{{ t('channelMonitorV2.matrix.criticalLegend') }}</span>
@@ -464,9 +464,9 @@ function formatBucketRange(value: string) {
   display: grid;
   grid-template-columns:
     minmax(120px, 1.2fr)
-    minmax(52px, 0.34fr)
-    minmax(58px, 0.36fr)
-    minmax(52px, 0.34fr)
+    minmax(60px, 0.34fr)
+    minmax(64px, 0.36fr)
+    minmax(60px, 0.34fr)
     minmax(120px, 2.8fr);
   align-items: center;
   gap: 0.5rem clamp(0.25rem, 0.8vw, 0.625rem);
@@ -476,10 +476,10 @@ function formatBucketRange(value: string) {
 .matrix-row--with-tps {
   grid-template-columns:
     minmax(110px, 1.15fr)
-    minmax(48px, 0.3fr)
-    minmax(54px, 0.32fr)
-    minmax(58px, 0.36fr)
-    minmax(48px, 0.3fr)
+    minmax(56px, 0.3fr)
+    minmax(60px, 0.32fr)
+    minmax(64px, 0.36fr)
+    minmax(56px, 0.3fr)
     minmax(120px, 2.6fr);
 }
 .matrix-table,
@@ -550,7 +550,6 @@ function formatBucketRange(value: string) {
 }
 :global(.matrix-floating-tooltip) {
   width: max-content;
-  max-width: 18rem;
   border-radius: 0.75rem;
   border: 1px solid rgb(229 231 235);
   background: rgb(255 255 255);
@@ -564,7 +563,8 @@ function formatBucketRange(value: string) {
 }
 .matrix-floating-tooltip-line {
   display: block;
-  font-size: 11px;
+  max-width: 18.25rem;
+  font-size: 12px;
   line-height: 1.45;
   color: rgb(75 85 99);
 }

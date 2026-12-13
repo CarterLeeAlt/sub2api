@@ -198,7 +198,7 @@
               <span class="min-w-0 flex-1 truncate font-medium text-gray-800 dark:text-gray-100">
                 {{ categoryLabel(category) }}
               </span>
-              <small class="shrink-0 font-mono text-[10px] text-gray-400">{{ category }}</small>
+              <small class="shrink-0 font-mono text-xs text-gray-400">{{ category }}</small>
             </label>
           </div>
         </div>
