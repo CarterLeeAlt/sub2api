@@ -136,13 +136,13 @@
           <span class="max-w-[200px] truncate font-medium">{{ account.name }}</span>
           <span
             v-if="isKnownPlatform(account.platform)"
-            class="shrink-0 rounded bg-white px-1.5 py-0.5 text-[11px] text-gray-500 dark:bg-dark-700 dark:text-gray-300"
+            class="shrink-0 rounded bg-white px-1.5 py-0.5 text-xs text-gray-500 dark:bg-dark-700 dark:text-gray-300"
           >
             {{ account.platform }}
           </span>
           <span
             v-if="account.type"
-            class="shrink-0 rounded bg-primary-50 px-1.5 py-0.5 text-[11px] text-primary-700 dark:bg-primary-900/30 dark:text-primary-300"
+            class="shrink-0 rounded bg-primary-50 px-1.5 py-0.5 text-xs text-primary-700 dark:bg-primary-900/30 dark:text-primary-300"
           >
             {{ formatAccountType(account.type) }}
           </span>

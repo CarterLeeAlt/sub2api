@@ -20,7 +20,7 @@
       placement="right"
       class="w-max rounded-md bg-gray-900 px-3 py-2 text-xs text-white shadow-xl dark:bg-dark-600"
     >
-      <div class="mb-1.5 flex items-center justify-between gap-3 border-b border-white/10 pb-1 text-[11px] opacity-80">
+      <div class="mb-1.5 flex items-center justify-between gap-3 border-b border-white/10 pb-1 opacity-80">
         <span>{{ t('admin.users.platformBreakdown') }}</span>
         <span class="font-mono">{{ t('admin.users.today') }} / {{ t('admin.users.total') }}</span>
       </div>

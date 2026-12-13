@@ -39,7 +39,7 @@
           <span
             v-if="showSecondLine"
             :class="[
-              'mt-0.5 block text-[11px] font-normal leading-tight',
+              'mt-0.5 block text-xs font-normal leading-tight',
               quoteFor(amt).percent > 0 ? 'text-red-600 dark:text-red-300' : 'text-gray-400 dark:text-gray-500',
             ]"
             data-testid="quick-amount-credited"

@@ -61,7 +61,7 @@
         data-testid="header-override-row-preview"
       >
         <span class="flex-shrink-0">{{ t('admin.accounts.headerOverride.previewLabel') }}</span>
-        <code class="truncate rounded bg-gray-100 px-1.5 py-0.5 font-mono text-[11px] text-gray-700 dark:bg-dark-700 dark:text-gray-200">
+        <code class="truncate rounded bg-gray-100 px-1.5 py-0.5 font-mono text-xs text-gray-700 dark:bg-dark-700 dark:text-gray-200">
           <span class="text-gray-500 dark:text-gray-400">{{ row.name.trim().toLowerCase() }}:</span>
           <template v-for="(part, partIndex) in rowPreviews[index]" :key="partIndex">
             <span
@@ -117,12 +117,12 @@
       >
         <span class="min-w-0 flex-1">
           <span class="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-            <code class="rounded bg-primary-50 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-primary-700 dark:bg-primary-900/40 dark:text-primary-300">{{ headerOverrideVariableToken(variable) }}</code>
+            <code class="rounded bg-primary-50 px-1.5 py-0.5 font-mono text-xs font-semibold text-primary-700 dark:bg-primary-900/40 dark:text-primary-300">{{ headerOverrideVariableToken(variable) }}</code>
             <span class="text-xs font-medium text-gray-800 dark:text-gray-100">
               {{ t(`admin.accounts.headerOverride.variables.${variable}.label`) }}
             </span>
           </span>
-          <span class="mt-0.5 block text-[11px] leading-4 text-gray-500 dark:text-gray-400">
+          <span class="mt-0.5 block text-xs text-gray-500 dark:text-gray-400">
             {{ t(`admin.accounts.headerOverride.variables.${variable}.desc`) }}
           </span>
         </span>
@@ -132,7 +132,7 @@
       </button>
     </div>
 
-    <ul class="mt-2.5 space-y-1 text-[11px] leading-4 text-gray-500 dark:text-gray-400">
+    <ul class="mt-2.5 space-y-1 text-xs text-gray-500 dark:text-gray-400">
       <li v-for="note in VARIABLE_NOTES" :key="note" class="flex gap-1.5">
         <span class="mt-1.5 h-1 w-1 flex-shrink-0 rounded-full bg-gray-400 dark:bg-dark-300"></span>
         <span>{{ t(`admin.accounts.headerOverride.variableNotes.${note}`) }}</span>
